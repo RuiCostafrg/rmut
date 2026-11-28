@@ -279,3 +279,33 @@ original test (3.12 s), source discovery (0.78 s), the instrumented build
 (2.05–2.17 s each). The untraced median wall-time gap to half of Stryker's
 median was 0.53 s. The option remains available for builds where peak
 memory is the priority.
+
+## Compiler replay diagnostic
+
+The [hosted replication and diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46168996286/artifacts/15273136984)
+ran on an AMD EPYC 7763. All five measured separate-restore pairs matched.
+Median paired ratios were 0.554× wall (0.550–0.560, fail), 0.736× peak
+memory (0.723–0.787, pass) and 0.606× CPU (0.601–0.611, pass).
+
+The separate diagnostic captured SDK-evaluated Csc arguments for the
+production and test projects. Each evaluation exited before direct Csc
+started. The SDK still performed output copying and finalization. Both
+replayed assemblies matched the normal SDK build byte for byte. The usual
+project test command passed against the replayed baseline. Reusing the
+production arguments after adding a switch produced an assembly that
+passed the unselected control and failed the expected assertion when
+selected.
+
+| Diagnostic path | Sum of wall time before tests | Highest phase cgroup peak |
+| --- | ---: | ---: |
+| SDK build with inline restore | 5.53 s | 164.50 MiB |
+| Separate restore, evaluation, compiler, and finalization | 7.78 s | 72.12 MiB |
+
+The diagnostic measured one fixture after the timed pairs and used a new
+cgroup for each phase. The SDK comparison ran after the replay, with a
+warm host cache. Treat these as phase observations. The separate
+evaluations and finalization accounted for 3.37 s before testing, and
+neither project can drop those SDK steps solely because its compiler
+arguments were captured. Replay remains diagnostic-only. The supported
+separate-restore option retains the SDK build and ordinary project
+baseline.
