@@ -116,3 +116,25 @@ performance targets. Its Rmut configuration used fresh per-mutant builds. The
 one instrumented Rmut build and direct VSTest assembly execution. Every timed
 Rmut mutant must run through that route. The control still builds each mutant
 separately, and the unchanged and test-only scenarios remain correctness checks.
+
+### Hosted switched production-edit result
+
+The switched candidate completed one warmup and five measured pairs on an
+Ubuntu 24.04 x64 runner with two pinned logical CPUs. In every pair Rmut ran
+all five mutants through the switched assembly. Neither tool reused outcomes,
+and both matched fresh outcomes and identities. The three switched conformance
+scenarios passed separately.
+[Benchmark artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46150622217)
+[Conformance checks](https://github.com/RuiCostafrg/rmut/actions/runs/46150626237)
+
+| Metric | Stryker.NET median (range) | Rmut median (range) | Median paired ratio | Reference target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed | 11.80 s (11.66–12.66) | 14.40 s (13.60–16.05) | 1.24× | 0.50× |
+| CPU | 13.40 s (13.16–13.53) | 16.07 s (15.88–16.33) | 1.20× | 0.80× |
+| Peak cgroup memory | 236.7 MiB (235.8–237.1) | 244.0 MiB (242.7–245.2) | 1.03× | 0.80× |
+
+The green workflow confirms valid evidence collection. All three reference
+targets were missed. The fresh-run benchmark above used an AMD EPYC host and
+this run used an Intel Xeon host, so the elapsed times across the two runs
+do not establish a speedup from switching. The switched run did not profile
+individual phases. Unchanged and test-only inputs contributed no timing samples.
