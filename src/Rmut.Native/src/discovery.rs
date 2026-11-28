@@ -11,12 +11,17 @@ pub struct Mutation<'a> {
     pub original: &'a str,
     pub replacement: Cow<'a, str>,
     pub offset: usize,
+    block: bool,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
 }
 
 impl Mutation<'_> {
+    pub fn is_block(&self) -> bool {
+        self.block
+    }
+
     pub fn apply(&self, source: &str) -> String {
         let left = &source[..self.start];
         let right = &source[self.end..];
@@ -25,6 +30,32 @@ impl Mutation<'_> {
         let after = token_separator(replacement, right);
         format!("{left}{before}{replacement}{after}{right}")
     }
+}
+
+pub fn instrument_blocks(source: &str, blocks: &[&Mutation<'_>], selector: &str) -> String {
+    // Add a guard around each original block. Descendant blocks remain in the
+    // original branch and can be probed in the same compilation.
+    let mut insertions = Vec::with_capacity(blocks.len() * 2);
+    for block in blocks {
+        insertions.push((
+            block.start,
+            format!(
+            "{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") != \"{}\") ",
+            block.id
+        ),
+        ));
+        insertions.push((block.end, " }".to_owned()));
+    }
+    insertions.sort_by_key(|(offset, _)| *offset);
+    let mut previous = 0;
+    let mut instrumented = String::new();
+    for (offset, text) in insertions {
+        instrumented.push_str(&source[previous..offset]);
+        instrumented.push_str(&text);
+        previous = offset;
+    }
+    instrumented.push_str(&source[previous..]);
+    instrumented
 }
 
 fn token_separator(left: &str, right: &str) -> &'static str {
@@ -213,6 +244,7 @@ pub fn discover<'a>(
                     let switch = switch_range(node, source);
                     for &replacement in alternatives {
                         edits.push(Edit {
+                            block: false,
                             range: operator.byte_range(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
@@ -245,6 +277,7 @@ pub fn discover<'a>(
         .into_iter()
         .map(
             |Edit {
+                 block,
                  range,
                  replacement,
                  switch,
@@ -264,6 +297,7 @@ pub fn discover<'a>(
                     original,
                     replacement,
                     offset,
+                    block,
                     start: range.start,
                     end: range.end,
                     switch,
@@ -278,6 +312,7 @@ pub fn discover<'a>(
 }
 
 struct Edit<'a> {
+    block: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -554,6 +589,7 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement| {
         edits.push(Edit {
+            block: node.kind() == "block",
             range,
             replacement,
             switch: None,
@@ -775,5 +811,28 @@ mod tests {
                 "All",
             ]
         );
+    }
+    #[test]
+    fn block_probe_wraps_nested_blocks_without_replacing_their_contents() {
+        let source = "class C { void Run(bool flag) { if (flag) { Work(); } } void Work() {} }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let blocks: Vec<_> = discovery
+            .mutations
+            .iter()
+            .filter(|mutation| mutation.is_block())
+            .collect();
+        assert_eq!(blocks.len(), 2);
+        let compiled = instrument_blocks(source, &blocks, "SELECTOR");
+        assert_eq!(compiled.matches("GetEnvironmentVariable").count(), 2);
+        assert!(compiled.contains("Work();"));
+        assert!(!parser
+            .parse(&compiled, None)
+            .unwrap()
+            .root_node()
+            .has_error());
     }
 }

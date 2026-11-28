@@ -6,7 +6,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IDisposable
@@ -20,6 +20,7 @@ internal sealed class EvaluationSession : IDisposable
     private readonly List<string> originals = [];
     private readonly string? selector;
     private readonly bool strykerDiscovery;
+    private readonly string? blockProbeSelector;
     private Workspace? switchedWorkspace;
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
@@ -37,6 +38,7 @@ internal sealed class EvaluationSession : IDisposable
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
+        blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
 
@@ -63,7 +65,21 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector, strykerDiscovery);
+        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector);
+    }
+
+    public async Task<RunResult> CompileBlockProbeAsync(int index, string content, CancellationToken cancellation)
+    {
+        try
+        {
+            using var workspace = new Workspace(root, cancellation);
+            await File.WriteAllTextAsync(workspace.Map(originals[index]), content, cancellation);
+            return await BuildAsync(workspace.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return new RunResult(Outcome.RunnerError, ex.Message);
+        }
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
