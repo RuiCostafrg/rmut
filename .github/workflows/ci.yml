@@ -82,24 +82,13 @@ jobs:
       - name: Run CLI tests
         if: runner.os != 'macOS'
         run: dotnet test tests/Rmut.Cli.Tests --configuration Release
-      - name: Run macOS CLI tests without process cancellation
+      - name: Run macOS CLI tests in a separate process session
         if: runner.os == 'macOS'
+        # Keep .NET process-tree cancellation away from the runner's process group.
+        # https://github.com/dotnet/runtime/issues/131944
         run: >-
-          dotnet test tests/Rmut.Cli.Tests --configuration Release
-          --logger 'console;verbosity=detailed'
-          --filter 'FullyQualifiedName!~DeadlineExpiryIsATimeout&FullyQualifiedName!~CancelingAnActiveRunStopsItAndPreservesInputs'
-      - name: Run macOS CLI deadline test
-        if: runner.os == 'macOS'
-        run: >-
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --no-build
-          --logger 'console;verbosity=detailed'
-          --filter 'FullyQualifiedName~DeadlineExpiryIsATimeout'
-      - name: Run macOS CLI cancellation test
-        if: runner.os == 'macOS'
-        run: >-
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --no-build
-          --logger 'console;verbosity=detailed'
-          --filter 'FullyQualifiedName~CancelingAnActiveRunStopsItAndPreservesInputs'
+          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed'
       - name: Pack and smoke-test the installed tool
         run: |
           dotnet pack src/Rmut.Cli --configuration Release --no-build \
