@@ -47,7 +47,7 @@ internal sealed class OutcomeCache
         return new OutcomeCache(path, manifest, root, project, testProject, execution);
     }
 
-    public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? selectedAssembly, TimeSpan timeout,
+    public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
         CancellationToken cancellation)
     {
         try
@@ -74,10 +74,7 @@ internal sealed class OutcomeCache
                 return;
 
             var testAssembly = properties.GetProperty("TargetPath").GetString()!;
-            var production = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProduction)!, timeout,
-                cancellation, "msbuild", baselineProduction, "-nologo", "-getProperty:TargetPath");
-            var productionAssembly = production.Output.Trim();
-            if (production.ExitCode != 0 || production.TimedOut ||
+            if (productionAssembly is null ||
                 !Path.IsPathFullyQualified(testAssembly) || !Path.IsPathFullyQualified(productionAssembly) ||
                 !Workspace.Contains(baselineRoot, testAssembly) || !Workspace.Contains(baselineRoot, productionAssembly) ||
                 !File.Exists(testAssembly) || (selectedAssembly is not null &&
