@@ -75,6 +75,33 @@ public sealed class MutationRunnerTests
         await CheckAsync(expectedHit: false);
     }
 
+    [Fact]
+    public async Task SwitchedCacheDoesNotReuseFreshEntriesOrPublishFallbacks()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """);
+        using var files = new TemporaryDirectory();
+        var cache = Path.Combine(files.Directory.FullName, "outcomes.bin");
+        var manifest = Path.Combine(files.Directory.FullName, "inputs.json");
+        File.WriteAllText(manifest, """{"complete":true,"externalInputs":[]}""");
+        var options = new OutcomeCacheOptions(cache, manifest);
+        var fresh = await fixture.RunNativeAsync(outcomeCache: options);
+        Assert.Equal(Outcome.Killed, Assert.Single(fresh.Mutants).Outcome);
+        var freshCache = File.ReadAllBytes(cache);
+
+        var log = new List<string>();
+        var fallback = await fixture.RunNativeAsync(switched: true, log: log.Add,
+            switchedTestAssembly: "bin/Debug/net10.0/Missing.Tests.dll", outcomeCache: options);
+        Assert.Equal(Identity(Assert.Single(fresh.Mutants)), Identity(Assert.Single(fallback.Mutants)));
+        Assert.Contains("Switched build unavailable. Using fresh execution.", log);
+        Assert.DoesNotContain(log, line => line.StartsWith("Reused outcome ", StringComparison.Ordinal));
+        Assert.Equal(freshCache, File.ReadAllBytes(cache));
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true)]

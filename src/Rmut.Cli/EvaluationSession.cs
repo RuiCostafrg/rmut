@@ -7,7 +7,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IDisposable
@@ -36,7 +36,8 @@ internal sealed class EvaluationSession : IDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
-        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject);
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}" : "fresh";
+        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -58,17 +59,25 @@ internal sealed class EvaluationSession : IDisposable
         if (baseline.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
             await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
                 baselineWorkspace.Map(InputPath(testProject)), baselineWorkspace.Map(InputPath(project)),
+                switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null,
                 timeout, cancellation);
         return baseline;
     }
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
     {
-        result = cache?.Find(key);
+        result = selector is null ? cache?.Find(key) : null;
         return result is not null;
     }
 
-    public void Remember(string key, RunResult result) => cache?.Remember(key, result);
+    public Dictionary<string, RunResult>? ReuseSwitched(string[] ids) =>
+        selector is not null ? cache?.FindComplete(ids) : null;
+
+    public void Remember(string key, RunResult result, bool switched = false)
+    {
+        if (switched == (selector is not null))
+            cache?.Remember(key, result);
+    }
 
     public void Save(RunReport report, CancellationToken cancellation) => cache?.Save(report, cancellation);
 
@@ -97,7 +106,7 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector);
+        return new SourceList(result, files, selector, selector is not null && cache is not null);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
@@ -123,19 +132,19 @@ internal sealed class EvaluationSession : IDisposable
         Workspace? template = null;
         try
         {
-            template = new Workspace(root, cancellation);
+            template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             if (switchedTestAssembly is { } assembly)
             {
                 // Custom output directories may already contain artifacts in the input.
-                var templateAssembly = template.Map(assembly);
+                var templateAssembly = template.Map(InputPath(assembly));
                 if (File.Exists(templateAssembly))
                     File.Delete(templateAssembly);
             }
 
             foreach (var file in files)
-                await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
+                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
-            var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+            var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true);
             if (build.Outcome != Outcome.Passed)
                 return false;
 
@@ -240,8 +249,8 @@ internal sealed class EvaluationSession : IDisposable
     private Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
         CancellationToken cancellation, KeyValuePair<string, string>? selection = null)
     {
-        var privateProject = workspace.Map(template.Map(testProject));
-        var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(switchedTestAssembly));
+        var privateProject = workspace.Map(template.Map(InputPath(testProject)));
+        var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(InputPath(switchedTestAssembly)));
         if (privateAssembly is not null && !File.Exists(privateAssembly))
             return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
 

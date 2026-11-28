@@ -145,8 +145,10 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
-            options = [arg for key, value in pairs if key not in {"--outcome-cache", "--cache-inputs"}
-                       for arg in (key, value)]
+            excluded = {"--outcome-cache", "--cache-inputs"}
+            if spec.get("verify_outcome_reuse"):
+                excluded.update(("--execution", "--switched-test-assembly"))
+            options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
             for arg in options
@@ -287,12 +289,13 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
-            if spec.get("require_switched") and not seed and not fresh:
+            if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
                 expected_ids = [mutant["id"] for mutant in data["mutants"]]
                 result["switched_mutants"] = len(switched_ids)
-                if sorted(switched_ids) != sorted(expected_ids):
+                reused_ids = hits if args.scenario == "incremental" else []
+                if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
@@ -403,7 +406,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload != "incremental-operators" or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

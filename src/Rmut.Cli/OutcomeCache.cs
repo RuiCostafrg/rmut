@@ -16,6 +16,7 @@ internal sealed class OutcomeCache
     private readonly string root;
     private readonly string project;
     private readonly string testProject;
+    private readonly string execution;
     private readonly Dictionary<string, Outcome> recorded = new(StringComparer.Ordinal);
     private Entry? previous;
     private bool reused;
@@ -24,16 +25,17 @@ internal sealed class OutcomeCache
     private string? snapshotRoot;
     private string restoreGraph = "";
 
-    private OutcomeCache(string path, string manifestPath, string root, string project, string testProject)
+    private OutcomeCache(string path, string manifestPath, string root, string project, string testProject, string execution)
     {
         this.path = path;
         this.manifestPath = manifestPath;
         this.root = root;
         this.project = project;
         this.testProject = testProject;
+        this.execution = execution;
     }
 
-    public static OutcomeCache? Open(OutcomeCacheOptions? options, string root, string project, string testProject)
+    public static OutcomeCache? Open(OutcomeCacheOptions? options, string root, string project, string testProject, string execution)
     {
         if (options is null)
             return null;
@@ -42,10 +44,10 @@ internal sealed class OutcomeCache
         var manifest = Path.GetFullPath(options.InputsPath);
         if (Workspace.Contains(root, path) || Workspace.Contains(path, manifest))
             throw new IOException("The outcome cache must be outside the input workspace and separate from the input manifest.");
-        return new OutcomeCache(path, manifest, root, project, testProject);
+        return new OutcomeCache(path, manifest, root, project, testProject, execution);
     }
 
-    public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, TimeSpan timeout,
+    public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? selectedAssembly, TimeSpan timeout,
         CancellationToken cancellation)
     {
         try
@@ -78,7 +80,8 @@ internal sealed class OutcomeCache
             if (production.ExitCode != 0 || production.TimedOut ||
                 !Path.IsPathFullyQualified(testAssembly) || !Path.IsPathFullyQualified(productionAssembly) ||
                 !Workspace.Contains(baselineRoot, testAssembly) || !Workspace.Contains(baselineRoot, productionAssembly) ||
-                !File.Exists(testAssembly))
+                !File.Exists(testAssembly) || (selectedAssembly is not null &&
+                    !Path.GetRelativePath(testAssembly, selectedAssembly).Equals(".", StringComparison.Ordinal)))
                 return;
 
             var copiedAssembly = Path.Combine(Path.GetDirectoryName(testAssembly)!, Path.GetFileName(productionAssembly));
@@ -122,6 +125,16 @@ internal sealed class OutcomeCache
         {
             // An incomplete or unreadable entry is a cache miss.
         }
+    }
+
+    public Dictionary<string, RunResult>? FindComplete(string[] ids)
+    {
+        if (previous is null || previous.Outcomes.Count != ids.Length ||
+            !ids.All(previous.Outcomes.ContainsKey))
+            return null;
+
+        reused = true;
+        return ids.ToDictionary(id => id, id => new RunResult(previous.Outcomes[id]), StringComparer.Ordinal);
     }
 
     public RunResult? Find(string key)
@@ -222,7 +235,8 @@ internal sealed class OutcomeCache
             hash.AppendData(FileDigest(file));
         }
 
-        Add("rmut-outcomes-v1");
+        Add("rmut-outcomes-v2");
+        Add(execution);
         Add(root);
         Add(project);
         Add(testProject);

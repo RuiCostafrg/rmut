@@ -37,7 +37,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         var cache = paths.GetValueOrDefault("--outcome-cache");
         var inputs = paths.GetValueOrDefault("--cache-inputs");
-        if ((cache is null) != (inputs is null) || (cache is not null && execution != "fresh"))
+        if ((cache is null) != (inputs is null))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,

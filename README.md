@@ -24,7 +24,7 @@ Add `--json report.json` to save the baseline and individual mutant outcomes.
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
 
-Use `--execution switched` to opt into compiling supported mutations together. Rmut currently switches single-line binary expressions that form the entire body of an expression-bodied `int` or `bool` method, with operands drawn from `int` parameters and decimal integer literals. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
+Use `--execution switched` to opt into compiling supported mutations together. Rmut switches supported single-line expression-bodied methods over built-in operands. It supports integer arithmetic chains made from `int` parameters and decimal integer literals, simple integer comparisons, and logical operators over two `bool` parameters. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
 
 For single-target VSTest projects with a self-contained test configuration, pass
 `--switched-test-assembly bin/Debug/net10.0/Example.Tests.dll` to run the switched
@@ -71,6 +71,8 @@ resolved NuGet packages, and the .NET installation. Leave reuse off for time-dep
 network dependencies, or any build or test inputs you cannot enumerate.
 
 Rmut always runs the unmodified baseline and rediscovers mutants. Any change to the input
-fingerprint invalidates all outcomes. Only completed kills and survivors from fresh execution
-are eligible. An unavailable dependency, an unresolved project reference, or a damaged cache
+fingerprint invalidates all outcomes. Only completed kills and survivors are eligible. Switched outcomes use a separate
+cache fingerprint. A switched run publishes outcomes only when every mutant ran
+in the validated switched build. An unchanged run can reuse the complete set
+after the ordinary baseline passes. An unavailable dependency, an unresolved project reference, or a damaged cache
 causes fresh execution. Cache entries are local to the workspace and can be deleted at any time.
