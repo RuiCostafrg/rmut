@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -46,15 +47,15 @@ internal sealed class CompilerReplay : IDisposable
             var production = XDocument.Load(project).Root;
             var tests = XDocument.Load(testProject).Root;
             if (!IsSimpleSdkProject(production) || !IsSimpleSdkProject(tests) ||
-                production!.Elements().Any(element => element.Name != "PropertyGroup"))
+                production.Elements().Any(element => element.Name != "PropertyGroup"))
                 return null;
 
             var framework = Framework(production);
-            if (framework is null || framework != Framework(tests!) ||
+            if (framework is null || framework != Framework(tests) ||
                 !System.Text.RegularExpressions.Regex.IsMatch(framework, @"\Anet[0-9]+\.[0-9]+\z"))
                 return null;
 
-            var items = tests!.Elements("ItemGroup").SelectMany(group => group.Elements()).ToArray();
+            var items = tests.Elements("ItemGroup").SelectMany(group => group.Elements()).ToArray();
             var references = items.Where(item => item.Name == "ProjectReference").ToArray();
             if (references.Length != 1 || references[0].HasElements || references[0].Attributes().Count() != 1 ||
                 (string?)references[0].Attribute("Include") is not { } include ||
@@ -81,7 +82,7 @@ internal sealed class CompilerReplay : IDisposable
         }
     }
 
-    private static bool IsSimpleSdkProject(XElement? project) =>
+    private static bool IsSimpleSdkProject([NotNullWhen(true)] XElement? project) =>
         project?.Name == "Project" && (string?)project.Attribute("Sdk") == "Microsoft.NET.Sdk" &&
         project.Attributes().Count() == 1 &&
         project.Elements().All(group => !group.HasAttributes && (group.Name == "ItemGroup" ||

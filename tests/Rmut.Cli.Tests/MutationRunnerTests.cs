@@ -86,6 +86,30 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CompilerReplayUsesSimpleProjectsAndFallsBackForBuildOverrides(bool simpleProjects)
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """, simpleProjects: simpleProjects);
+        var log = new List<string>();
+        var report = await fixture.RunNativeAsync(switched: true, log: log.Add,
+            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true,
+            useCompilerServer: true, replayCompiler: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        Assert.Contains($"Switched execution {mutant.Id}", log);
+        Assert.Equal(simpleProjects, log.Contains("Incremental compiler replay ready."));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Fact]
     public async Task FailedSharedCompilationRetriesTheOriginalBuildInACleanWorkspace()
     {
@@ -321,7 +345,7 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source, string? buildTargets = null)
+        public Fixture(string assertion, string source = Source, string? buildTargets = null, bool simpleProjects = false)
         {
             inputs = new()
             {
@@ -359,6 +383,18 @@ public sealed class MutationRunnerTests
                     """
             };
 
+            if (simpleProjects)
+            {
+                inputs.Remove("Directory.Build.props");
+                inputs["prod/Calculator.csproj"] = """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+                    </Project>
+                    """;
+                inputs["test/Calculator.Tests.csproj"] = inputs["test/Calculator.Tests.csproj"].Replace(
+                    "<PropertyGroup>", "<PropertyGroup><TargetFramework>net10.0</TargetFramework>", StringComparison.Ordinal);
+            }
+
             if (buildTargets is not null)
                 inputs.Add("Directory.Build.targets", buildTargets);
 
@@ -379,11 +415,11 @@ public sealed class MutationRunnerTests
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
             bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false,
-            BaselineBuildMode baselineBuild = BaselineBuildMode.Default) =>
+            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = switched, SwitchedTestAssembly = switchedTestAssembly, ReuseBaselineBuild = reuseBaselineBuild,
-                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild
+                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler
             },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);

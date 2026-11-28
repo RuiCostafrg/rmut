@@ -309,3 +309,12 @@ neither project can drop those SDK steps solely because its compiler
 arguments were captured. Replay remains diagnostic-only. The supported
 separate-restore option retains the SDK build and ordinary project
 baseline.
+
+A [warm replay diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46175507563/artifacts/15276020258)
+captured the production command line during a normal original build.
+Five alternating pairs reused the same private compiler. The median
+instrumented SDK build took 1.173 s (0.917–1.220 s). Replay and placement
+of the production DLL took 0.166 s (0.115–0.170 s). The instrumented
+assemblies were byte-identical in every pair, and normal project tests
+passed with the switch off and failed the expected assertion with it
+selected. This diagnostic timed the instrumented compilation stage.
