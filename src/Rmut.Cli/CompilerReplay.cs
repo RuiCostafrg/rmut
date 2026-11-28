@@ -21,27 +21,36 @@ internal sealed class CompilerReplay : IDisposable
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureProject)'"),
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCapturePath)"),
-                    new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true"))));
+                    new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true")),
+                new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureImports)"),
+                    new XAttribute("Lines", "$(MSBuildToolsVersion);$(MSBuildExtensionsPath);$(MSBuildUserExtensionsPath)"),
+                    new XAttribute("Overwrite", "true"))));
         target.Save(Path.Combine(capture.FullName, "capture.targets"));
     }
 
     private string PlanPath => Path.Combine(capture.FullName, "arguments.txt");
 
+    private string ImportsPath => Path.Combine(capture.FullName, "imports.txt");
+
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
-        $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}"];
+        $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}"];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server)
     {
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
-            "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "MSBuildSDKsPath", "CscToolPath", "CscToolExe"];
+            "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps",
+            "CustomBeforeDirectoryBuildProps", "CustomAfterDirectoryBuildProps",
+            "CustomBeforeDirectoryBuildTargets", "CustomAfterDirectoryBuildTargets",
+            "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "MSBuildSDKsPath", "MSBuildExtensionsPath",
+            "MSBuildUserExtensionsPath", "MSBuildProjectExtensionsPath", "CscToolPath", "CscToolExe"];
         if (overrides.Any(name => Environment.GetEnvironmentVariable(name) is not null) ||
             new[] { project, testProject, testAssembly }.Any(path => path.IndexOfAny([';', '\'', '$', '%']) >= 0))
             return null;
 
         try
         {
-            if (HasBuildOverrides(project) || HasBuildOverrides(testProject))
+            if (server.HasSdkCommonTargetsHook() || HasBuildOverrides(project) || HasBuildOverrides(testProject))
                 return null;
 
             var production = XDocument.Load(project).Root;
@@ -111,7 +120,11 @@ internal sealed class CompilerReplay : IDisposable
 
     public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation)
     {
-        if (!File.Exists(PlanPath))
+        if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
+            return null;
+        var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
+        if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
+            imports.Skip(1).Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0])))
             return null;
 
         var directory = Path.GetDirectoryName(project)!;
@@ -148,6 +161,16 @@ internal sealed class CompilerReplay : IDisposable
         File.Copy(assembly, Path.Combine(buildDirectory, stem + ".dll"), overwrite: true);
         File.Copy(symbols, Path.Combine(buildDirectory, stem + ".pdb"), overwrite: true);
         return true;
+    }
+
+    private static bool HasWildcardImports(string root, string toolsVersion)
+    {
+        var version = Path.Combine(root, toolsVersion);
+        string[] locations = [Path.Combine(version, "Microsoft.Common.targets"),
+            Path.Combine(version, "Imports", "Microsoft.Common.props")];
+        return locations.SelectMany(location => new[] { Path.Combine(location, "ImportBefore"),
+                Path.Combine(location, "ImportAfter") })
+            .Any(directory => Directory.Exists(directory) && Directory.EnumerateFiles(directory).Any());
     }
 
     private static bool HasOutput(string[] arguments, string prefix, string directory, string expected)

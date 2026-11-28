@@ -69,7 +69,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 timeout, cancellation);
         if (replayCompiler && compilerServer is not null && switchedTestAssembly is not null)
             compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(project), privateProject,
-                baselineWorkspace.Map(switchedTestAssembly));
+                baselineWorkspace.Map(switchedTestAssembly), compilerServer);
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
             mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)

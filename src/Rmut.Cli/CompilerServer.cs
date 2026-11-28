@@ -39,9 +39,14 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         }
     }
 
+    private DirectoryInfo SdkDirectory => Directory.GetParent(assembly)!.Parent!.Parent!;
+
+    public bool HasSdkCommonTargetsHook() => SdkDirectory.EnumerateDirectories("v*")
+        .Any(directory => File.Exists(Path.Combine(directory.FullName, "Custom.After.Microsoft.Common.targets")));
+
     public bool IsSdkAnalyzer(string path)
     {
-        var sdk = Directory.GetParent(assembly)!.Parent!.Parent!;
+        var sdk = SdkDirectory;
         var packs = Path.Combine(sdk.Parent!.Parent!.FullName, "packs");
         return Workspace.Contains(sdk.FullName, path) || Workspace.Contains(packs, path);
     }
