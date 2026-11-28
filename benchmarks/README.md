@@ -108,3 +108,11 @@ Stryker instruments mutants into a shared build. The run measures these
 configurations end to end. It did not profile their individual phases, so the
 share of the gap attributable to builds, tests, and cache validation is unknown.
 The unchanged and test-only scenarios contributed no timing samples.
+
+
+The hosted production-edit run collected valid evidence and missed all three
+performance targets. Its Rmut configuration used fresh per-mutant builds. The
+`incremental-switched-assembly` workload repeats the same production edit with
+one instrumented Rmut build and direct VSTest assembly execution. Every timed
+Rmut mutant must run through that route. The control still builds each mutant
+separately, and the unchanged and test-only scenarios remain correctness checks.

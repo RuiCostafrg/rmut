@@ -1,6 +1,7 @@
 mod discovery;
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
 use tree_sitter::Parser;
 
@@ -33,6 +34,7 @@ struct Sources {
     result: RunResult,
     paths: Vec<Source>,
     selector: Option<String>,
+    switched_cache: bool,
 }
 
 #[derive(Serialize)]
@@ -63,6 +65,9 @@ struct Report {
 enum Request<'a> {
     Baseline,
     Sources,
+    ReuseSwitched {
+        ids: Vec<String>,
+    },
     Prepare {
         files: Vec<InstrumentedSource>,
     },
@@ -156,10 +161,20 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             }
         }
     }
+    let mut reused: Option<HashMap<String, RunResult>> = None;
+    if sources.switched_cache {
+        let ids: Vec<_> = candidates
+            .iter()
+            .flat_map(|file| file.mutations.iter().map(|mutant| mutant.id.clone()))
+            .collect();
+        if !ids.is_empty() {
+            reused = host.call(Request::ReuseSwitched { ids })?;
+        }
+    }
     let mut switched = false;
     if let Some(selector) = sources
         .selector
-        .filter(|_| candidates.iter().all(|file| file.can_instrument))
+        .filter(|_| reused.is_none() && candidates.iter().all(|file| file.can_instrument))
     {
         let files: Vec<_> = sources
             .paths
@@ -177,7 +192,14 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         for mutant in file.mutations {
-            let switched_result = if switched && mutant.can_switch() {
+            let switched_result = if let Some(outcomes) = reused.as_mut() {
+                Some(outcomes.remove(&mutant.id).ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "Missing reused mutation outcome",
+                    )
+                })?)
+            } else if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {
                     id: mutant.id.clone(),
                 })?

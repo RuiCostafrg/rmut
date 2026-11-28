@@ -22,9 +22,15 @@ jobs:
         include:
           - workload: incremental-operators
             scenario: unchanged
+          - workload: incremental-switched-assembly
+            scenario: unchanged
           - workload: incremental-operators
             scenario: test-only
+          - workload: incremental-switched-assembly
+            scenario: test-only
           - workload: incremental-operators
+            scenario: production
+          - workload: incremental-switched-assembly
             scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}

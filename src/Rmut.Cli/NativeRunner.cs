@@ -18,6 +18,7 @@ internal static class NativeRunner
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "command")]
     [JsonDerivedType(typeof(Baseline), "baseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
+    [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
@@ -26,6 +27,7 @@ internal static class NativeRunner
     private abstract record Request;
     private sealed record Baseline : Request;
     private sealed record Sources : Request;
+    private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
@@ -61,7 +63,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            using var retry = new EvaluationSession(options with { OutcomeCache = null }, timeout, cancellation);
+            using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -100,6 +102,15 @@ internal static class NativeRunner
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
                         break;
+                    case ReuseSwitched reuse when reuse.Ids is { Length: > 0 } &&
+                        reuse.Ids.All(id => id is { Length: 64 }) &&
+                        reuse.Ids.Distinct(StringComparer.Ordinal).Count() == reuse.Ids.Length:
+                        var outcomes = session.ReuseSwitched(reuse.Ids);
+                        if (outcomes is not null)
+                            foreach (var id in reuse.Ids)
+                                log($"Reused outcome {id}");
+                        await ReplyAsync(outcomes);
+                        break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
@@ -110,7 +121,10 @@ internal static class NativeRunner
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
                         if (switched is not null)
+                        {
                             log($"Switched execution {evaluation.Id}");
+                            session.Remember(evaluation.Id, switched, switched: true);
+                        }
                         await ReplyAsync(switched);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
