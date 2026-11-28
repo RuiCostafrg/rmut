@@ -28,6 +28,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? baselineBuildSnapshot;
     private readonly List<string> originals = [];
     private readonly string? selector;
+    private readonly string? baselineResults;
+    private readonly bool coverlet;
     private Workspace? switchedWorkspace;
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
@@ -47,6 +49,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             switchedTestAssembly = Path.GetFullPath(relativeAssembly, testDirectory);
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
+        }
+        coverlet = options.Coverlet;
+        if (options.BaselineResults is { } results)
+        {
+            baselineResults = Path.TrimEndingDirectorySeparator(Path.GetFullPath(results));
+            if (Path.Exists(baselineResults))
+                throw new IOException($"Baseline results directory already exists: {baselineResults}");
         }
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
@@ -92,7 +101,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        return await TestAsync(privateProject, cancellation);
+        return await TestAsync(privateProject, cancellation, exportResults: baselineResults, collectCoverlet: coverlet);
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -415,7 +424,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null,
+        string? exportResults = null, bool collectCoverlet = false)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -441,6 +451,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 ? [.. arguments, "--environment", assignment]
                 : [.. arguments, $"--environment:{assignment}"];
         }
+        if (collectCoverlet)
+            arguments = [.. arguments, "--collect", "XPlat Code Coverage"];
+
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, console?.Environment, arguments);
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
@@ -452,7 +465,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             var total = 0;
             var failed = 0;
-            foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
+            var reports = Directory.GetFiles(results, "*.trx");
+            foreach (var path in reports)
             {
                 var summary = XDocument.Load(path).Root?.Elements()
                     .SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
@@ -469,6 +483,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            if (exportResults is not null)
+            {
+                var coverage = Directory.GetFiles(results, "coverage.cobertura.xml", SearchOption.AllDirectories);
+                if (collectCoverlet && coverage.Length == 0)
+                    return new RunResult(Outcome.RunnerError, $"Coverlet did not produce a Cobertura report. {test.Diagnostics}");
+
+                ExportBaselineResults(results, exportResults, reports.Concat(coverage), cancellation);
+            }
+
             return (test.ExitCode, total, failed) switch
             {
                 (0, > 0, 0) => new RunResult(Outcome.Passed),
@@ -479,6 +502,32 @@ internal sealed class EvaluationSession : IAsyncDisposable
         catch (Exception ex) when (ex is XmlException or InvalidOperationException or FormatException or ArgumentNullException)
         {
             return new RunResult(Outcome.RunnerError, $"Invalid test results: {ex.Message}");
+        }
+    }
+
+    private static void ExportBaselineResults(string results, string destination, IEnumerable<string> files,
+        CancellationToken cancellation)
+    {
+        var parent = Path.GetDirectoryName(destination)!;
+        var staging = Path.Combine(parent, $".rmut-results-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(staging);
+        try
+        {
+            foreach (var source in files)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                var target = Path.Combine(staging, Path.GetRelativePath(results, source));
+                Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+                File.Copy(source, target);
+            }
+
+            cancellation.ThrowIfCancellationRequested();
+            Directory.Move(staging, destination);
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+                Directory.Delete(staging, recursive: true);
         }
     }
 
