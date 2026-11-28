@@ -44,22 +44,31 @@ internal sealed class CompilerReplay : IDisposable
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}"];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
     {
+        rejection = "Project settings are outside the supported compiler replay scope.";
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
             "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps",
             "CustomBeforeDirectoryBuildProps", "CustomAfterDirectoryBuildProps",
             "CustomBeforeDirectoryBuildTargets", "CustomAfterDirectoryBuildTargets",
             "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "MSBuildSDKsPath", "MSBuildExtensionsPath",
             "MSBuildUserExtensionsPath", "MSBuildProjectExtensionsPath", "CscToolPath", "CscToolExe"];
-        if (overrides.Any(name => Environment.GetEnvironmentVariable(name) is not null) ||
-            new[] { project, testProject, testAssembly }.Any(path => path.IndexOfAny([';', '\'', '$', '%']) >= 0))
+        var ambientOverride = overrides.FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is not null);
+        if (ambientOverride is not null)
+        {
+            rejection = $"MSBuild environment override {ambientOverride}.";
+            return null;
+        }
+        if (new[] { project, testProject, testAssembly }.Any(path => path.IndexOfAny([';', '\'', '$', '%']) >= 0))
             return null;
 
         try
         {
             if (server.HasSdkCommonTargetsHook() || HasBuildOverrides(project) || HasBuildOverrides(testProject))
+            {
+                rejection = "The workspace or SDK defines custom build imports.";
                 return null;
+            }
 
             var production = XDocument.Load(project).Root;
             var tests = XDocument.Load(testProject).Root;
@@ -95,7 +104,10 @@ internal sealed class CompilerReplay : IDisposable
 
             var expectedTest = Path.Combine(Path.GetDirectoryName(testProject)!, "bin", "Debug", framework,
                 Path.GetFileNameWithoutExtension(testProject) + ".dll");
-            return expectedTest == testAssembly ? new CompilerReplay(project, framework, testAssembly) : null;
+            if (expectedTest != testAssembly)
+                return null;
+            rejection = null;
+            return new CompilerReplay(project, framework, testAssembly);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {
@@ -130,10 +142,14 @@ internal sealed class CompilerReplay : IDisposable
         return false;
     }
 
+    public string? Rejection { get; private set; }
+
     public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation)
     {
+        Rejection = "The SDK did not write a compiler plan.";
         if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
             return null;
+        Rejection = "The SDK import paths are unsupported or contain custom imports.";
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
             imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
@@ -148,6 +164,7 @@ internal sealed class CompilerReplay : IDisposable
         var symbols = Path.ChangeExtension(assembly, ".pdb");
         var testDirectory = Path.GetDirectoryName(testAssembly)!;
         var destination = Path.Combine(testDirectory, stem + ".dll");
+        Rejection = "The captured compiler inputs or outputs are outside the supported layout.";
         var arguments = await File.ReadAllLinesAsync(PlanPath, cancellation);
         if (arguments.Any(arg => arg.StartsWith('@') ||
                 new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
@@ -163,9 +180,11 @@ internal sealed class CompilerReplay : IDisposable
         File.Delete(assembly);
         File.Delete(reference);
         File.Delete(symbols);
+        Rejection = "Compiler replay failed to produce the expected outputs.";
         var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments);
         if (compilation.ExitCode != 0 || !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
             return false;
+        Rejection = "Compiler replay changed the production reference assembly.";
         var newReference = await File.ReadAllBytesAsync(reference, cancellation);
         if (!originalReference.AsSpan().SequenceEqual(newReference))
             return false;
@@ -175,6 +194,7 @@ internal sealed class CompilerReplay : IDisposable
         File.Copy(symbols, Path.ChangeExtension(destination, ".pdb"), overwrite: true);
         File.Copy(assembly, Path.Combine(buildDirectory, stem + ".dll"), overwrite: true);
         File.Copy(symbols, Path.Combine(buildDirectory, stem + ".pdb"), overwrite: true);
+        Rejection = null;
         return true;
     }
 

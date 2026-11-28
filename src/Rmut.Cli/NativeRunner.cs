@@ -109,6 +109,8 @@ internal static class NativeRunner
                         });
                         if (prepared.Build != SwitchedBuild.Unavailable && session.UsedCompilerReplay)
                             log("Incremental compiler replay ready.");
+                        else if (session.CompilerReplayRejection is { } replayRejection)
+                            log($"Compiler replay skipped. {replayRejection}");
                         if (prepared.Build == SwitchedBuild.IncrementalWithDirectConsole)
                             log("Direct VSTest console ready.");
                         if (prepared.FirstResult is not null)
