@@ -88,3 +88,23 @@ reports. The clean benchmark thresholds remain visible as reference values in th
 summary. They govern the clean performance gate. This small production edit measures the cost
 of a full mutant rerun after invalidation. The unchanged and test-only scenarios are correctness
 checks because Stryker skips mutants in those scenarios.
+
+### Hosted production-edit result
+
+On Ubuntu 24.04 x64 with .NET SDK 10.0.404 and two pinned logical CPUs, five
+measured pairs followed one warmup. Each tool completed the same five mutants
+in each pair. All identities and outcomes matched fresh controls. Both tools
+reported zero reuse, and the aggregate excludes seeds and fresh controls.
+[Hosted run and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46134791637)
+
+| Metric | Stryker.NET median (range) | Rmut median (range) | Rmut / Stryker median |
+| --- | ---: | ---: | ---: |
+| Elapsed | 19.17 s (18.97–19.38) | 44.50 s (44.29–45.37) | 2.32× |
+| CPU | 24.91 s (24.75–25.15) | 60.65 s (60.41–61.81) | 2.44× |
+| Peak cgroup memory | 227.0 MiB (226.8–227.3) | 208.2 MiB (205.2–209.5) | 0.92× |
+
+Rmut's fresh evaluator builds and tests each mutant in a private workspace.
+Stryker instruments mutants into a shared build. The run measures these
+configurations end to end. It did not profile their individual phases, so the
+share of the gap attributable to builds, tests, and cache validation is unknown.
+The unchanged and test-only scenarios contributed no timing samples.
