@@ -57,6 +57,10 @@ processes remain isolated. With the private compiler selected,
 `--switched-baseline-build separate-restore` runs the SDK restore in its
 own process before the original build to reduce peak build memory.
 
+Use `--baseline-results DIRECTORY` to export the VSTest baseline TRX to a new directory.
+Add `--collect "XPlat Code Coverage"` to export Coverlet's Cobertura report from that
+baseline. The test project needs a reference to `coverlet.collector`.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 ## Verify a local package
@@ -74,9 +78,23 @@ The smoke test installs the package from the local feed and runs it from a tempo
 
 The installed-package smoke test passed with .NET SDK 10.0.404, xUnit 2.9.3, and VSTest 18.12.0 on Linux ARM64. The local PRoot environment required setting `VSTestConsolePath` to the 18.12.0 console from `Microsoft.TestPlatform.CLI` to work around SDK-bundled VSTest host detection. GitHub Actions is configured for Ubuntu 24.04. [VSTest host detection issue](https://github.com/microsoft/vstest/issues/16446)
 
+The framework matrix installs the same package and runs each framework with
+Coverlet off and on. It requires incremental builds and both mutants to complete
+through the SDK's direct VSTest console. For example, with SDK 10.0.404 installed,
+run the xUnit cell with a new output directory.
+
+```sh
+bash scripts/test-framework-matrix.sh "$feed" 0.0.0-ci XUNIT 10.0.404 "$(mktemp -d)"
+```
+
+Use `MSTEST`, `XUNIT`, or `NUNIT` and an installed .NET 10 or 11 SDK version.
+Set `RMUT_MATRIX_RUNNER=assembly` to put the SDK pin inside the workspace
+and verify the incremental `dotnet test` assembly fallback. The .NET 10 runtime
+is required to launch the tool in a .NET 11 cell.
+
 ## Publish a release
 
-The GitHub Actions workflow publishes package `Rmut` to the NuGet.org V3 feed. A tag of the form `vMAJOR.MINOR.PATCH` sets the NuGet version by dropping the leading `v`. For example, `v0.1.0` publishes `Rmut` version `0.1.0`. The publish job uploads the same package that passed the build, tests, and installed-tool smoke check.
+The GitHub Actions workflow publishes package `Rmut` to the NuGet.org V3 feed. A tag of the form `vMAJOR.MINOR.PATCH` sets the NuGet version by dropping the leading `v`. For example, `v0.1.0` publishes `Rmut` version `0.1.0`. The publish job uploads the same package that passed the build, tests, installed-tool smoke check, and framework matrix.
 
 Before cutting the first tag, configure a NuGet.org account authorized to publish `Rmut`. In NuGet.org, add a GitHub Actions trusted publishing policy for repository `RuiCostafrg/rmut`, workflow file `ci.yml`, and environment `nuget`. Select the user or organization that will own the package. Scope the policy to `Rmut` and allow publishing a new package for the first release and new versions for subsequent releases. Create the `nuget` environment in GitHub and set its `NUGET_USER` secret to the account's NuGet.org profile name. The workflow exchanges its GitHub OIDC token for a short-lived NuGet API key. [NuGet trusted publishing setup](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
 
