@@ -51,9 +51,10 @@ internal sealed class CompilerReplay : IDisposable
             "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps",
             "CustomBeforeDirectoryBuildProps", "CustomAfterDirectoryBuildProps",
             "CustomBeforeDirectoryBuildTargets", "CustomAfterDirectoryBuildTargets",
-            "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "MSBuildSDKsPath", "MSBuildExtensionsPath",
+            "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath",
             "MSBuildUserExtensionsPath", "MSBuildProjectExtensionsPath", "CscToolPath", "CscToolExe"];
-        var ambientOverride = overrides.FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is not null);
+        var ambientOverride = overrides.FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is not null)
+            ?? server.FindSdkEnvironmentOverride();
         if (ambientOverride is not null)
         {
             rejection = $"MSBuild environment override {ambientOverride}.";
