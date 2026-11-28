@@ -53,7 +53,9 @@ private-server` reuses a compiler process across the original and
 instrumented SDK builds. The server is private to the run and shuts
 down before switched tests start. If the SDK compiler is unavailable or
 the shared baseline build fails, Rmut uses standalone compilation. Test
-processes remain isolated.
+processes remain isolated. With the private compiler selected,
+`--switched-baseline-build separate-restore` runs the SDK restore in its
+own process before the original build to reduce peak build memory.
 
 Use `--baseline-results DIRECTORY` to export the VSTest baseline TRX to a new directory.
 Add `--collect "XPlat Code Coverage"` to export Coverlet's Cobertura report from that

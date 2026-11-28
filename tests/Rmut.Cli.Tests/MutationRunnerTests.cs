@@ -141,8 +141,10 @@ public sealed class MutationRunnerTests
             """);
         var log = new List<string>();
         var report = await fixture.RunNativeAsync(switched: true, log: log.Add,
-            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, switchedWorkers: 2, useCompilerServer: true);
+            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, switchedWorkers: 2, useCompilerServer: true,
+            baselineBuild: BaselineBuildMode.SeparateRestore);
 
+        Assert.Contains("Baseline build mode: SeparateRestore", log);
         Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
         Assert.Equal(Outcome.Killed, Assert.Single(report.Mutants).Outcome);
         Assert.Contains("Switched build unavailable. Using fresh execution.", log);
@@ -376,11 +378,12 @@ public sealed class MutationRunnerTests
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
-            bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false) =>
+            bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false,
+            BaselineBuildMode baselineBuild = BaselineBuildMode.Default) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = switched, SwitchedTestAssembly = switchedTestAssembly, ReuseBaselineBuild = reuseBaselineBuild,
-                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer
+                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild
             },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);

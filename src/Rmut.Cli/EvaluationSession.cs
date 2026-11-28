@@ -399,8 +399,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
             skipRestore = true;
         }
-        if (mode == BaselineBuildMode.SingleNode)
-            arguments = [.. arguments, "-maxcpucount:1"];
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
         if (rejectFrameworkTypeConflicts)
