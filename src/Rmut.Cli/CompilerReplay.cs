@@ -136,7 +136,7 @@ internal sealed class CompilerReplay : IDisposable
             return null;
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
-            imports.Skip(1).Select(path => path.Replace('\', Path.DirectorySeparatorChar))
+            imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
                 .Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0], server.IsSdkDirectory(path))))
             return null;
 
