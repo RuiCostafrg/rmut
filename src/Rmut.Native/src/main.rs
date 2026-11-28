@@ -30,6 +30,7 @@ struct Source {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Sources {
     result: RunResult,
     paths: Vec<Source>,
@@ -264,4 +265,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = run(&mut host)?;
     host.send(Request::Finish { report: &report })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Sources;
+
+    #[test]
+    fn reads_switched_cache_flag_from_managed_sources_reply() {
+        let reply = r#"{"result":{"outcome":"passed","details":null},"paths":[],"selector":null,"switchedCache":true}"#;
+        let sources: Sources = serde_json::from_str(reply).unwrap();
+        assert!(sources.switched_cache);
+    }
 }
