@@ -318,3 +318,35 @@ of the production DLL took 0.166 s (0.115–0.170 s). The instrumented
 assemblies were byte-identical in every pair, and normal project tests
 passed with the switch off and failed the expected assertion with it
 selected. This diagnostic timed the instrumented compilation stage.
+
+## Guarded instrumented compiler replay
+
+The [first guarded run](https://github.com/RuiCostafrg/rmut/actions/runs/46176156316/artifacts/15275478768)
+matched all five pairs and proved replay was active. CPU and memory
+passed. Wall time crossed the threshold with a 0.534× median paired
+ratio and a 0.449–0.573× range.
+
+The [initial import-guard run](https://github.com/RuiCostafrg/rmut/actions/runs/46176337012/artifacts/15275907207)
+exited normally on the warmup but used SDK compilation. The trace showed
+capture arguments on the original build and an ordinary SDK build in
+place of replay. The wildcard check was rejecting SDK files under
+`Current/Microsoft.Common.targets/ImportAfter`. The exception now names
+`Microsoft.TestPlatform.ImportAfter.targets` and
+`Microsoft.NET.Build.Extensions.targets` in the selected SDK directory.
+Custom imports in that directory or the user extensions directory still
+disable replay.
+
+The [corrected run](https://github.com/RuiCostafrg/rmut/actions/runs/46176830115/artifacts/15276221300)
+used the pinned .NET SDK 10.0.404 on an AMD EPYC 7763 and two workers per
+tool. All five measured pairs matched and required the replay success
+marker. The trace shows direct compiler execution and the marker.
+
+| Metric | Median paired ratio (range) | Gate |
+| --- | ---: | ---: |
+| Wall time | 0.537× (0.514–0.542) | 0.50×, fail |
+| Peak memory | 0.752× (0.738–0.783) | 0.80×, pass |
+| CPU time | 0.591× (0.574–0.628) | 0.80×, pass |
+
+Rmut's median wall time was 11.70 s against 22.14 s for Stryker.
+The median still needs to drop about 0.63 s to reach half the
+Stryker median on that run.

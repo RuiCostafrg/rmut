@@ -57,6 +57,12 @@ processes remain isolated. With the private compiler selected,
 `--switched-baseline-build separate-restore` runs the SDK restore in its
 own process before the original build to reduce peak build memory.
 
+`--switched-compiler private-server-replay` also captures the original
+production compiler arguments for a restricted two-project SDK build.
+It checks the reference assembly and runs the usual switched control
+after replay. Custom build imports, unsupported project shapes, and
+failed output checks use the normal SDK build path.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 ## Verify a local package
