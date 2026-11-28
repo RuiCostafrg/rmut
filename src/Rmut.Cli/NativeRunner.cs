@@ -107,6 +107,8 @@ internal static class NativeRunner
                             SwitchedBuild.Clean => "Switched build ready.",
                             _ => "Switched build unavailable. Using fresh execution."
                         });
+                        if (prepared.Build != SwitchedBuild.Unavailable && session.UsedCompilerReplay)
+                            log("Incremental compiler replay ready.");
                         if (prepared.Build == SwitchedBuild.IncrementalWithDirectConsole)
                             log("Direct VSTest console ready.");
                         if (prepared.FirstResult is not null)

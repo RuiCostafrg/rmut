@@ -25,6 +25,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool useCompilerServer;
     private readonly BaselineBuildMode baselineBuild;
     private CompilerServer? compilerServer;
+    private readonly bool replayCompiler;
+    private CompilerReplay? compilerReplay;
     private Workspace? baselineBuildSnapshot;
     private readonly List<string> originals = [];
     private readonly string? selector;
@@ -34,6 +36,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private VSTestConsole? vstestConsole;
 
     public int SwitchedWorkers { get; }
+    public bool UsedCompilerReplay { get; private set; }
     public BaselineBuildMode UsedBaselineBuildMode { get; private set; }
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
@@ -52,6 +55,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         this.timeout = timeout;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         useCompilerServer = options.UseCompilerServer;
+        replayCompiler = options.ReplayCompiler;
         baselineBuild = options.BaselineBuild;
         SwitchedWorkers = options.SwitchedWorkers;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
@@ -63,8 +67,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (useCompilerServer && !HasWorkspaceSdkOverride(privateProject, baselineWorkspace.Root))
             compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!,
                 timeout, cancellation);
+        if (replayCompiler && compilerServer is not null && switchedTestAssembly is not null)
+            compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(project), privateProject,
+                baselineWorkspace.Map(switchedTestAssembly));
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
-            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild);
+            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
             UsedBaselineBuildMode = baselineBuild;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
@@ -189,18 +196,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
         Workspace template, IReadOnlyList<InstrumentedFile> files, string? firstMutant,
         CancellationToken cancellation, bool skipRestore)
     {
-        if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))
-            File.Delete(template.Map(assembly));
-
         foreach (var file in files)
             await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
 
-        var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true,
-            skipRestore: skipRestore, server: skipRestore ? compilerServer : null);
+        var replayed = skipRestore && compilerServer is { } server && compilerReplay is { } replay
+            ? await replay.TryBuildAsync(server, timeout, cancellation)
+            : null;
+        if (replayed is null)
+        {
+            if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))
+                File.Delete(template.Map(assembly));
+            var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true,
+                skipRestore: skipRestore, server: skipRestore ? compilerServer : null);
+            if (build.Outcome != Outcome.Passed)
+                return (false, null);
+        }
         if (skipRestore)
             await StopCompilerServerAsync();
-        if (build.Outcome != Outcome.Passed)
+        if (replayed == false)
             return (false, null);
+        UsedCompilerReplay = replayed == true;
 
         // An incremental target can decide to skip compilation. Check that the
         // production DLL loaded from the test output contains this run's selector.
@@ -266,6 +281,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         using var baseline = baselineWorkspace;
         using var snapshot = baselineBuildSnapshot;
+        using var replay = compilerReplay;
         try
         {
             await StopCompilerServerAsync();
@@ -368,7 +384,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
         bool rejectFrameworkTypeConflicts = false, bool skipRestore = false, CompilerServer? server = null,
-        BaselineBuildMode mode = BaselineBuildMode.Default)
+        BaselineBuildMode mode = BaselineBuildMode.Default, CompilerReplay? capture = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -392,6 +408,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
+        if (capture is not null)
+            arguments = [.. arguments, .. capture.CaptureArguments];
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var build = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);

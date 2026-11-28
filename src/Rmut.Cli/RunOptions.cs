@@ -6,7 +6,7 @@ internal enum BaselineBuildMode { Default, SeparateRestore }
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
-    BaselineBuildMode BaselineBuild = BaselineBuildMode.Default)
+    BaselineBuildMode BaselineBuild = BaselineBuildMode.Default, bool ReplayCompiler = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -44,8 +44,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var compiler = paths.GetValueOrDefault("--switched-compiler", "standalone");
-        if (compiler is not ("standalone" or "private-server") ||
-            (compiler == "private-server" && execution != "switched-incremental"))
+        if (compiler is not ("standalone" or "private-server" or "private-server-replay") ||
+            (compiler != "standalone" && execution != "switched-incremental"))
             return false;
 
         var baselineBuild = paths.GetValueOrDefault("--switched-baseline-build", "default") switch
@@ -55,11 +55,11 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             _ => (BaselineBuildMode?)null
         };
         if (baselineBuild is null ||
-            (baselineBuild != BaselineBuildMode.Default && compiler != "private-server"))
+            (baselineBuild != BaselineBuildMode.Default && compiler == "standalone"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,
-            execution == "switched-incremental", workers == "2" ? 2 : 1, compiler == "private-server", baselineBuild.Value);
+            execution == "switched-incremental", workers == "2" ? 2 : 1, compiler != "standalone", baselineBuild.Value, compiler == "private-server-replay");
         return true;
     }
 }

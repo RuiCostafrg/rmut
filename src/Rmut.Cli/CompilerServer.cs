@@ -39,6 +39,18 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         }
     }
 
+    public bool IsSdkAnalyzer(string path)
+    {
+        var sdk = Directory.GetParent(assembly)!.Parent!.Parent!;
+        var packs = Path.Combine(sdk.Parent!.Parent!.FullName, "packs");
+        return Workspace.Contains(sdk.FullName, path) || Workspace.Contains(packs, path);
+    }
+
+    public Task<ProcessResult> ReplayAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
+        string[] arguments) => DotnetProcess.RunAsync(directory, timeout, cancellation,
+            ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
+                "/noconfig", .. arguments, "/warnaserror+:0436"]);
+
     public async ValueTask DisposeAsync()
     {
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,

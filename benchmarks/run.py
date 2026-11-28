@@ -243,6 +243,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                     result["baseline_build"] = f"Baseline build mode: {baseline_mode}" in log.splitlines()
                     if not result["baseline_build"]:
                         raise ValueError("Rmut did not use the requested baseline build mode")
+                if spec.get("require_compiler_replay"):
+                    result["compiler_replay"] = "Incremental compiler replay ready." in log.splitlines()
+                    if not result["compiler_replay"]:
+                        raise ValueError("Rmut did not use the captured compiler arguments")
                 expected_ids = [mutant["id"] for mutant in data["mutants"]]
                 result["switched_mutants"] = len(switched_ids)
                 if sorted(switched_ids) != sorted(expected_ids):
