@@ -25,7 +25,15 @@ internal sealed class CompilerReplay : IDisposable
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureImports)"),
                     new XAttribute("Lines", "$(MSBuildToolsVersion);$(MSBuildExtensionsPath);$(MSBuildUserExtensionsPath)"),
                     new XAttribute("Overwrite", "true"))));
-        target.Save(Path.Combine(capture.FullName, "capture.targets"));
+        try
+        {
+            target.Save(Path.Combine(capture.FullName, "capture.targets"));
+        }
+        catch
+        {
+            capture.Delete(recursive: true);
+            throw;
+        }
     }
 
     private string PlanPath => Path.Combine(capture.FullName, "arguments.txt");
@@ -81,6 +89,10 @@ internal sealed class CompilerReplay : IDisposable
                     return null;
             }
 
+            if (Path.GetFileNameWithoutExtension(project).Equals(
+                Path.GetFileNameWithoutExtension(testProject), StringComparison.OrdinalIgnoreCase))
+                return null;
+
             var expectedTest = Path.Combine(Path.GetDirectoryName(testProject)!, "bin", "Debug", framework,
                 Path.GetFileNameWithoutExtension(testProject) + ".dll");
             return expectedTest == testAssembly ? new CompilerReplay(project, framework, testAssembly) : null;
@@ -124,7 +136,8 @@ internal sealed class CompilerReplay : IDisposable
             return null;
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
-            imports.Skip(1).Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0])))
+            imports.Skip(1).Select(path => path.Replace('\', Path.DirectorySeparatorChar))
+                .Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0])))
             return null;
 
         var directory = Path.GetDirectoryName(project)!;
@@ -136,7 +149,9 @@ internal sealed class CompilerReplay : IDisposable
         var testDirectory = Path.GetDirectoryName(testAssembly)!;
         var destination = Path.Combine(testDirectory, stem + ".dll");
         var arguments = await File.ReadAllLinesAsync(PlanPath, cancellation);
-        if (arguments.Any(arg => arg.StartsWith('@') || arg.StartsWith("/generatedfilesout:", StringComparison.OrdinalIgnoreCase)) ||
+        if (arguments.Any(arg => arg.StartsWith('@') ||
+                new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
+                    .Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) ||
             arguments.Where(arg => arg.StartsWith("/analyzer:", StringComparison.OrdinalIgnoreCase))
                 .Any(arg => !server.IsSdkAnalyzer(Path.GetFullPath(arg["/analyzer:".Length..].Trim('"'), directory))) ||
             !HasOutput(arguments, "/out:", directory, assembly) || !HasOutput(arguments, "/refout:", directory, reference) ||
