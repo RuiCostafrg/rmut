@@ -137,7 +137,7 @@ internal sealed class CompilerReplay : IDisposable
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
             imports.Skip(1).Select(path => path.Replace('\', Path.DirectorySeparatorChar))
-                .Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0])))
+                .Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0], server.IsSdkDirectory(path))))
             return null;
 
         var directory = Path.GetDirectoryName(project)!;
@@ -178,14 +178,18 @@ internal sealed class CompilerReplay : IDisposable
         return true;
     }
 
-    private static bool HasWildcardImports(string root, string toolsVersion)
+    private static bool HasWildcardImports(string root, string toolsVersion, bool sdkDirectory)
     {
         var version = Path.Combine(root, toolsVersion);
         string[] locations = [Path.Combine(version, "Microsoft.Common.targets"),
             Path.Combine(version, "Imports", "Microsoft.Common.props")];
+        var standardSdkImports = Path.Combine(locations[0], "ImportAfter");
         return locations.SelectMany(location => new[] { Path.Combine(location, "ImportBefore"),
                 Path.Combine(location, "ImportAfter") })
-            .Any(directory => Directory.Exists(directory) && Directory.EnumerateFiles(directory).Any());
+            .Where(Directory.Exists)
+            .SelectMany(directory => Directory.EnumerateFiles(directory))
+            .Any(file => !sdkDirectory || Path.GetDirectoryName(file) != standardSdkImports ||
+                Path.GetFileName(file) is not ("Microsoft.TestPlatform.ImportAfter.targets" or "Microsoft.NET.Build.Extensions.targets"));
     }
 
     private static bool HasOutput(string[] arguments, string prefix, string directory, string expected)
