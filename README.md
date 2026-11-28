@@ -24,7 +24,7 @@ Add `--json report.json` to save the baseline and individual mutant outcomes.
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
 
-Use `--execution switched` to opt into compiling supported mutations together. Rmut currently switches single-line binary expressions that form the entire body of an expression-bodied `int` or `bool` method, with operands drawn from `int` parameters and decimal integer literals. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
+Use `--execution switched` to opt into compiling supported mutations together. Rmut switches supported single-line expression-bodied methods over built-in operands. It supports integer arithmetic chains made from `int` parameters and decimal integer literals, simple integer comparisons, and logical operators over two `bool` parameters. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
 
 For single-target VSTest projects with a self-contained test configuration, pass
 `--switched-test-assembly bin/Debug/net10.0/Example.Tests.dll` to run the switched
