@@ -39,7 +39,7 @@ def child():
                 "durations": [row.get("duration") for row in root.findall(".//{*}UnitTestResult")],
             })
     with (output / "children.jsonl").open("a") as stream:
-        print(json.dumps(dict(verb=verb, cwd=os.getcwd(), started=started, finished=finished,
+        print(json.dumps(dict(verb=verb, arguments=arguments, cwd=os.getcwd(), started=started, finished=finished,
                               exit_code=result.returncode, tests=tests)), file=stream)
     return result.returncode
 
