@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Rmut.Cli;
 
-internal enum BaselineBuildMode { Default, SingleNode, SeparateRestore }
+internal enum BaselineBuildMode { Default, SeparateRestore }
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
@@ -51,7 +51,6 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var baselineBuild = paths.GetValueOrDefault("--switched-baseline-build", "default") switch
         {
             "default" => BaselineBuildMode.Default,
-            "single-node" => BaselineBuildMode.SingleNode,
             "separate-restore" => BaselineBuildMode.SeparateRestore,
             _ => (BaselineBuildMode?)null
         };

@@ -257,3 +257,25 @@ at 0.529× (0.443–0.598), peak memory failed at 0.845× (0.831–0.878),
 and CPU passed at 0.586× (0.585–0.592). The original build again reached
 the sampled PSS peak at 333.57 MiB, within 0.03 MiB of the untuned trace.
 The workstation setting was reverted.
+
+## Original build phase isolation
+
+Both trials used two workers per tool on Intel Xeon 6975P-C VMs.
+The requested baseline mode was required in every timed sample. All five
+pairs matched the mutation identities and outcomes in both trials.
+
+| Baseline mode | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| [Single MSBuild node](https://github.com/RuiCostafrg/rmut/actions/runs/46134823755/artifacts/15258888775) | 0.527× (0.470–0.552), inconclusive | 0.805× (0.80001–0.816), fail | 0.588× (0.583–0.591), pass |
+| [Separate SDK restore](https://github.com/RuiCostafrg/rmut/actions/runs/46134823879/artifacts/15258918572) | 0.540× (0.528–0.618), fail | 0.705× (0.692–0.753), pass | 0.608× (0.603–0.626), pass |
+
+The single-node trace had a 337.00 MiB sampled PSS peak in the original
+build. The node cap was removed. Separate restore reduced the observed
+median cgroup peak to 208.84 MiB and shifted the sampled PSS peak to the
+original test, with the compiler still resident. The traced critical
+path included SDK restore (1.90 s), the original build (4.49 s), the
+original test (3.12 s), source discovery (0.78 s), the instrumented build
+(1.82 s), compiler shutdown (0.37 s), and three switched test waves
+(2.05–2.17 s each). The untraced median wall-time gap to half of Stryker's
+median was 0.53 s. The option remains available for builds where peak
+memory is the priority.

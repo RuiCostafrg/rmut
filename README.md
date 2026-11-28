@@ -53,7 +53,9 @@ private-server` reuses a compiler process across the original and
 instrumented SDK builds. The server is private to the run and shuts
 down before switched tests start. If the SDK compiler is unavailable or
 the shared baseline build fails, Rmut uses standalone compilation. Test
-processes remain isolated.
+processes remain isolated. With the private compiler selected,
+`--switched-baseline-build separate-restore` runs the SDK restore in its
+own process before the original build to reduce peak build memory.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
