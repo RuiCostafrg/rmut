@@ -216,3 +216,33 @@ The earlier replay run used a different hosted VM. The paired ratios measure
 each candidate against its own Stryker control. They do not isolate the
 end-to-end effect of captured discovery. This run kept restore policy fixed.
 [Hosted benchmark and diagnostic artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46263773953)
+
+### Separate restore experiment
+
+The `incremental-switched-separate-restore` workload changes only Rmut's
+baseline restore policy relative to `90562f3`. It runs restore in a separate
+SDK process and builds the same private baseline with `--no-restore`. The
+paired timer includes both processes and every later phase. Both tools
+independently seed outside the timer and run all five mutants serially.
+Every seed and measured Rmut sample must confirm separate restore, captured
+discovery, and compiler replay. Independent fresh outcomes gate the paired
+results. The primary target is peak cgroup memory at or below 0.80× Stryker.
+The separate diagnostic records the added restore process and the build and
+test phases in both seed and measured invocations.
+
+The hosted separate-restore run at `41cb57c` completed five equivalent pairs
+and one excluded warmup. Every Rmut seed and measured invocation used the
+separate restore, captured discovery, and replay. Both tools ran all five
+mutants, reused zero outcomes, and matched fresh results. Median paired
+Rmut-to-Stryker ratios were 0.755× elapsed (0.746–0.767, fail), 0.927× peak
+memory (0.925–0.992, fail), and 0.718× CPU (0.702–0.721, pass).
+[Hosted benchmark and profiles](https://github.com/RuiCostafrg/rmut/actions/runs/46291993426)
+
+The same hosted diagnostic recorded one trace per configuration. Separate
+restore plus compilation took 3.28 s in the seed and 3.40 s after the edit.
+Integrated restore plus compilation took 2.98 s and 3.01 s respectively.
+Testing was the largest measured phase in the candidate trace, at about
+6.15 s in each stage. The traces identify where time was spent in those
+samples. Estimating a repeatable restore overhead or isolating a memory
+effect would require repeated same-host comparisons against integrated restore. The separate-restore candidate missed the memory
+target on every measured pair.

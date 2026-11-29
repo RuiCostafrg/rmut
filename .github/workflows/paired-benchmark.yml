@@ -6,14 +6,14 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
         type: boolean
         default: false
   push:
-    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay]
+    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore]
     paths:
       - '.github/workflows/paired-benchmark.yml'
       - 'benchmarks/run.py'
@@ -54,7 +54,7 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Run paired benchmark
         env:
-          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -94,7 +94,7 @@ jobs:
           taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
             "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/profile" "$WORKLOAD"
       - name: Profile production edit against fresh and clean controls
-        if: ${{ !cancelled() && (github.ref_name == 'perf/incremental-discovery-evaluation' || github.ref_name == 'perf/incremental-compiler-replay') }}
+        if: ${{ !cancelled() && (github.ref_name == 'perf/incremental-discovery-evaluation' || github.ref_name == 'perf/incremental-compiler-replay' || github.ref_name == 'perf/incremental-separate-restore') }}
         run: |
           parent="$RUNNER_TEMP/parent-source"
           mkdir "$parent"
@@ -104,6 +104,9 @@ jobs:
             # This parent already supports private-server-replay and only lacks captured discovery.
             parent_rev=e2ec63f
             workload=incremental-switched-replay
+          elif [[ "$GITHUB_REF_NAME" == perf/incremental-separate-restore ]]; then
+            parent_rev=90562f3
+            workload=incremental-switched-separate-restore
           fi
           git archive "$parent_rev" | tar -x -C "$parent"
           dotnet pack "$parent/src/Rmut.Cli" --configuration Release -p:PackageVersion=0.0.2-benchmark \
