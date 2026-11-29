@@ -73,10 +73,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (replayCompiler && compilerServer is not null && switchedTestAssembly is not null)
             compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(project), privateProject,
                 baselineWorkspace.Map(switchedTestAssembly), compilerServer, out replaySetupRejection);
-        var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
-            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
+        var mode = compilerServer is null ? BaselineBuildMode.Default : baselineBuild;
+        if (mode == BaselineBuildMode.SeparateRestoreDirectBuild &&
+            (compilerReplay is null || compilerServer?.SdkHostPath is null || !File.Exists(compilerServer.MSBuildPath)))
+            mode = BaselineBuildMode.SeparateRestore;
+        var build = await BuildAsync(privateProject, cancellation, server: compilerServer, mode: mode, capture: compilerReplay);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
-            UsedBaselineBuildMode = baselineBuild;
+            UsedBaselineBuildMode = mode;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
         {
             await StopCompilerServerAsync();
@@ -409,7 +412,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
         var directory = Path.GetDirectoryName(testProject)!;
-        if (mode == BaselineBuildMode.SeparateRestore && server is not null)
+        if (mode != BaselineBuildMode.Default && server is not null)
         {
             var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
                 ["restore", testProject, "--nologo", .. server.BuildArguments]);
@@ -419,8 +422,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
             skipRestore = true;
         }
-        if (skipRestore)
+        if (mode == BaselineBuildMode.SeparateRestoreDirectBuild && server is not null && environment is not null)
+        {
+            arguments = ["exec", server.MSBuildPath, testProject, "-nologo", "-maxcpucount",
+                "-verbosity:minimal", "-consoleloggerparameters:Summary", .. server.BuildArguments];
+            environment["DOTNET_HOST_PATH"] = server.SdkHostPath!;
+            environment["MSBUILD_EXE_PATH"] = server.MSBuildPath;
+        }
+        else if (skipRestore)
+        {
             arguments = [.. arguments, "--no-restore"];
+        }
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (rejectFrameworkTypeConflicts)

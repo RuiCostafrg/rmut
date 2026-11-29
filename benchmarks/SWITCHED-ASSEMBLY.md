@@ -350,3 +350,67 @@ marker. The trace shows direct compiler execution and the marker.
 Rmut's median wall time was 11.70 s against 22.14 s for Stryker.
 The median still needs to drop about 0.63 s to reach half the
 Stryker median on that run.
+
+## Source discovery from the original build
+
+The [reference replay run](https://github.com/RuiCostafrg/rmut/actions/runs/46238705814/artifacts/15300902809)
+used the production code from `b98b779` with additional diagnostic tooling.
+All five timed pairs matched. Median paired ratios were 0.532× wall
+(0.470–0.537, inconclusive), 0.720× peak memory (0.705–0.753, pass),
+and 0.561× CPU (0.556–0.566, pass).
+
+A separate shim run omitted strace, process memory sampling, and compiler
+debug logs. It observed 10.430 s end to end on the Xeon Platinum 8573C.
+The stages below come from the same hosted run. Each switched wave
+contains two overlapping test commands.
+
+| Reference stage | Untraced shim | Traced |
+| --- | ---: | ---: |
+| Restore | 1.055 s | 2.132 s |
+| Original build | 2.463 s | 5.039 s |
+| Original project test | 1.269 s | 3.106 s |
+| Standalone MSBuild source discovery | 0.392 s | 0.807 s |
+| Instrumented compiler replay | 0.149 s | 0.372 s |
+| Private compiler shutdown | 0.092 s | 0.204 s |
+| Three switched test waves | 4.084 s | 7.324 s |
+
+The original build and tests still dominate. Capturing authored source
+paths and launch metadata during the original build removes a separate
+serial SDK invocation. The runner checks that the original project and
+the private workspace's authored C# file set still match after the
+baseline tests. It uses normal MSBuild discovery when validation fails.
+
+The [first captured-discovery run](https://github.com/RuiCostafrg/rmut/actions/runs/46238821590/artifacts/15301635858)
+used `6871f16` on AMD EPYC 9V45. Both tools used two workers and
+all five pairs matched. The harness required capture and replay in
+every sample. The untraced shim confirmed that no standalone MSBuild
+discovery ran.
+
+| Metric | Median paired ratio (range) | Gate |
+| --- | ---: | ---: |
+| Wall time | 0.455× (0.443–0.472) | 0.50×, pass |
+| Peak memory | 0.769× (0.739–0.787) | 0.80×, pass |
+| CPU time | 0.544× (0.530–0.560) | 0.80×, pass |
+
+The reference and candidate used different CPU models. The candidate's
+gate verdict applies to the matched fixture on that runner. This evidence
+does not cover the real-project or incremental benchmark branches.
+
+The real-project conformance branch shares the benchmark driver and
+workload definitions with this branch. Its pinned SmartEnum and
+FluentValidation comparisons need fresh parity and timing evidence.
+The incremental replay branch also changes `CompilerReplay` and
+`EvaluationSession`. Integrating captured discovery there requires
+keeping its input and outcome cache checks and retaining standard
+discovery when the capture is missing or stale. The clean fixture
+results here do not verify that integration.
+
+The [independent replication](https://github.com/RuiCostafrg/rmut/actions/runs/46238992582/artifacts/15301870397)
+used the pruned source validator in `703579f` on AMD EPYC 9V74. All
+five pairs matched and required capture and replay. Median paired
+ratios were 0.493× wall (0.473–0.516, inconclusive), 0.766× peak memory
+(0.729–0.788, pass), and 0.561× CPU (0.560–0.570, pass). The untraced
+shim recorded 8.911 s overall, with 0.946 s in restore, 2.361 s in the
+original build, 1.179 s in the original project test, and 3.427 s across
+the three switched waves. The final source-set regression uses ordinary
+discovery when the baseline adds a C# file.
