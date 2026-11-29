@@ -43,7 +43,7 @@ internal static class NativeRunner
         if (packagedRid != RuntimeInformation.RuntimeIdentifier)
             throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {RuntimeInformation.RuntimeIdentifier}.");
 
-        using var session = new EvaluationSession(options, timeout, cancellation);
+        await using var session = new EvaluationSession(options, timeout, cancellation);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
         var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
         // NuGet extraction may discard executable permissions. Restore them on a private copy.
@@ -63,7 +63,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -115,6 +115,10 @@ internal static class NativeRunner
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
                         var ready = await session.PrepareSwitchedAsync(preparation.Files, cancellation);
+                        if (session.UsedCompilerReplay)
+                            log("Switched compiler replay used.");
+                        else if (session.CompilerReplayRejection is { } reason)
+                            log($"Switched compiler replay unavailable. {reason}");
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;

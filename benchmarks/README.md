@@ -173,3 +173,10 @@ effect. The production fixture has one test method and one mutated source
 file. Every mutant ran after the edit, so this fixture offers no demonstrated
 safe subset for affected-test invalidation.
 [Private compiler experiment](https://github.com/RuiCostafrg/rmut/actions/runs/46102735349)
+
+The `incremental-switched-replay` experiment applies the same production patch with
+guarded compiler replay at the baseline build path. Each invocation captures its
+own compiler plan. The paired timer includes baseline capture, replay, validation,
+and all mutant tests. Seeds and independent fresh controls are excluded for both
+tools. The diagnostic archives child-process logs separately for each seed and
+production-edit invocation.
