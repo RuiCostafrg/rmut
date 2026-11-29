@@ -1,0 +1,52 @@
+name: SmartEnum runtime verification
+
+on:
+  pull_request:
+    branches: [feat/smartenum-block-probes]
+    paths:
+      - 'src/**'
+      - 'benchmarks/**'
+      - '.github/workflows/smartenum-runtime.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 95
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/smartenum-dotnet
+      - name: Install tools
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-smartverify --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-smartverify --tool-path "$RUNNER_TEMP/rmut" \
+            --source "$RUNNER_TEMP/feed"
+      - name: Run SmartEnum verification
+        run: |
+          git clone https://github.com/ardalis/SmartEnum.git "$RUNNER_TEMP/smartenum"
+          python3 -B benchmarks/verify_smartenum_runtime.py \
+            --checkout "$RUNNER_TEMP/smartenum" --rmut "$RUNNER_TEMP/rmut/rmut" \
+            --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --output "$RUNNER_TEMP/smartenum-runtime"
+      - name: Upload SmartEnum evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: smartenum-runtime
+          path: |
+            ${{ runner.temp }}/smartenum-runtime/summary.json
+            ${{ runner.temp }}/smartenum-runtime/*/tool.log
+            ${{ runner.temp }}/smartenum-runtime/*/rmut.json
+            ${{ runner.temp }}/smartenum-runtime/*/stryker-config.json
+            ${{ runner.temp }}/smartenum-runtime/*/reports/mutation-report.json
+            ${{ runner.temp }}/smartenum-runtime/optimized-phases/children.jsonl

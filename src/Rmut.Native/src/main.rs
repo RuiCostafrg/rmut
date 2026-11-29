@@ -37,6 +37,14 @@ struct Sources {
     #[serde(default)]
     stryker_discovery: bool,
     block_probe_selector: Option<String>,
+    switched_workers: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Prepared {
+    ready: bool,
+    first_result: Option<RunResult>,
 }
 
 #[derive(Serialize)]
@@ -70,9 +78,10 @@ enum Request<'a> {
     Sources,
     Prepare {
         files: Vec<InstrumentedSource>,
+        first_mutant: Option<&'a str>,
     },
     EvaluateSwitched {
-        id: String,
+        ids: Vec<&'a str>,
     },
     CompileBlockProbe {
         index: usize,
@@ -202,8 +211,12 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     let mut switched = false;
+    let mut first_mutant = None;
+    let mut first_result = None;
+    let mut unavailable = "switched build or control unavailable";
     if let Some(selector) = sources
         .selector
+        .as_deref()
         .filter(|_| candidates.iter().all(|file| file.can_instrument))
     {
         let files: Vec<_> = sources
@@ -212,16 +225,42 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .zip(&candidates)
             .enumerate()
             .filter_map(|(index, (source, file))| {
-                discovery::instrument(&source.content, &file.mutations, &selector)
+                discovery::instrument(&source.content, &file.mutations, selector)
                     .map(|content| InstrumentedSource { index, content })
             })
             .collect();
         if !files.is_empty() {
-            switched = host.call(Request::Prepare { files })?;
+            let first = if sources.switched_workers == 2 {
+                candidates
+                    .iter()
+                    .flat_map(|file| &file.mutations)
+                    .find(|mutant| mutant.can_switch())
+                    .map(|mutant| mutant.id.as_str())
+            } else {
+                None
+            };
+            let prepared: Prepared = host.call(Request::Prepare {
+                files,
+                first_mutant: first,
+            })?;
+            switched = prepared.ready;
+            if switched {
+                first_mutant = first.map(str::to_owned);
+                first_result = prepared.first_result;
+            }
+        } else {
+            unavailable = "no instrumentable edits";
         }
+    } else if sources.selector.is_some() {
+        unavailable = "selector may be shadowed in project sources";
     }
-    for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
-        if let Some(selector) = &sources.block_probe_selector {
+    if sources.selector.is_some() && !switched {
+        host.send(Request::Log {
+            text: format!("Switched execution unavailable: {unavailable}"),
+        })?;
+    }
+    if let Some(selector) = &sources.block_probe_selector {
+        for (index, (source, file)) in sources.paths.iter().zip(&candidates).enumerate() {
             let blocks: Vec<_> = file
                 .mutations
                 .iter()
@@ -229,20 +268,78 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 .collect();
             probe_blocks(host, index, source, &blocks, selector)?;
         }
-        for mutant in file.mutations {
-            let switched_result = if switched && mutant.can_switch() {
-                host.call(Request::EvaluateSwitched {
-                    id: mutant.id.clone(),
-                })?
+    }
+    let mut mutants = sources
+        .paths
+        .iter()
+        .zip(candidates)
+        .enumerate()
+        .flat_map(|(index, (source, file))| {
+            file.mutations
+                .into_iter()
+                .map(move |mutant| (index, source, mutant))
+        })
+        .peekable();
+    while let Some(first) = mutants.next() {
+        let is_first = first_mutant.as_deref() == Some(first.2.id.as_str());
+        let next_is_first = mutants
+            .peek()
+            .is_some_and(|(_, _, mutant)| first_mutant.as_deref() == Some(mutant.id.as_str()));
+        let second = if switched && sources.switched_workers == 2 && !is_first && !next_is_first {
+            mutants.next()
+        } else {
+            None
+        };
+        let batch = [Some(first), second];
+        let ids: Vec<_> = batch
+            .iter()
+            .flatten()
+            .filter(|(_, _, mutant)| switched && !is_first && mutant.can_switch())
+            .map(|(_, _, mutant)| mutant.id.as_str())
+            .collect();
+        let count = ids.len();
+        let results: Vec<Option<RunResult>> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            host.call(Request::EvaluateSwitched { ids })?
+        };
+        if results.len() != count {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Unexpected switched result count",
+            )
+            .into());
+        }
+        let mut switched_results = results.into_iter();
+        for (index, source, mutant) in batch.into_iter().flatten() {
+            let switched_result = if first_mutant.as_deref() == Some(mutant.id.as_str()) {
+                first_mutant = None;
+                first_result.take()
+            } else if switched && mutant.can_switch() {
+                switched_results.next().flatten()
             } else {
                 None
             };
             let mut result: RunResult = match switched_result {
                 Some(result) => result,
-                None => host.call(Request::Evaluate {
-                    index,
-                    mutated_source: mutant.apply(&source.content),
-                })?,
+                None => {
+                    if sources.selector.is_some() {
+                        let reason = if !mutant.can_switch() {
+                            "edit outside switched expression support"
+                        } else if !switched {
+                            unavailable
+                        } else {
+                            "switched test returned no usable outcome"
+                        };
+                        host.send(Request::Log {
+                            text: format!("Fresh fallback {}: {reason}", mutant.id),
+                        })?;
+                    }
+                    host.call(Request::Evaluate {
+                        index,
+                        mutated_source: mutant.apply(&source.content),
+                    })?
+                }
             };
             result.outcome = match result.outcome {
                 Outcome::Passed => Outcome::Survived,

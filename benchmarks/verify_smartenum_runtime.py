@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Compare installed tools on pinned SmartEnum without a performance gate."""
+import argparse
+from collections import Counter
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from types import SimpleNamespace
+
+from reports import differential, rmut_records, stryker_records
+from run import ENV, ROOT, execute, extract_source, source_hash, tool_command, write_json
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("checkout", "rmut", "stryker", "output"):
+        parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
+    args = parser.parse_args()
+    manifest = ROOT / "benchmarks/workloads.json"
+    workloads = json.loads(manifest.read_text())
+    smart = workloads["smart-enum"]
+    optimized = workloads["switched-compiler-replay"]["rmut_args"].copy()
+    optimized[optimized.index("--switched-test-assembly") + 1] = (
+        "bin/Debug/net10.0/SmartEnum.UnitTests.dll"
+    )
+    assert not smart.get("shared_operators") and not smart.get("additional_ignored_mutators")
+    args.output.mkdir()
+    frozen = args.output / "input"
+    extract_source(smart, frozen, args.checkout, manifest)
+    expected_hash = source_hash(frozen)
+    phases = args.output / "optimized-phases"
+    phases.mkdir()
+
+    # Read every report only after all execution completes.
+    runs = {}
+    for name, tool, options in (
+        ("optimized", "rmut", {**smart, "rmut_args": [*smart["rmut_args"], *optimized]}),
+        ("fresh", "rmut", smart),
+        ("rmut-default", "rmut", {**smart, "rmut_args": []}),
+        ("stryker-diagnostic", "stryker", smart),
+        ("stryker-default", "stryker", smart),
+    ):
+        print(f"Running {name}", flush=True)
+        directory = args.output / name
+        workspace = directory / "source"
+        shutil.copytree(frozen, workspace, symlinks=True)
+        command, cwd, report = tool_command(tool, args, options, workspace, directory)
+        config = None
+        if tool == "stryker":
+            report = directory / "reports" / "mutation-report.json"
+            config_file = directory / "stryker-config.json"
+            if name == "stryker-default":
+                # Only change reporter output. Project auto-selection and execution stay at defaults.
+                write_json(config_file, {"stryker-config": {"reporters": ["progress", "html", "json"]}})
+                command.remove("--skip-version-check")
+            config = json.loads(config_file.read_text())["stryker-config"]
+            if "ignore-mutations" in config:
+                raise ValueError("Unexpected Stryker operator exclusions")
+        previous_environment = ENV.copy()
+        try:
+            if name.endswith("-default"):
+                ENV.clear()
+                ENV.update(os.environ)
+            if name == "optimized":
+                ENV.update(DOTNET_HOST_PATH=str(ROOT / "benchmarks/profile_switched.py"),
+                           RMUT_PROFILE_DOTNET=shutil.which("dotnet"), RMUT_PROFILE_OUTPUT=str(phases))
+            status = execute(command, cwd, directory / "tool.log", timeout=3600)
+        except subprocess.TimeoutExpired:
+            status = {"execution_error": "Run timed out after 3600 seconds"}
+        finally:
+            ENV.clear()
+            ENV.update(previous_environment)
+        runs[name] = SimpleNamespace(tool=tool, workspace=workspace, report=report, config=config,
+                                     command=command, status=status)
+
+    summary = {
+        "revision": smart["revision"],
+        "patched_input_sha256": expected_hash,
+        "rmut_defaults": {"discovery": "binary", "execution": "fresh", "block-probes": "off",
+                          "switched-workers": 1, "switched-compiler": "standalone",
+                          "switched-baseline-build": "default"},
+        "stryker_5_1_0_defaults": {
+            "coverage-analysis": "perTest", "disable-mix-mutants": False, "disable-bail": False,
+            "concurrency": "max(1, floor(.NET processor count / 2))",
+            "test-runner": "vstest", "reporters": ["progress", "html"],
+            "break-on-initial-test-failure": False, "verbosity": "info",
+            "configuration": None, "target-framework": None, "project": None,
+        },
+        "diagnostic_environment_overrides": {
+            key: ENV[key] for key in ("DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE",
+                                      "UseSharedCompilation", "DOTNET_CLI_TELEMETRY_OPTOUT")
+        },
+        "runs": {},
+    }
+    records = {}
+    for name, run in runs.items():
+        # Re-hash only the pinned input files. Stryker can create build outputs in its input tree.
+        source_unchanged = all((run.workspace / path.relative_to(frozen)).read_bytes() == path.read_bytes()
+                               for path in frozen.rglob("*") if path.is_file())
+        row = summary["runs"][name] = {**run.status, "command": run.command, "config": run.config,
+                                       "source_unchanged": source_unchanged}
+        try:
+            data = json.loads(run.report.read_text())
+            records[name] = (rmut_records(data, run.workspace) if run.tool == "rmut" else
+                             stryker_records(data, run.workspace, smart["project"]))
+            row["edits"] = len(records[name])
+            row["outcomes"] = Counter(record["outcome"] for record in records[name].values())
+        except (OSError, ValueError, KeyError) as error:
+            row["report_error"] = str(error)
+
+    if "optimized" in records:
+        log = (args.output / "optimized/tool.log").read_text()
+        switched = re.findall(r"^Switched execution ([0-9A-F]{64})$", log, re.M)
+        fallback = re.findall(r"^Fresh fallback ([0-9A-F]{64}): (.+)$", log, re.M)
+        ids = [mutant["id"] for mutant in json.loads(runs["optimized"].report.read_text())["mutants"]]
+        children = phases / "children.jsonl"
+        phase_counts = Counter()
+        if children.exists():
+            for line in children.read_text().splitlines():
+                child = json.loads(line)
+                arguments = child["arguments"]
+                phase = child["verb"]
+                if phase == "exec":
+                    phase += f" {Path(arguments[1]).name}"
+                if any(argument.startswith(("--environment:", "RMUT_MUTANT_")) for argument in arguments):
+                    phase += " selected mutant"
+                elif "-warnaserror:CS0436" in arguments:
+                    phase += " switched preparation or block probe"
+                phase_counts[phase] += 1
+        summary["execution"] = {
+            "switched": len(switched), "fresh_fallback": len(fallback),
+            "fallback_reasons": Counter(reason for _, reason in fallback),
+            "route_ids_match_report": Counter(ids) == Counter(switched + [id for id, _ in fallback]),
+            "compiler_replay": "Incremental compiler replay ready." in log.splitlines(),
+            "replay_rejection": next((line for line in log.splitlines() if line.startswith("Compiler replay skipped.")), None),
+            "switched_unavailable": next((line for line in log.splitlines()
+                                          if line.startswith("Switched execution unavailable:")), None),
+            "phase_invocations": phase_counts,
+        }
+    comparisons = [
+        ("fresh", "optimized"), ("stryker-diagnostic", "optimized"),
+        ("stryker-default", "rmut-default"), ("stryker-diagnostic", "stryker-default"),
+    ]
+    for reference, candidate in comparisons:
+        if reference in records and candidate in records:
+            delta = differential(records[reference], records[candidate])
+            summary[f"{reference}_vs_{candidate}"] = {
+                "reference_only": delta["stryker_only"],
+                "candidate_only": delta["rmut_only"],
+                "outcome_mismatches": [
+                    {"identity": row["identity"], "reference": row["stryker"], "candidate": row["rmut"]}
+                    for row in delta["outcome_mismatches"]
+                ],
+                "unfinished": len(delta["unfinished"]),
+            }
+    write_json(args.output / "summary.json", summary)
+
+    fresh = records.get("fresh", {})
+    optimized_records = records.get("optimized", {})
+    if (len(fresh) != 396 or any(row["outcome"] not in {"killed", "survived", "buildFailed"} for row in fresh.values())
+            or fresh.keys() != optimized_records.keys()
+            or any(row["outcome"] != optimized_records[key]["outcome"] for key, row in fresh.items())
+            or not summary.get("execution", {}).get("route_ids_match_report")
+            or any(not row["source_unchanged"] or "report_error" in row for row in summary["runs"].values())):
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
