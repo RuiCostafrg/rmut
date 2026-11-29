@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
@@ -375,19 +376,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
-        if (separateRestore && capture is not null && server is not null)
+        var remaining = timeout;
+        var usedSeparateRestore = separateRestore && capture is not null && server is not null;
+        if (usedSeparateRestore)
         {
+            var started = Stopwatch.GetTimestamp();
             var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
-                ["restore", testProject, "--nologo", .. server.BuildArguments, .. capture.CaptureArguments]);
+                ["restore", testProject, "--nologo", .. server!.BuildArguments, .. capture!.CaptureArguments]);
             if (restore.TimedOut)
                 return new RunResult(Outcome.TimedOut, "Restore timed out.");
             if (restore.ExitCode != 0)
                 return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
+            remaining -= Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                return new RunResult(Outcome.TimedOut, "Baseline build timed out after restore.");
             arguments = [.. arguments, "--no-restore"];
         }
 
-        var build = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);
-        if (!build.TimedOut && build.ExitCode == 0 && separateRestore && capture is not null && server is not null)
+        var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (!build.TimedOut && build.ExitCode == 0 && usedSeparateRestore)
             log?.Invoke("Separate baseline restore used.");
         if (build.TimedOut)
             return new RunResult(Outcome.TimedOut, "Build timed out.");
