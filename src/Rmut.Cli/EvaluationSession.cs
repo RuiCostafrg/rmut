@@ -90,7 +90,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (build.Outcome != Outcome.Passed)
         {
             CompilerReplayRejection = "The baseline capture build failed.";
-            await StopCompilerAsync();
+            await TryStopCompilerAsync();
             using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             baselineWorkspace.RestoreSnapshot(clean);
             return await EvaluateAsync(privateProject, cancellation);
@@ -187,8 +187,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
                 var replayed = await replay.TryBuildAsync(server, timeout, cancellation);
                 CompilerReplayRejection = replay.Rejection;
-                await StopCompilerAsync();
-                if (replayed == true && await ValidateReplayAsync(cancellation))
+                var compilerStopped = await TryStopCompilerAsync();
+                if (replayed == true && compilerStopped && await ValidateReplayAsync(cancellation))
                 {
                     UsedCompilerReplay = true;
                     switchedWorkspace = baselineWorkspace;
@@ -200,7 +200,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 CompilerReplayRejection = ex.Message;
             }
-            await StopCompilerAsync();
         }
 
         Workspace? template = null;
@@ -274,13 +273,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return (await TestSwitchedAsync(baselineWorkspace, control, cancellation)).Outcome == Outcome.Passed;
     }
 
-    public async Task StopCompilerAsync()
+    public async Task<bool> TryStopCompilerAsync()
     {
         if (compilerServer is not { } server)
-            return;
+            return true;
 
-        await server.DisposeAsync();
-        compilerServer = null;
+        try
+        {
+            await server.DisposeAsync();
+            compilerServer = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"Private compiler cleanup failed: {ex.Message}");
+            return false;
+        }
     }
 
     public async ValueTask DisposeAsync()
@@ -290,14 +298,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
-        try
-        {
-            await StopCompilerAsync();
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
-        {
-            log?.Invoke($"Private compiler cleanup failed: {ex.Message}");
-        }
+        await TryStopCompilerAsync();
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(

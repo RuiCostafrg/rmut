@@ -294,7 +294,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not result["captured_discovery"]:
                     raise ValueError("Rmut did not use captured source discovery")
             if spec.get("require_compiler_replay") and not fresh:
-                result["compiler_replay"] = "Switched compiler replay used." in (directory / "tool.log").read_text().splitlines()
+                log = (directory / "tool.log").read_text().splitlines()
+                if any(line.startswith("Private compiler cleanup failed:") for line in log):
+                    raise ValueError("Rmut could not stop its private compiler")
+                result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
             if spec.get("require_switched") and not fresh:

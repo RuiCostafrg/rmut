@@ -56,11 +56,11 @@ internal static class NativeRunner
                 File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
-            if (report.Baseline.Outcome == Outcome.Passed && report.Error is null)
-                await session.StopCompilerAsync();
+            var compilerStopped = await session.TryStopCompilerAsync();
             if (session.ReusedOutcomesStillValid(cancellation))
             {
-                session.Save(report, cancellation);
+                if (compilerStopped)
+                    session.Save(report, cancellation);
                 return report;
             }
 
