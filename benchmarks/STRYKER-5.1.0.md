@@ -206,3 +206,11 @@ for the guard shape being tried, and it does not yet authorize ignoring a
 block. Stryker also changes method epilogues and compiles expression edits
 alongside block edits. Both differences can affect definite assignment and
 rollback. SmartEnum remains comparison-only while the reports disagree.
+
+The pinned Stryker 5.1.0 block orchestrator emits a guarded original branch
+followed by a typed default return for both `SmartEnumThen.Then` (ignored)
+and `SmartEnum.GetValueComparer` (killed). Without that exit, the independent
+guard fails both small reproductions with CS0161. Adding the exit compiles
+both. Rmut's probe includes this exit for ordinary methods whose original
+body ends in a value return. Mixed mutation rollback still needs its own
+eligibility evidence.
