@@ -147,7 +147,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -289,6 +289,17 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+            if spec.get("require_captured_discovery") and not fresh:
+                result["captured_discovery"] = "Captured source discovery used." in (directory / "tool.log").read_text().splitlines()
+                if not result["captured_discovery"]:
+                    raise ValueError("Rmut did not use captured source discovery")
+            if spec.get("require_compiler_replay") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                if any(line.startswith("Private compiler cleanup failed:") for line in log):
+                    raise ValueError("Rmut could not stop its private compiler")
+                result["compiler_replay"] = "Switched compiler replay used." in log
+                if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
+                    raise ValueError("Rmut did not use the guarded compiler replay")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
@@ -406,7 +417,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

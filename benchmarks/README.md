@@ -173,3 +173,46 @@ effect. The production fixture has one test method and one mutated source
 file. Every mutant ran after the edit, so this fixture offers no demonstrated
 safe subset for affected-test invalidation.
 [Private compiler experiment](https://github.com/RuiCostafrg/rmut/actions/runs/46102735349)
+
+The `incremental-switched-replay` experiment applies the same production patch with
+guarded compiler replay at the baseline build path. Each invocation captures its
+own compiler plan. The paired timer includes baseline capture, replay, validation,
+and all mutant tests. Seeds and independent fresh controls are excluded for both
+tools. The diagnostic archives child-process logs separately for each seed and
+production-edit invocation.
+
+### Hosted replay before captured discovery
+
+The production-edit run at `e2ec63f` completed five equal-work pairs and one
+warmup. Median paired ratios were 0.742× elapsed (0.733–0.800, fail), 1.024×
+peak memory (1.012–1.025, fail), and 0.687× CPU (0.683–0.831, inconclusive).
+Each candidate used compiler replay and matched fresh results. Traced totals
+for the candidate seed and production-edit invocation respectively were
+3.19 s and 3.19 s for the baseline SDK build, 7.13 s and 6.45 s for tests,
+and 0.84 s and 0.77 s for the two MSBuild queries. The diagnostic recorded
+process timings but did not sample memory by process. Cgroup peak memory
+does not identify which processes overlapped at the peak.
+[Hosted benchmark and phase logs](https://github.com/RuiCostafrg/rmut/actions/runs/46238862259)
+
+The captured-discovery follow-up benchmarks against this replay revision.
+It retains the same restore policy and checks that the captured production
+target and source list were used during both seed and measured invocation.
+
+### Hosted replay with captured discovery
+
+At `a03527f`, all five measured pairs and the warmup matched independent
+fresh runs. Every Rmut seed and measured invocation used captured discovery
+and replay. Every measured mutant ran and neither tool reused an outcome.
+
+On the same diagnostic runner, the parent made two MSBuild queries in each
+stage and the candidate made one. Query time summed to 0.69 s in the parent
+seed and 0.61 s after the edit, compared with 0.35 s and 0.33 s respectively
+in the candidate. The captured target path still goes through cache
+attribution. These one-off traces demonstrate the removed query.
+
+The candidate's median paired ratios were 0.800× elapsed (0.781–0.968, fail),
+0.920× memory (0.913–0.973, fail) and 0.705× CPU (0.685–0.714, pass).
+The earlier replay run used a different hosted VM. The paired ratios measure
+each candidate against its own Stryker control. They do not isolate the
+end-to-end effect of captured discovery. This run kept restore policy fixed.
+[Hosted benchmark and diagnostic artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46263773953)
