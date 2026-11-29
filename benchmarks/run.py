@@ -289,6 +289,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+            if spec.get("require_captured_discovery") and not fresh:
+                result["captured_discovery"] = "Captured source discovery used." in (directory / "tool.log").read_text().splitlines()
+                if not result["captured_discovery"]:
+                    raise ValueError("Rmut did not use captured source discovery")
             if spec.get("require_compiler_replay") and not fresh:
                 result["compiler_replay"] = "Switched compiler replay used." in (directory / "tool.log").read_text().splitlines()
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):

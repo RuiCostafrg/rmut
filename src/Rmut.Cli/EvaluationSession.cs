@@ -28,6 +28,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? replaySnapshot;
     private CompilerServer? compilerServer;
     private CompilerReplay? compilerReplay;
+    public bool UsedCapturedDiscovery { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
     public string? CompilerReplayRejection { get; private set; }
 
@@ -122,7 +123,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
         var production = baselineWorkspace.Map(InputPath(project));
-        var (result, paths, targetPath) = await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+        var captured = compilerReplay is { } replay && compilerServer is { } server
+            ? await replay.TryDiscoverAsync(server, cancellation)
+            : null;
+        UsedCapturedDiscovery = captured is not null;
+        var (result, paths, targetPath) = captured is null
+            ? await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation)
+            : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
             await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
                 baselineWorkspace.Map(InputPath(testProject)), production, targetPath,

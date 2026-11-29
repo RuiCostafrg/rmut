@@ -101,7 +101,7 @@ jobs:
           parent_rev=736a3fe
           workload=incremental-switched-assembly
           if [[ "$GITHUB_REF_NAME" == perf/incremental-compiler-replay ]]; then
-            parent_rev=9543262
+            parent_rev=e2ec63f
             workload=incremental-switched-replay
           fi
           git archive "$parent_rev" | tar -x -C "$parent"

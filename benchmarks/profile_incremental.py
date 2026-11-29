@@ -47,13 +47,14 @@ def main():
     output.mkdir(parents=True)
     workloads = json.loads((ROOT / "benchmarks/workloads.json").read_text())
     spec = workloads[opts.workload]
-    parent_spec = workloads["incremental-switched-assembly"]
+    parent_spec = {**spec, "require_captured_discovery": False}
     patch = ROOT / "benchmarks/incremental/production.patch"
     extract_source(spec, output / "input", None)
 
     ENV.update(DOTNET_HOST_PATH=str(ROOT / "benchmarks/profile_switched.py"),
                RMUT_PROFILE_DOTNET=shutil.which("dotnet"))
-    clean = {**spec, "rmut_args": spec["rmut_args"][:4], "require_compiler_replay": False}
+    clean = {**spec, "rmut_args": spec["rmut_args"][:4], "require_compiler_replay": False,
+             "require_captured_discovery": False}
     fresh = {**clean, "rmut_args": [], "require_switched": False}
     reference = profile("fresh", opts.candidate.resolve(), output, fresh, patch)
     samples = {

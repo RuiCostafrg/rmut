@@ -180,3 +180,20 @@ own compiler plan. The paired timer includes baseline capture, replay, validatio
 and all mutant tests. Seeds and independent fresh controls are excluded for both
 tools. The diagnostic archives child-process logs separately for each seed and
 production-edit invocation.
+
+### Hosted replay before captured discovery
+
+The production-edit run at `e2ec63f` completed five equal-work pairs and one
+warmup. Median paired ratios were 0.742× elapsed (0.733–0.800, fail), 1.024×
+peak memory (1.012–1.025, fail), and 0.687× CPU (0.683–0.831, inconclusive).
+Each candidate used compiler replay and matched fresh results. Traced totals
+for the candidate seed and production-edit invocation respectively were
+3.19 s and 3.19 s for the baseline SDK build, 7.13 s and 6.45 s for tests,
+and 0.84 s and 0.77 s for the two MSBuild queries. The diagnostic recorded
+process timings but did not sample memory by process. Cgroup peak memory
+does not identify which processes overlapped at the peak.
+[Hosted benchmark and phase logs](https://github.com/RuiCostafrg/rmut/actions/runs/46238862259)
+
+The captured-discovery follow-up benchmarks against this replay revision.
+It retains the same restore policy and checks that the captured production
+target and source list were used during both seed and measured invocation.

@@ -99,6 +99,8 @@ internal static class NativeRunner
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
+                        if (session.UsedCapturedDiscovery)
+                            log("Captured source discovery used.");
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
                         break;

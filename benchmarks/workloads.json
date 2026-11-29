@@ -163,6 +163,7 @@
     "verify_outcome_reuse": true,
     "require_switched": true,
     "require_compiler_replay": true,
+    "require_captured_discovery": true,
     "rmut_seed_args": [
       "--execution", "switched",
       "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
