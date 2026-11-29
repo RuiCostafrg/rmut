@@ -95,6 +95,8 @@ jobs:
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
+            "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/untraced" "$WORKLOAD" --untraced
+          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
             "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/profile" "$WORKLOAD"
       - name: Save benchmark evidence
         if: always()
@@ -114,3 +116,5 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/profile/*.json*
             ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.log
             ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.json
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.log
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.json*
