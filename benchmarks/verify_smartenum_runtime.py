@@ -93,13 +93,20 @@ def main():
             key: ENV[key] for key in ("DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE",
                                       "UseSharedCompilation", "DOTNET_CLI_TELEMETRY_OPTOUT")
         },
+        "host_overrides": {
+            key: os.environ[key] for key in ("VSTestConsolePath", "DOTNET_GCRegionRange",
+                                        "DOTNET_gcServer", "DOTNET_ROOT", "DOTNET_ROOT_ARM64")
+            if key in os.environ
+        },
         "runs": {},
     }
     records = {}
     for name, run in runs.items():
         # Re-hash only the pinned input files. Stryker can create build outputs in its input tree.
-        source_unchanged = all((run.workspace / path.relative_to(frozen)).read_bytes() == path.read_bytes()
-                               for path in frozen.rglob("*") if path.is_file())
+        input_files = (path.relative_to(frozen) for path in frozen.rglob("*") if path.is_file())
+        source_unchanged = all((run.workspace / path).is_file()
+                               and (run.workspace / path).read_bytes() == (frozen / path).read_bytes()
+                               for path in input_files)
         row = summary["runs"][name] = {**run.status, "command": run.command, "config": run.config,
                                        "source_unchanged": source_unchanged}
         try:
