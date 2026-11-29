@@ -222,3 +222,19 @@ group and the remaining ID in isolation, with diagnostics for each build.
 Guarded ordinary methods also assign default values to out parameters on
 the empty path. These are compilation experiments. The normal test pass
 still records the raw outcomes of every discovered edit.
+
+The next probe extends default exits to local functions, operators, and
+lambdas that end in a value return. These cover the five remaining
+rejections in the block-only run: the dictionary lambda, two `FromName`
+local functions, and two equality operators. The remaining standalone
+compilation failures in `SmartEnum.FromValue` are definite-assignment
+errors for `result` when either assignment branch is removed.
+
+For the declaration-pattern diagnostics in `SmartEnumNameAttribute`,
+the mixed probe now includes the compatible block alternatives in the
+entire enclosing method. This includes the `GetValidSmartEnumNames`
+method body as well as its loop body. Stryker's rollback implementation
+can expand a diagnostic to all annotated block alternatives in its
+enclosing member. The independent probe logs the grouped and isolated
+builds as evidence. It does not classify members as rolled back merely
+because the isolated pattern fails.

@@ -13,7 +13,7 @@ pub struct Mutation<'a> {
     pub offset: usize,
     block: bool,
     block_epilogue: String,
-    pattern_statement: Option<Range<usize>>,
+    pattern_statement: Option<(Range<usize>, Range<usize>)>,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
@@ -322,7 +322,7 @@ pub fn discover<'a>(
 struct Edit<'a> {
     block: bool,
     block_epilogue: String,
-    pattern_statement: Option<Range<usize>>,
+    pattern_statement: Option<(Range<usize>, Range<usize>)>,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -598,16 +598,21 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
 // Reconstruct the missing exit for guarded method bodies. Other callable
 // forms remain diagnostic-only until their return context is available.
 fn block_epilogue(block: Node<'_>, source: &str) -> String {
-    let Some(method) = block
-        .parent()
-        .filter(|node| node.kind() == "method_declaration")
-    else {
+    let Some(method) = block.parent().filter(|node| {
+        matches!(
+            node.kind(),
+            "method_declaration"
+                | "local_function_statement"
+                | "operator_declaration"
+                | "lambda_expression"
+        )
+    }) else {
         return String::new();
     };
-    let Some(returns) = method.child_by_field_name("returns") else {
-        return String::new();
-    };
-    if returns.kind() == "ref_type"
+    let returns = method
+        .child_by_field_name("returns")
+        .or_else(|| method.child_by_field_name("type"));
+    if returns.is_some_and(|node| node.kind() == "ref_type")
         || method
             .named_children(&mut method.walk())
             .any(|node| node.kind() == "modifier" && &source[node.byte_range()] == "async")
@@ -627,7 +632,19 @@ fn block_epilogue(block: Node<'_>, source: &str) -> String {
             }
         }
     }
-    if &source[returns.byte_range()] != "void"
+    let returns_value = returns.map_or_else(
+        || {
+            block
+                .named_children(&mut block.walk())
+                .filter(|node| !node.is_extra())
+                .last()
+                .is_some_and(|node| {
+                    node.kind() == "return_statement" && first_syntax_child(node).is_some()
+                })
+        },
+        |node| &source[node.byte_range()] != "void",
+    );
+    if returns_value
         && !contains_syntax(block, &["yield_statement"])
         && contains_syntax(block, &["return_statement"])
     {
@@ -636,42 +653,50 @@ fn block_epilogue(block: Node<'_>, source: &str) -> String {
     output
 }
 
-fn pattern_statement(node: Node<'_>) -> Option<Range<usize>> {
+fn pattern_statement(node: Node<'_>) -> Option<(Range<usize>, Range<usize>)> {
     let pattern = node.child_by_field_name("pattern")?;
     if node.kind() != "is_pattern_expression" || !contains_syntax(pattern, &["declaration_pattern"])
     {
         return None;
     }
     let statement = node.parent()?;
+    let method = ancestors(statement).find(|parent| parent.kind() == "method_declaration")?;
     (statement.kind() == "if_statement" && statement.child_by_field_name("condition") == Some(node))
-        .then(|| statement.byte_range())
+        .then(|| (statement.byte_range(), method.byte_range()))
 }
 
-/// Probe a declaration-pattern edit in its nearest enclosing mutated block.
+/// Probe a declaration-pattern edit with block alternatives in its enclosing method.
 /// The baseline branch retains the original statement, and both alternatives
 /// must satisfy the same C# scoping and definite-assignment rules.
 pub fn instrument_pattern_groups<'a>(
     source: &'a str,
     mutations: &'a [Mutation<'a>],
     selector: &'a str,
-) -> impl Iterator<Item = (&'a str, &'a str, String, String)> + 'a {
+) -> impl Iterator<Item = (String, &'a str, String, String)> + 'a {
     mutations.iter().filter_map(move |pattern| {
-        let statement = pattern.pattern_statement.as_ref()?;
-        let block = mutations.iter().rev().find(|candidate| {
-            candidate.is_block() && candidate.start < statement.start && candidate.end > statement.end
-        })?;
+        let (statement, method) = pattern.pattern_statement.as_ref()?;
+        let blocks: Vec<_> = mutations.iter().filter(|block| {
+            block.is_block() && block.start >= method.start && block.end <= method.end
+                && (block.end <= statement.start || block.start >= statement.end
+                    || (block.start < statement.start && block.end > statement.end))
+        }).collect();
+        if blocks.is_empty() { return None; }
         let mutated_statement = format!("{}{}{}", &source[statement.start..pattern.start],
             pattern.replacement, &source[pattern.end..statement.end]);
         let mixed = format!("{}{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") {{ {mutated_statement} }} else {{ {} }} }}{}",
             &source[..statement.start], pattern.id, &source[statement.clone()], &source[statement.end..]);
-        let adjusted = Mutation {
+        let growth = mixed.len() - source.len();
+        let adjusted: Vec<_> = blocks.iter().map(|block| Mutation {
             id: block.id.clone(), line: block.line, original: block.original,
             replacement: Cow::Borrowed("{}"), offset: block.offset, block: true,
             block_epilogue: block.block_epilogue.clone(), pattern_statement: None,
-            start: block.start, end: block.end + (mixed.len() - source.len()), switch: None,
-        };
-        let combined = instrument_blocks(&mixed, &[&adjusted], selector);
-        Some((block.id.as_str(), pattern.id.as_str(), combined, mixed))
+            start: block.start + if block.start >= statement.end { growth } else { 0 },
+            end: block.end + if block.end > statement.start { growth } else { 0 },
+            switch: None,
+        }).collect();
+        let combined = instrument_blocks(&mixed, &adjusted.iter().collect::<Vec<_>>(), selector);
+        let ids = blocks.iter().map(|block| block.id.as_str()).collect::<Vec<_>>().join(" ");
+        Some((ids, pattern.id.as_str(), combined, mixed))
     })
 }
 
@@ -964,8 +989,8 @@ mod tests {
             instrument_pattern_groups(source, &discovery.mutations, "SELECTOR").collect();
         assert_eq!(groups.len(), 1);
         let (block, pattern, combined, isolated) = &groups[0];
-        assert!(combined.contains(block) && combined.contains(pattern));
-        assert!(isolated.contains(pattern) && !isolated.contains(block));
+        assert!(combined.contains(block.as_str()) && combined.contains(pattern));
+        assert!(isolated.contains(pattern) && !isolated.contains(block.as_str()));
         assert!(combined.contains("if (value is string name) return 0;"));
         for variant in [combined, isolated] {
             assert!(!parser.parse(variant, None).unwrap().root_node().has_error());
@@ -986,6 +1011,27 @@ mod tests {
             .unwrap();
         let compiled = instrument_blocks(source, &[block], "SELECTOR");
         assert!(compiled.contains("result = default; return default;"));
+        assert!(!parser
+            .parse(&compiled, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+    #[test]
+    fn guarded_value_callables_restore_the_empty_path_exit() {
+        let source = "class C { System.Func<int> F = () => { return 1; }; public static C operator +(C a, C b) { return a; } int M() { int Local() { return 1; } return Local(); } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let blocks: Vec<_> = discovery
+            .mutations
+            .iter()
+            .filter(|mutation| mutation.is_block())
+            .collect();
+        let compiled = instrument_blocks(source, &blocks, "SELECTOR");
+        assert_eq!(compiled.matches("return default;").count(), 4);
         assert!(!parser
             .parse(&compiled, None)
             .unwrap()
