@@ -65,7 +65,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally

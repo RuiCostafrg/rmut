@@ -147,7 +147,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -289,6 +289,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+            if spec.get("require_separate_restore") and not fresh:
+                result["separate_restore"] = "Separate baseline restore used." in (directory / "tool.log").read_text().splitlines()
+                if not result["separate_restore"]:
+                    raise ValueError("Rmut did not use a separate baseline restore")
             if spec.get("require_captured_discovery") and not fresh:
                 result["captured_discovery"] = "Captured source discovery used." in (directory / "tool.log").read_text().splitlines()
                 if not result["captured_discovery"]:
@@ -417,7 +421,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

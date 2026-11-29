@@ -216,3 +216,16 @@ The earlier replay run used a different hosted VM. The paired ratios measure
 each candidate against its own Stryker control. They do not isolate the
 end-to-end effect of captured discovery. This run kept restore policy fixed.
 [Hosted benchmark and diagnostic artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46263773953)
+
+### Separate restore experiment
+
+The `incremental-switched-separate-restore` workload changes only Rmut's
+baseline restore policy relative to `90562f3`. It runs restore in a separate
+SDK process and builds the same private baseline with `--no-restore`. The
+paired timer includes both processes and every later phase. Both tools
+independently seed outside the timer and run all five mutants serially.
+Every seed and measured Rmut sample must confirm separate restore, captured
+discovery, and compiler replay. Independent fresh outcomes gate the paired
+results. The primary target is peak cgroup memory at or below 0.80× Stryker.
+The separate diagnostic records the added restore process and the build and
+test phases in both seed and measured invocations.
