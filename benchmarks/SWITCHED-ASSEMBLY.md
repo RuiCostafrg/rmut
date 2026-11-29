@@ -433,3 +433,35 @@ model and took 2.361 s in that stage. These observations do not
 isolate a speedup from removing CLI forwarding. The experimental
 direct-build mode was removed. Captured discovery retains the normal
 SDK build and normal project baseline.
+
+## VSTest controller reuse probe
+
+The [guarded captured-discovery trace](https://github.com/RuiCostafrg/rmut/actions/runs/46238992582/artifacts/15301870397)
+shows six switched VSTest controller processes over three two-worker
+waves. The controller's executable start to testhost executable start
+took 471–525 ms per invocation under tracing. Testhost lifetime took
+1,653–1,873 ms and controller shutdown after testhost exit took 116–194
+ms. The corresponding untraced switched waves took 1.167, 1.103 and
+1.133 s. Tracing inflates these intervals, and controller-to-testhost
+time includes testhost selection and launch, so it is an upper bound on
+the startup that reuse could remove.
+
+An untraced ARM64 probe compared starting a TranslationLayer controller
+for every invocation with using one controller for three sequential
+runs. Both modes copied the same built fixture to a fresh directory for
+each run and required one executed test and a per-directory TRX. The
+local SDK-bundled VSTest console failed to resolve the ARM64 testhost in
+both direct and TranslationLayer execution, so the measurement used
+the portable VSTest 18.12.0 console with .NET SDK 10.0.404.
+
+| Mode in execution order | Run 1 | Run 2 | Run 3 | Total including teardown |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 7.603 s | 6.099 s | 6.198 s | 20.197 s |
+| Reuse | 7.478 s | 5.323 s | 3.504 s | 16.407 s |
+| Reuse | 6.185 s | 4.017 s | 3.493 s | 13.823 s |
+| Fresh | 9.244 s | 6.486 s | 7.537 s | 23.627 s |
+
+All twelve tests passed. The adapter reported discovery on every run,
+including with reuse. This measures the potential to reuse a
+controller. It does not establish installed benchmark performance
+against the direct CLI or preserve its failure classifications.

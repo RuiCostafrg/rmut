@@ -16,6 +16,10 @@ on:
         description: Collect a separate compiler evaluation and execution diagnostic
         type: boolean
         default: false
+      probe_vstest_controller:
+        description: Run only the VSTest controller comparison
+        type: boolean
+        default: false
   push:
     branches: [perf/m2-paired-baseline]
     paths:
@@ -30,6 +34,7 @@ permissions:
 
 jobs:
   measure:
+    if: ${{ !inputs.probe_vstest_controller }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -118,3 +123,33 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.json
             ${{ runner.temp }}/benchmark-evidence/untraced/*.log
             ${{ runner.temp }}/benchmark-evidence/untraced/*.json*
+
+  vstest-controller:
+    if: ${{ inputs.probe_vstest_controller }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Compare direct, fresh and reused controllers
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          evidence="$RUNNER_TEMP/vstest-controller"
+          mkdir -p "$evidence"
+          lscpu > "$evidence/cpu.log"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          VSTEST_DOTNET_ROOT_PATH="$(dirname "$(command -v dotnet)")" \
+            VSTEST_DOTNET_ROOT_ARCHITECTURE=X64 \
+            taskset --cpu-list "$affinity" python3 -B benchmarks/vstest-controller/run.py "$evidence"
+      - name: Save controller evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vstest-controller
+          path: ${{ runner.temp }}/vstest-controller/
