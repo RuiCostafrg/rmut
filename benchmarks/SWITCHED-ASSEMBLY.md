@@ -485,3 +485,23 @@ working directories, distinct selector values and valid TRX files.
 Reused controllers each served three fresh testhosts. Reuse reduced
 TranslationLayer overhead but yielded no measured gain over the
 current direct CLI. Keep direct launch for production.
+
+## Original project test startup probe
+
+The untraced captured-discovery diagnostic spent 1.179 s in the
+original SDK project test. The traced counterpart started the VSTest
+controller 1.385 s after entering the SDK test process. That traced
+interval includes SDK evaluation and tracing overhead.
+
+A [hosted follow-up on Xeon 6975P-C](https://github.com/RuiCostafrg/rmut/actions/runs/46293117515/artifacts/15322967153)
+compared `dotnet test --no-build --no-restore` and `dotnet exec
+vstest.console.dll` against the same fixture, with a newly built private
+workspace per invocation and build time excluded. Every test ran in
+its expected output directory, received its selector, and produced a
+passing TRX. After the single 1.170 s project warmup, the measured
+project runs were 1.072, 1.018 and 1.770 s. Direct runs were 0.567,
+1.368 and 0.568 s. The medians differ by 0.504 s on this fixture,
+with overlap between the observed ranges. This bounds the potential
+gain from avoiding repeated SDK test evaluation for a simple project.
+The production baseline still runs the SDK project test, whose target
+hooks can change behavior for other projects.
