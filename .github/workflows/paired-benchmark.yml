@@ -20,6 +20,10 @@ on:
         description: Run only the VSTest controller comparison
         type: boolean
         default: false
+      probe_vstest_project_test:
+        description: Run only the original project test comparison
+        type: boolean
+        default: false
   push:
     branches: [perf/m2-paired-baseline]
     paths:
@@ -34,7 +38,7 @@ permissions:
 
 jobs:
   measure:
-    if: ${{ !inputs.probe_vstest_controller }}
+    if: ${{ !inputs.probe_vstest_controller && !inputs.probe_vstest_project_test }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -125,7 +129,7 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/untraced/*.json*
 
   vstest-controller:
-    if: ${{ inputs.probe_vstest_controller }}
+    if: ${{ inputs.probe_vstest_controller || inputs.probe_vstest_project_test }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -137,16 +141,22 @@ jobs:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: Compare direct, fresh and reused controllers
+      - name: Run VSTest probe
+        env:
+          PROBE_PROJECT_TEST: ${{ inputs.probe_vstest_project_test }}
         run: |
           test "$(dotnet --version)" = 10.0.404
           evidence="$RUNNER_TEMP/vstest-controller"
           mkdir -p "$evidence"
           lscpu > "$evidence/cpu.log"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          probe_args=()
+          if [ "$PROBE_PROJECT_TEST" = true ]; then
+            probe_args+=(--project-test)
+          fi
           VSTEST_DOTNET_ROOT_PATH="$(dirname "$(command -v dotnet)")" \
             VSTEST_DOTNET_ROOT_ARCHITECTURE=X64 \
-            taskset --cpu-list "$affinity" python3 -B benchmarks/vstest-controller/run.py "$evidence"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/vstest-controller/run.py "$evidence" "${probe_args[@]}"
       - name: Save controller evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

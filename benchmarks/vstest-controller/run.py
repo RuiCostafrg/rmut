@@ -31,6 +31,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--dotnet", default=shutil.which("dotnet"))
     parser.add_argument("--console", type=Path)
+    parser.add_argument("--project-test", action="store_true")
     args = parser.parse_args()
     dotnet = Path(args.dotnet).resolve()
     sdk_version = subprocess.check_output([dotnet, "--version"], text=True).strip()
@@ -64,6 +65,9 @@ def main():
             "DOTNET_ROOT": str(dotnet.parent),
             "DOTNET_HOST_PATH": str(dotnet),
         }
+        if args.project_test:
+            compare_project_test(dotnet, console, fixture, env, args.output)
+            return
         with (args.output / "build.log").open("w") as log:
             run([dotnet, "build", project / "Controller.csproj", f"-p:ProbeSdk={sdk}"], output=log, env=env)
             run([dotnet, "build", fixture / "Subject.Tests/Subject.Tests.csproj"], output=log, env=env)
@@ -105,6 +109,42 @@ def main():
                 expected_controllers = 1 if mode == "reuse" else len(directories)
                 if len(controllers) != expected_controllers or "0" in controllers or "1" in controllers:
                     raise ValueError("VSTest used an unexpected number of controller processes")
+
+
+
+def compare_project_test(dotnet, console, fixture, env, output):
+    modes = ("project", "project", "direct", "direct", "project", "direct", "project")
+    with (output / "build.log").open("w") as log:
+        for index in range(len(modes)):
+            workspace = fixture.with_name(f"project-{index}")
+            shutil.copytree(fixture, workspace)
+            run([dotnet, "build", workspace / "Subject.Tests/Subject.Tests.csproj"], output=log, env=env)
+    for index, mode in enumerate(modes):
+        project = fixture.with_name(f"project-{index}") / "Subject.Tests"
+        built = project / "bin/Debug/net10.0"
+        results = project / "test-results"
+        assignment = f"RMUT_PROBE_TOKEN={index}"
+        if mode == "project":
+            command = [dotnet, "test", project / "Subject.Tests.csproj", "--no-build", "--no-restore",
+                       "--logger", "trx;LogFileName=result.trx", "--results-directory", results,
+                       "--environment", assignment]
+        else:
+            command = [dotnet, "exec", console, built / "Subject.Tests.dll",
+                       "--logger:trx;LogFileName=result.trx", f"--resultsdirectory:{results}",
+                       f"--environment:{assignment}"]
+        with (output / f"{index}-{mode}.log").open("w") as log:
+            start = time.perf_counter()
+            run(command, cwd=project, env=env, output=log)
+            print(f"Project-test probe wall {(time.perf_counter() - start) * 1000:.1f} ms", file=log)
+            token, pid, cwd, controller = (built / "isolation.txt").read_text().splitlines()
+            print(f"token={token} pid={pid} cwd={cwd} controller={controller}", file=log)
+            if token != str(index) or Path(cwd).resolve() != built:
+                raise ValueError("Original test did not execute in the expected workspace")
+        trx_path = results / "result.trx"
+        shutil.copyfile(trx_path, output / f"{index}-{mode}.trx")
+        counters = ET.parse(trx_path).find(".//{*}Counters")
+        if counters is None or counters.get("executed") != "1" or counters.get("passed") != "1":
+            raise ValueError("Original test did not report the expected passing test")
 
 
 if __name__ == "__main__":

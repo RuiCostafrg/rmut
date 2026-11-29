@@ -465,3 +465,23 @@ All twelve tests passed. The adapter reported discovery on every run,
 including with reuse. This measures the potential to reuse a
 controller. It does not establish installed benchmark performance
 against the direct CLI or preserve its failure classifications.
+
+The [first hosted probe on EPYC 7763](https://github.com/RuiCostafrg/rmut/actions/runs/46291948585/artifacts/15322920498)
+confirmed testhost isolation with the bundled SDK console. The first
+direct block was cold and the TranslationLayer timers omitted wrapper
+process startup and exit. The [corrected probe on Xeon 8573C](https://github.com/RuiCostafrg/rmut/actions/runs/46292324941/artifacts/15322437037)
+warmed the direct path, measured the whole block at a common boundary,
+and verified the parent controller PID from each fresh testhost.
+
+| Launch mode | First measured block | Second measured block |
+| --- | ---: | ---: |
+| Direct VSTest CLI | 2.608 s | 2.353 s |
+| Fresh TranslationLayer controller per invocation | 2.989 s | 2.933 s |
+| One reused TranslationLayer controller | 2.599 s | 2.537 s |
+
+Each block ran the fixture three times serially on the same two-CPU
+allocation. All runs passed with independent testhost PIDs, private
+working directories, distinct selector values and valid TRX files.
+Reused controllers each served three fresh testhosts. Reuse reduced
+TranslationLayer overhead but yielded no measured gain over the
+current direct CLI. Keep direct launch for production.
