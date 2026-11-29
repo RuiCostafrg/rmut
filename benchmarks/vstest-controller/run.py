@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -10,8 +11,19 @@ import xml.etree.ElementTree as ET
 
 
 def run(arguments, *, cwd=None, output=None, env=None):
-    subprocess.run(arguments, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
-                   env=env, check=True, timeout=120)
+    with subprocess.Popen(arguments, cwd=cwd, stdout=output, stderr=subprocess.STDOUT,
+                          env=env, start_new_session=True) as process:
+        try:
+            code = process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+            raise
+        if code:
+            raise subprocess.CalledProcessError(code, arguments)
 
 
 def main():
@@ -23,7 +35,7 @@ def main():
     dotnet = Path(args.dotnet).resolve()
     sdk_version = subprocess.check_output([dotnet, "--version"], text=True).strip()
     sdk = dotnet.parent / "sdk" / sdk_version
-    console = args.console or sdk / "vstest.console.dll"
+    console = args.console.resolve() if args.console else sdk / "vstest.console.dll"
     repository = Path(__file__).resolve().parents[2]
     args.output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="rmut-vstest-probe-") as temporary:
@@ -36,8 +48,12 @@ def main():
             "        Assert.Equal(7,",
             """        var token = System.Environment.GetEnvironmentVariable("RMUT_PROBE_TOKEN");
         if (token is not null)
+        {
+            var parent = System.Linq.Enumerable.Single(System.IO.File.ReadLines("/proc/self/status"),
+                line => line.StartsWith("PPid:", System.StringComparison.Ordinal));
             System.IO.File.WriteAllLines(System.IO.Path.Combine(System.AppContext.BaseDirectory, "isolation.txt"),
-                [token, System.Environment.ProcessId.ToString(), System.Environment.CurrentDirectory]);
+                [token, System.Environment.ProcessId.ToString(), System.Environment.CurrentDirectory, parent[5..].Trim()]);
+        }
         Assert.Equal(7,""", 1))
         project = root / "controller"
         project.mkdir()
@@ -52,13 +68,14 @@ def main():
             run([dotnet, "build", project / "Controller.csproj", f"-p:ProbeSdk={sdk}"], output=log, env=env)
             run([dotnet, "build", fixture / "Subject.Tests/Subject.Tests.csproj"], output=log, env=env)
         built = fixture / "Subject.Tests/bin/Debug/net10.0"
-        for block, mode in enumerate(("direct", "fresh", "reuse", "reuse", "fresh", "direct")):
+        modes = ("direct", "fresh", "reuse", "reuse", "fresh", "direct")
+        for block, mode in enumerate(("direct", *modes), start=-1):
             directories = [root / f"block-{block}-{index}" for index in range(3)]
             for directory in directories:
                 shutil.copytree(built, directory)
             with (args.output / f"{block}-{mode}.log").open("w") as log:
+                block_start = time.perf_counter()
                 if mode == "direct":
-                    total = time.perf_counter()
                     for index, directory in enumerate(directories):
                         start = time.perf_counter()
                         run([dotnet, "exec", console, directory / "Subject.Tests.dll",
@@ -67,14 +84,16 @@ def main():
                              f"--environment:RMUT_PROBE_TOKEN={index}"],
                             cwd=directory, output=log, env=env)
                         print(f"{index} {(time.perf_counter() - start) * 1000:.1f} ms", file=log, flush=True)
-                    print(f"Total {(time.perf_counter() - total) * 1000:.1f} ms", file=log)
                 else:
                     run([dotnet, project / "bin/Debug/net10.0/Controller.dll", console, mode,
                          *(directory / "Subject.Tests.dll" for directory in directories)], output=log, env=env)
+                print(f"Block wall {(time.perf_counter() - block_start) * 1000:.1f} ms", file=log)
                 pids = set()
+                controllers = set()
                 for index, directory in enumerate(directories):
-                    token, pid, cwd = (directory / "isolation.txt").read_text().splitlines()
-                    print(f"token={token} pid={pid} cwd={cwd}", file=log)
+                    token, pid, cwd, controller = (directory / "isolation.txt").read_text().splitlines()
+                    print(f"token={token} pid={pid} cwd={cwd} controller={controller}", file=log)
+                    controllers.add(controller)
                     if token != str(index) or Path(cwd).resolve() != directory or pid in pids:
                         raise ValueError("VSTest did not use a fresh testhost in the expected workspace")
                     pids.add(pid)
@@ -83,6 +102,9 @@ def main():
                     counters = ET.parse(trx_path).find(".//{*}Counters")
                     if counters is None or counters.get("executed") != "1" or counters.get("passed") != "1":
                         raise ValueError("VSTest did not report the expected passing test")
+                expected_controllers = 1 if mode == "reuse" else len(directories)
+                if len(controllers) != expected_controllers or "0" in controllers or "1" in controllers:
+                    raise ValueError("VSTest used an unexpected number of controller processes")
 
 
 if __name__ == "__main__":

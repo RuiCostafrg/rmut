@@ -39,7 +39,7 @@ try
 finally
 {
     wrapper?.EndSession();
-    Console.WriteLine($"Total {total.Elapsed.TotalMilliseconds:F1} ms");
+    Console.WriteLine($"TranslationLayer wall {total.Elapsed.TotalMilliseconds:F1} ms");
 }
 
 sealed class Events : ITestRunEventsHandler
