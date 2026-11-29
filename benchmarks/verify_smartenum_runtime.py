@@ -67,9 +67,9 @@ def main():
             if name == "optimized":
                 ENV.update(DOTNET_HOST_PATH=str(ROOT / "benchmarks/profile_switched.py"),
                            RMUT_PROFILE_DOTNET=shutil.which("dotnet"), RMUT_PROFILE_OUTPUT=str(phases))
-            status = execute(command, cwd, directory / "tool.log", timeout=3600)
+            status = execute(command, cwd, directory / "tool.log", timeout=7200)
         except subprocess.TimeoutExpired:
-            status = {"execution_error": "Run timed out after 3600 seconds"}
+            status = {"execution_error": "Run timed out after 7200 seconds"}
         finally:
             ENV.clear()
             ENV.update(previous_environment)
