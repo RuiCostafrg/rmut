@@ -178,9 +178,25 @@ internal sealed class CompilerReplay : IDisposable
             if (entries.Skip(4).Any(path => !Path.IsPathFullyQualified(path) || !Workspace.Contains(directory, path)))
                 return null;
             var paths = entries.Skip(4).Where(Authored).Distinct().Order(StringComparer.Ordinal).ToArray();
-            var actual = Directory.EnumerateFiles(directory, "*.cs", new EnumerationOptions
-                { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-                .Where(Authored).Order(StringComparer.Ordinal);
+            var actual = new List<string>();
+            var pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(directory));
+            while (pending.TryPop(out var current))
+            {
+                foreach (var entry in current.EnumerateFileSystemInfos())
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (entry is DirectoryInfo && current.FullName == directory && entry.Name is "bin" or "obj")
+                        continue;
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return null;
+                    if (entry is DirectoryInfo child)
+                        pending.Push(child);
+                    else if (Authored(entry.FullName))
+                        actual.Add(entry.FullName);
+                }
+            }
+            actual.Sort(StringComparer.Ordinal);
             if (paths.Length == 0 || !paths.SequenceEqual(actual, StringComparer.Ordinal))
                 return null;
 
