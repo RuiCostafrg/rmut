@@ -202,7 +202,7 @@ internal sealed class CompilerReplay : IDisposable
                 .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)));
     }
 
-    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation)
+    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation, bool standalone)
     {
         Rejection = "The SDK did not write a compiler plan.";
         if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
@@ -236,7 +236,7 @@ internal sealed class CompilerReplay : IDisposable
         File.Delete(reference);
         File.Delete(symbols);
         Rejection = "Compiler replay failed to produce the expected outputs.";
-        var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments);
+        var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments, standalone);
         if (compilation.ExitCode != 0 || !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
             return false;
         Rejection = "Compiler replay changed the production reference assembly.";

@@ -6,7 +6,7 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore, incremental-switched-standalone-replay]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
@@ -54,7 +54,7 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Run paired benchmark
         env:
-          WORKLOAD: ${{ inputs.workload || ((github.ref_name == 'perf/incremental-separate-restore' || github.ref_name == 'perf/incremental-memory-profile') && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -77,18 +77,20 @@ jobs:
           if [[ "$WORKLOAD" == incremental-* ]]; then
             scenario=(--scenario incremental --incremental-patch benchmarks/incremental/production.patch)
           fi
-          mode=measure
-          diagnostic=()
-          if [[ "$GITHUB_REF_NAME" == perf/incremental-memory-profile ]]; then
-            mode=compare
-            diagnostic=(--memory-profile)
-          fi
           (
             # Sibling groups share the delegated parent as their migration boundary.
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py "$mode" "$WORKLOAD" "${scenario[@]}" "${diagnostic[@]}" \
-              --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
-              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results"
+            common=(--stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --timeout 300)
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" "${scenario[@]}" \
+              "${common[@]}" --pairs 5 --warmups 1 --output "$report/results"
+            if [[ "$WORKLOAD" == incremental-switched-standalone-replay ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure incremental-switched-separate-restore "${scenario[@]}" \
+                "${common[@]}" --pairs 5 --warmups 1 --output "$report/control"
+              for variant in incremental-switched-separate-restore incremental-switched-standalone-replay; do
+                taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
+                  "${common[@]}" --memory-profile --output "$report/memory/$variant"
+              done
+            fi
           )
       - name: Profile switched process tree
         if: ${{ !cancelled() && inputs.profile && !startsWith(inputs.workload, 'incremental-') }}
@@ -135,7 +137,11 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/results/*.log
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/pair.json
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/*.log
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/**/memory.jsonl
+            ${{ runner.temp }}/benchmark-evidence/control/**/*.json
+            ${{ runner.temp }}/benchmark-evidence/control/**/*.log
+            ${{ runner.temp }}/benchmark-evidence/memory/**/*.jsonl
+            ${{ runner.temp }}/benchmark-evidence/memory/**/*.json
+            ${{ runner.temp }}/benchmark-evidence/memory/**/*.log
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/*.json
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/stryker/reports/*.json
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/seed/*
