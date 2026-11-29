@@ -238,11 +238,11 @@ Rmut-to-Stryker ratios were 0.755× elapsed (0.746–0.767, fail), 0.927× peak
 memory (0.925–0.992, fail), and 0.718× CPU (0.702–0.721, pass).
 [Hosted benchmark and profiles](https://github.com/RuiCostafrg/rmut/actions/runs/46291993426)
 
-In the same-run diagnostics, separate restore plus compilation took 3.28 s
-in the seed and 3.40 s after the edit. Integrated restore and compilation
-took 2.98 s and 3.01 s respectively. Testing remained the largest measured
-phase at about 6.15 s in each candidate stage. These traces measure process
-time. The benchmark's cgroup peak measures the entire invocation. A repeated
-same-host memory comparison against integrated restore would be needed to
-isolate a memory effect. The separate-restore candidate missed the memory
+The same hosted diagnostic recorded one trace per configuration. Separate
+restore plus compilation took 3.28 s in the seed and 3.40 s after the edit.
+Integrated restore plus compilation took 2.98 s and 3.01 s respectively.
+Testing was the largest measured phase in the candidate trace, at about
+6.15 s in each stage. The traces identify where time was spent in those
+samples. Estimating a repeatable restore overhead or isolating a memory
+effect would require repeated same-host comparisons against integrated restore. The separate-restore candidate missed the memory
 target on every measured pair.
