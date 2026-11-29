@@ -647,6 +647,21 @@ fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
         .is_some_and(|node| node.kind() == "return_statement" && first_syntax_child(node).is_some())
 }
 
+// Null patterns yield bool without overload resolution. Keep the selector
+// out of compound conditions, binding patterns, and expression contexts.
+fn can_switch_null_condition(node: Node<'_>, pattern: Node<'_>, source: &str) -> bool {
+    matches!(&source[pattern.byte_range()], "null" | "not null")
+        && node
+            .child_by_field_name("expression")
+            .is_some_and(|operand| operand.kind() == "identifier")
+        && node.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                "if_statement" | "while_statement" | "do_statement"
+            ) && parent.child_by_field_name("condition") == Some(node)
+        })
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement| {
@@ -740,7 +755,13 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             } else {
                 format!("{prefix}not {}", text(pattern))
             };
-            add(node.byte_range(), Cow::Owned(replacement));
+            edits.push(Edit {
+                block: false,
+                block_epilogue: false,
+                range: node.byte_range(),
+                replacement: Cow::Owned(replacement),
+                switch: can_switch_null_condition(node, pattern, source).then(|| node.byte_range()),
+            });
             return;
         }
         "prefix_unary_expression" | "postfix_unary_expression" => {

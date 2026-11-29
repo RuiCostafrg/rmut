@@ -140,7 +140,9 @@ def main():
         log = (args.output / "optimized/tool.log").read_text()
         switched = re.findall(r"^Switched execution ([0-9A-F]{64})$", log, re.M)
         fallback = re.findall(r"^Fresh fallback ([0-9A-F]{64}): (.+)$", log, re.M)
-        ids = [mutant["id"] for mutant in json.loads(runs["optimized"].report.read_text())["mutants"]]
+        mutants = json.loads(runs["optimized"].report.read_text())["mutants"]
+        ids = [mutant["id"] for mutant in mutants]
+        switched_ids = set(switched)
         children = phases / "children.jsonl"
         phase_counts = Counter()
         if children.exists():
@@ -157,6 +159,11 @@ def main():
                 phase_counts[phase] += 1
         summary["execution"] = {
             "switched": len(switched), "fresh_fallback": len(fallback),
+            "switched_null_conditions": sum(
+                mutant["id"] in switched_ids
+                and re.fullmatch(r"\S+\s+is\s+(?:not\s+)?null", mutant["original"]) is not None
+                for mutant in mutants
+            ),
             "fallback_reasons": Counter(reason for _, reason in fallback),
             "route_ids_match_report": Counter(ids) == Counter(switched + [id for id, _ in fallback]),
             "compiler_replay": "Incremental compiler replay ready." in log.splitlines(),
@@ -195,7 +202,7 @@ def main():
     if (len(fresh) != 396 or fresh.keys() != optimized_records.keys()
             or any(row["outcome"] != optimized_records[key]["outcome"] for key, row in fresh.items())
             or not summary.get("execution", {}).get("route_ids_match_report")
-            or not summary.get("execution", {}).get("switched")
+            or not summary.get("execution", {}).get("switched_null_conditions")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0

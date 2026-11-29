@@ -68,6 +68,52 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task StandaloneNullConditionsSwitchAndOtherPatternContextsStayFresh()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal(1, Calculator.WhenNull(null));
+            Assert.Equal(1, Calculator.WhenPresent(new object()));
+            Assert.True(Calculator.ReturnsPattern(null));
+            """, """
+            public static class Calculator
+            {
+                public static int WhenNull(object value)
+                {
+                    if (value is null)
+                        return 1;
+                    return 0;
+                }
+
+                public static int WhenPresent(object value)
+                {
+                    if (value is not null)
+                        return 1;
+                    return 0;
+                }
+
+                public static bool ReturnsPattern(object input) => input is null;
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        var conditions = switched.Mutants.Where(mutant => mutant.Original is "value is null" or "value is not null")
+            .ToArray();
+        Assert.Equal(2, conditions.Length);
+        Assert.All(conditions, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(conditions.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        var returnedPattern = Assert.Single(switched.Mutants, mutant => mutant.Original == "input is null");
+        Assert.Equal(Outcome.Killed, returnedPattern.Outcome);
+        Assert.Contains(log, line => line.StartsWith($"Fresh fallback {returnedPattern.Id}:", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]
