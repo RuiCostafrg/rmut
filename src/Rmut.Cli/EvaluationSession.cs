@@ -180,14 +180,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             try
             {
-                baselineWorkspace.RestoreSnapshot(snapshot);
-                foreach (var file in files)
-                    await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
-                        file.Content, cancellation);
+                bool? replayed;
+                bool compilerStopped;
+                try
+                {
+                    baselineWorkspace.RestoreSnapshot(snapshot);
+                    foreach (var file in files)
+                        await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
+                            file.Content, cancellation);
 
-                var replayed = await replay.TryBuildAsync(server, timeout, cancellation);
-                CompilerReplayRejection = replay.Rejection;
-                var compilerStopped = await TryStopCompilerAsync();
+                    replayed = await replay.TryBuildAsync(server, timeout, cancellation);
+                    CompilerReplayRejection = replay.Rejection;
+                }
+                finally
+                {
+                    compilerStopped = await TryStopCompilerAsync();
+                }
+
+                if (!compilerStopped)
+                    CompilerReplayRejection = "The private compiler did not shut down before validation.";
                 if (replayed == true && compilerStopped && await ValidateReplayAsync(cancellation))
                 {
                     UsedCompilerReplay = true;
