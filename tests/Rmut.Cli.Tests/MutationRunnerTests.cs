@@ -34,6 +34,38 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task BooleanReturnsSwitchOnlyInExplicitBooleanMethods()
+    {
+        using var fixture = new Fixture("""
+            Assert.True(Calculator.Yes());
+            Assert.False(Calculator.No());
+            Assert.True((bool)Calculator.Boxed());
+            Assert.False(Calculator.Constant);
+            """, """
+            public static class Calculator
+            {
+                public static bool Yes() { return true; }
+                public static bool No() { return false; }
+                public static object Boxed() { return true; }
+                public const bool Constant = false;
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        var literals = switched.Mutants.Where(mutant => mutant.Original is "true" or "false").ToArray();
+        Assert.Equal(4, literals.Length);
+        Assert.All(literals, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(literals.Take(2).Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]
@@ -468,11 +500,11 @@ public sealed class MutationRunnerTests
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
             bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false,
-            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false) =>
+            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false, bool strykerDiscovery = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = switched, SwitchedTestAssembly = switchedTestAssembly, ReuseBaselineBuild = reuseBaselineBuild,
-                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler
+                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler, StrykerDiscovery = strykerDiscovery
             },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);

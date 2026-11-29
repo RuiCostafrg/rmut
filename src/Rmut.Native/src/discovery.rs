@@ -585,6 +585,31 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
     ))
 }
 
+// A direct return from an explicitly Boolean method has no overload resolution,
+// contextual conversions, or constant-expression requirements.
+fn can_switch_boolean_return(node: Node<'_>, source: &str) -> bool {
+    if !node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "return_statement")
+    {
+        return false;
+    }
+    ancestors(node)
+        .find(|parent| {
+            matches!(
+                parent.kind(),
+                "method_declaration"
+                    | "local_function_statement"
+                    | "lambda_expression"
+                    | "anonymous_method_expression"
+                    | "accessor_declaration"
+            )
+        })
+        .filter(|method| method.kind() == "method_declaration")
+        .and_then(|method| method.child_by_field_name("returns"))
+        .is_some_and(|returns| &source[returns.byte_range()] == "bool")
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement| {
@@ -592,7 +617,8 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             block: node.kind() == "block",
             range,
             replacement,
-            switch: None,
+            switch: (node.kind() == "boolean_literal" && can_switch_boolean_return(node, source))
+                .then(|| node.byte_range()),
         })
     };
     if negatable_condition(node) {

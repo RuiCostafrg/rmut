@@ -190,6 +190,7 @@ def main():
     if (len(fresh) != 396 or fresh.keys() != optimized_records.keys()
             or any(row["outcome"] != optimized_records[key]["outcome"] for key, row in fresh.items())
             or not summary.get("execution", {}).get("route_ids_match_report")
+            or not summary.get("execution", {}).get("switched")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0
