@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Rmut.Cli;
 
-internal enum BaselineBuildMode { Default, SeparateRestore, SeparateRestoreDirectBuild }
+internal enum BaselineBuildMode { Default, SeparateRestore }
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
@@ -52,12 +52,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         {
             "default" => BaselineBuildMode.Default,
             "separate-restore" => BaselineBuildMode.SeparateRestore,
-            "separate-restore-direct-build" => BaselineBuildMode.SeparateRestoreDirectBuild,
             _ => (BaselineBuildMode?)null
         };
         if (baselineBuild is null ||
-            (baselineBuild != BaselineBuildMode.Default && compiler == "standalone") ||
-            (baselineBuild == BaselineBuildMode.SeparateRestoreDirectBuild && compiler != "private-server-replay"))
+            (baselineBuild != BaselineBuildMode.Default && compiler == "standalone"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,

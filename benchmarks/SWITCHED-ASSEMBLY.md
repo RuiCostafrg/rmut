@@ -414,3 +414,22 @@ shim recorded 8.911 s overall, with 0.946 s in restore, 2.361 s in the
 original build, 1.179 s in the original project test, and 3.427 s across
 the three switched waves. The final source-set regression uses ordinary
 discovery when the baseline adds a C# file.
+
+## Direct MSBuild after SDK restore
+
+Both trials preserved the SDK restore and original project test. The
+second aligned the forwarded no-restore arguments with the CLI and
+added a clean SDK retry if baseline verification rejected the direct
+build. All five pairs matched in each run and used two workers per tool.
+
+| Trial | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| [Initial direct invocation, Xeon 6975P-C](https://github.com/RuiCostafrg/rmut/actions/runs/46239630676/artifacts/15301591695) | 0.522× (0.442–0.575), inconclusive | 0.711× (0.708–0.717), pass | 0.551× (0.547–0.558), pass |
+| [Aligned direct invocation, EPYC 7763](https://github.com/RuiCostafrg/rmut/actions/runs/46239811864/artifacts/15301179025) | 0.496× (0.486–0.511), inconclusive | 0.738× (0.735–0.778), pass | 0.563× (0.551–0.567), pass |
+
+The direct original build took 1.740 s and 2.918 s in the two untraced
+diagnostics. The captured-discovery reference used a different CPU
+model and took 2.361 s in that stage. These observations do not
+isolate a speedup from removing CLI forwarding. The experimental
+direct-build mode was removed. Captured discovery retains the normal
+SDK build and normal project baseline.

@@ -18,14 +18,13 @@ def child():
     verb = arguments[0]
     command = [os.environ["RMUT_PROFILE_DOTNET"], *arguments]
     traced = os.environ.get("RMUT_PROFILE_UNTRACED") != "1"
-    is_build = verb == "build" or (verb == "exec" and Path(arguments[1]).name == "MSBuild.dll")
-    if traced and is_build:
+    if traced and verb == "build":
         command.append("-clp:PerformanceSummary")
 
     started = time.time()
     output = Path(os.environ["RMUT_PROFILE_OUTPUT"])
     environment = {**os.environ, "DOTNET_HOST_PATH": command[0]}
-    if traced and is_build:
+    if traced and verb == "build":
         environment["RoslynCommandLineLogFile"] = str(output / f"{started:.6f}-roslyn-{os.getpid()}.log")
     result = subprocess.run(command, capture_output=True, env=environment)
     finished = time.time()

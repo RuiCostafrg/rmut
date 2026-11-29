@@ -41,18 +41,6 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     private DirectoryInfo SdkDirectory => Directory.GetParent(assembly)!.Parent!.Parent!;
 
-    public string MSBuildPath => Path.Combine(SdkDirectory.FullName, "MSBuild.dll");
-
-    public string? SdkHostPath
-    {
-        get
-        {
-            var host = Path.Combine(SdkDirectory.Parent!.Parent!.FullName,
-                OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet");
-            return File.Exists(host) ? host : null;
-        }
-    }
-
     public bool IsSdkDirectory(string path) => SameFullPath(path, SdkDirectory.FullName);
 
     public string? FindSdkEnvironmentOverride()

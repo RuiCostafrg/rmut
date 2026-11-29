@@ -73,13 +73,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (replayCompiler && compilerServer is not null && switchedTestAssembly is not null)
             compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(project), privateProject,
                 baselineWorkspace.Map(switchedTestAssembly), compilerServer, out replaySetupRejection);
-        var mode = compilerServer is null ? BaselineBuildMode.Default : baselineBuild;
-        if (mode == BaselineBuildMode.SeparateRestoreDirectBuild &&
-            (compilerReplay is null || compilerServer?.SdkHostPath is null || !File.Exists(compilerServer.MSBuildPath)))
-            mode = BaselineBuildMode.SeparateRestore;
-        var build = await BuildAsync(privateProject, cancellation, server: compilerServer, mode: mode, capture: compilerReplay);
+        var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
+            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
-            UsedBaselineBuildMode = mode;
+            UsedBaselineBuildMode = baselineBuild;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
         {
             await StopCompilerServerAsync();
@@ -105,21 +102,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        var baseline = await TestAsync(privateProject, cancellation);
-        if (UsedBaselineBuildMode != BaselineBuildMode.SeparateRestoreDirectBuild || baseline.Outcome == Outcome.Passed)
-            return baseline;
-
-        // A direct build alone cannot establish the original project's baseline.
-        // Retry a rejected baseline through the ordinary SDK path from clean inputs.
-        await StopCompilerServerAsync();
-        baselineBuildSnapshot?.Dispose();
-        baselineBuildSnapshot = null;
-        compilerReplay?.Dispose();
-        compilerReplay = null;
-        UsedBaselineBuildMode = BaselineBuildMode.Default;
-        using var retry = new Workspace(root, cancellation);
-        baselineWorkspace.RestoreSnapshot(retry);
-        return await EvaluateAsync(privateProject, cancellation);
+        return await TestAsync(privateProject, cancellation);
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -426,7 +409,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
         var directory = Path.GetDirectoryName(testProject)!;
-        if (mode != BaselineBuildMode.Default && server is not null)
+        if (mode == BaselineBuildMode.SeparateRestore && server is not null)
         {
             var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
                 ["restore", testProject, "--nologo", .. server.BuildArguments]);
@@ -436,17 +419,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
             skipRestore = true;
         }
-        if (mode == BaselineBuildMode.SeparateRestoreDirectBuild && server is not null && environment is not null)
-        {
-            arguments = ["exec", server.MSBuildPath, testProject, "-nologo", "-maxcpucount",
-                "--verbosity:m", "-tlp:default=auto", "--property:NuGetInteractive=false", "-restore:false",
-                "-consoleloggerparameters:Summary", .. server.BuildArguments];
-            environment["DOTNET_HOST_PATH"] = server.SdkHostPath!;
-        }
-        else if (skipRestore)
-        {
+        if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
-        }
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (rejectFrameworkTypeConflicts)
