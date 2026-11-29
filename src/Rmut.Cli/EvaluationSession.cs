@@ -439,9 +439,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (mode == BaselineBuildMode.SeparateRestoreDirectBuild && server is not null && environment is not null)
         {
             arguments = ["exec", server.MSBuildPath, testProject, "-nologo", "-maxcpucount",
-                "-verbosity:minimal", "-consoleloggerparameters:Summary", .. server.BuildArguments];
+                "--verbosity:m", "-tlp:default=auto", "--property:NuGetInteractive=false", "-restore:false",
+                "-consoleloggerparameters:Summary", .. server.BuildArguments];
             environment["DOTNET_HOST_PATH"] = server.SdkHostPath!;
-            environment["MSBUILD_EXE_PATH"] = server.MSBuildPath;
         }
         else if (skipRestore)
         {
