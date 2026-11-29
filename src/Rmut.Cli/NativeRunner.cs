@@ -87,6 +87,8 @@ internal static class NativeRunner
                         var baseline = await session.BaselineAsync(cancellation);
                         if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
+                        if (session.UsedDirectBaselineTest)
+                            log("Original baseline used the guarded VSTest assembly launch.");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:

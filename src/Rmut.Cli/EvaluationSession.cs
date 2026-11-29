@@ -26,6 +26,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly BaselineBuildMode baselineBuild;
     private CompilerServer? compilerServer;
     private readonly bool replayCompiler;
+    private readonly bool directBaselineTest;
     private CompilerReplay? compilerReplay;
     private string? replaySetupRejection;
     public string? CompilerReplayRejection => compilerReplay?.Rejection ?? replaySetupRejection;
@@ -38,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private VSTestConsole? vstestConsole;
 
     public int SwitchedWorkers { get; }
+    public bool UsedDirectBaselineTest { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
     public bool UsedCapturedDiscovery { get; private set; }
     public BaselineBuildMode UsedBaselineBuildMode { get; private set; }
@@ -59,6 +61,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         reuseBaselineBuild = options.ReuseBaselineBuild;
         useCompilerServer = options.UseCompilerServer;
         replayCompiler = options.ReplayCompiler;
+        directBaselineTest = options.DirectBaselineTest;
         baselineBuild = options.BaselineBuild;
         SwitchedWorkers = options.SwitchedWorkers;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
@@ -101,6 +104,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
+
+        if (directBaselineTest && compilerReplay is not null && compilerServer is not null &&
+            baselineBuildSnapshot is not null && switchedTestAssembly is not null &&
+            await BaselineTestPlan.TryReadAsync(compilerReplay, compilerServer, privateProject,
+                baselineWorkspace.Map(switchedTestAssembly), cancellation) is { } plan)
+        {
+            UsedDirectBaselineTest = true;
+            return await TestAsync(privateProject, cancellation, assembly: plan.Assembly,
+                console: new VSTestConsole(plan.Console, plan.Environment), baselineFramework: plan.Framework);
+        }
 
         return await TestAsync(privateProject, cancellation);
     }
@@ -422,7 +435,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
         if (capture is not null)
-            arguments = [.. arguments, .. capture.CaptureArguments];
+            arguments = [.. arguments, .. capture.CaptureArguments(directBaselineTest ? testProject : null)];
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var build = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);
@@ -444,7 +457,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null, string? baselineFramework = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -461,6 +474,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         else
         {
             arguments = ["exec", console.Path, assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}"];
+        }
+
+        if (baselineFramework is not null)
+        {
+            arguments = [.. arguments, $"--framework:{baselineFramework}", "--logger:Console;Verbosity=minimal",
+                "--nologo", "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         }
 
         if (selection is { } selector)

@@ -239,6 +239,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                     result["parallel_control"] = "Switched control completed with a speculative mutant." in log.splitlines()
                     if not result["parallel_control"]:
                         raise ValueError("Rmut did not complete the switched control alongside a mutant")
+                if spec.get("require_direct_baseline_test"):
+                    result["direct_baseline_test"] = "Original baseline used the guarded VSTest assembly launch." in log.splitlines()
+                    if not result["direct_baseline_test"]:
+                        raise ValueError("Rmut did not use the guarded original baseline assembly launch")
                 if baseline_mode := spec.get("require_baseline_build"):
                     result["baseline_build"] = f"Baseline build mode: {baseline_mode}" in log.splitlines()
                     if not result["baseline_build"]:

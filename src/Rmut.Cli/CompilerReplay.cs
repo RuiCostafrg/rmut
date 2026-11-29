@@ -29,7 +29,12 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureDiscovery)"),
                     new XAttribute("Lines", "$(TargetFileName);$(MSBuildBinPath);$(DOTNET_HOST_PATH);$(NETCoreSdkRuntimeIdentifier);@(Compile->'%(FullPath)')"),
-                    new XAttribute("Overwrite", "true"))));
+                    new XAttribute("Overwrite", "true"))),
+            new XElement("Target", new XAttribute("Name", "RmutCaptureBaselineTest"),
+                new XAttribute("AfterTargets", "Build"),
+                new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)' And " + BaselineTestPlan.CaptureCondition),
+                new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureBaselineTest)"),
+                    new XAttribute("Lines", BaselineTestPlan.CaptureLines), new XAttribute("Overwrite", "true"))));
         try
         {
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
@@ -45,12 +50,16 @@ internal sealed class CompilerReplay : IDisposable
 
     private string ImportsPath => Path.Combine(capture.FullName, "imports.txt");
 
+    public string BaselineTestPath => Path.Combine(capture.FullName, "baseline-test.txt");
+
     private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
 
-    public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
+    public string[] CaptureArguments(string? baselineTestProject) => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
-        $"-p:RmutCaptureDiscovery={DiscoveryPath}"];
+        $"-p:RmutCaptureDiscovery={DiscoveryPath}",
+        .. (baselineTestProject is null ? Array.Empty<string>() :
+            new[] { $"-p:RmutCaptureTestProject={baselineTestProject}", $"-p:RmutCaptureBaselineTest={BaselineTestPath}" })];
 
     public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
     {
@@ -138,7 +147,7 @@ internal sealed class CompilerReplay : IDisposable
         return frameworks.Length == 1 ? frameworks[0].Value : null;
     }
 
-    private static bool HasBuildOverrides(string project)
+    internal static bool HasBuildOverrides(string project)
     {
         string[] overrides = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
             "Directory.Build.rsp", "MSBuild.rsp", "global.json"];
@@ -208,7 +217,7 @@ internal sealed class CompilerReplay : IDisposable
         }
     }
 
-    private async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation)
+    internal async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation)
     {
         if (!File.Exists(ImportsPath))
             return false;

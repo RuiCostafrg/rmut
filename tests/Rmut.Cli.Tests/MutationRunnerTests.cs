@@ -121,6 +121,49 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task GuardedOriginalBaselinePreservesResultsAndProjectHooks(bool assertionFails, bool projectHook)
+    {
+        using var proof = new TemporaryDirectory();
+        var logPath = Path.Combine(proof.Directory.FullName, "tests.txt");
+        var hookPath = Path.Combine(proof.Directory.FullName, "hook.txt");
+        using var fixture = new Fixture($$"""
+            System.IO.File.AppendAllLines({{System.Text.Json.JsonSerializer.Serialize(logPath)}},
+                new[] { typeof(CalculatorTests).Assembly.GetName().Name! });
+            Assert.Equal({{(assertionFails ? 6 : 5)}}, Calculator.Tested());
+            """, """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """, projectHook ? $$"""
+            <Project>
+              <Target Name="RecordProjectTest" BeforeTargets="VSTest">
+                <WriteLinesToFile File="{{System.Security.SecurityElement.Escape(hookPath)}}" Lines="project" />
+              </Target>
+            </Project>
+            """ : null, simpleProjects: true, auditedTestPackages: true);
+
+        foreach (var direct in new[] { false, true })
+        {
+            File.Delete(logPath);
+            File.Delete(hookPath);
+            var (baseline, usedDirect) = await fixture.RunBaselineAsync(direct);
+            Assert.Equal(assertionFails ? Outcome.TestFailed : Outcome.Passed, baseline.Outcome);
+            Assert.Equal("Calculator.Tests", Assert.Single(File.ReadAllLines(logPath)));
+            Assert.Equal(projectHook, File.Exists(hookPath));
+            if (!direct || projectHook)
+                Assert.False(usedDirect);
+            else if (Environment.GetEnvironmentVariable("RMUT_REQUIRE_GUARDED_BASELINE_TEST") == "1")
+                Assert.True(usedDirect, baseline.Details);
+        }
+
+        fixture.AssertInputsUnchanged();
+    }
+
     [Fact]
     public async Task FailedSharedCompilationRetriesTheOriginalBuildInACleanWorkspace()
     {
@@ -356,7 +399,8 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source, string? buildTargets = null, bool simpleProjects = false)
+        public Fixture(string assertion, string source = Source, string? buildTargets = null, bool simpleProjects = false,
+            bool auditedTestPackages = false)
         {
             inputs = new()
             {
@@ -406,6 +450,13 @@ public sealed class MutationRunnerTests
                     "<PropertyGroup>", "<PropertyGroup><TargetFramework>net10.0</TargetFramework>", StringComparison.Ordinal);
             }
 
+            if (auditedTestPackages)
+            {
+                inputs["test/Calculator.Tests.csproj"] = inputs["test/Calculator.Tests.csproj"]
+                    .Replace("17.14.1", "18.12.0", StringComparison.Ordinal)
+                    .Replace("3.1.4", "3.1.5", StringComparison.Ordinal);
+            }
+
             if (buildTargets is not null)
                 inputs.Add("Directory.Build.targets", buildTargets);
 
@@ -418,6 +469,18 @@ public sealed class MutationRunnerTests
 
             options = new RunOptions(Path.Combine(root.FullName, "prod/Calculator.csproj"),
                 Path.Combine(root.FullName, "test/Calculator.Tests.csproj"), null);
+        }
+
+        public async Task<(RunResult Result, bool UsedDirect)> RunBaselineAsync(bool direct)
+        {
+            await using var session = new EvaluationSession(options with
+            {
+                Switched = true, SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+                ReuseBaselineBuild = true, UseCompilerServer = true, ReplayCompiler = true,
+                BaselineBuild = BaselineBuildMode.SeparateRestore, DirectBaselineTest = direct
+            }, TimeSpan.FromMinutes(2), CancellationToken.None);
+            var result = await session.BaselineAsync(CancellationToken.None);
+            return (result, session.UsedDirectBaselineTest);
         }
 
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>
