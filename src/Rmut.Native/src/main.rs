@@ -36,6 +36,7 @@ struct Sources {
     selector: Option<String>,
     #[serde(default)]
     stryker_discovery: bool,
+    block_probe_selector: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -72,6 +73,10 @@ enum Request<'a> {
     },
     EvaluateSwitched {
         id: String,
+    },
+    CompileBlockProbe {
+        index: usize,
+        content: String,
     },
     Evaluate {
         index: usize,
@@ -119,6 +124,38 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
         host.send(Request::Log {
             text: details.clone(),
         })?;
+    }
+    Ok(())
+}
+
+fn probe_blocks(
+    host: &mut Host,
+    index: usize,
+    source: &Source,
+    blocks: &[&discovery::Mutation<'_>],
+    selector: &str,
+) -> io::Result<()> {
+    if blocks.is_empty() {
+        return Ok(());
+    }
+    let result: RunResult = host.call(Request::CompileBlockProbe {
+        index,
+        content: discovery::instrument_blocks(&source.content, blocks, selector),
+    })?;
+    let ids = blocks
+        .iter()
+        .map(|block| block.id.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    log_result(
+        host,
+        &format!("Block probe {} [{ids}]", source.path),
+        &result,
+    )?;
+    if matches!(result.outcome, Outcome::BuildFailed) && blocks.len() > 1 {
+        let (left, right) = blocks.split_at(blocks.len() / 2);
+        probe_blocks(host, index, source, left, selector)?;
+        probe_blocks(host, index, source, right, selector)?;
     }
     Ok(())
 }
@@ -184,6 +221,14 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
+        if let Some(selector) = &sources.block_probe_selector {
+            let blocks: Vec<_> = file
+                .mutations
+                .iter()
+                .filter(|mutation| mutation.is_block())
+                .collect();
+            probe_blocks(host, index, source, &blocks, selector)?;
+        }
         for mutant in file.mutations {
             let switched_result = if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {

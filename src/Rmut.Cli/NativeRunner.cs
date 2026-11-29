@@ -21,6 +21,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(Prepare), "prepare")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
+    [JsonDerivedType(typeof(CompileBlockProbe), "compileBlockProbe")]
     [JsonDerivedType(typeof(Log), "log")]
     [JsonDerivedType(typeof(Finish), "finish")]
     private abstract record Request;
@@ -28,6 +29,7 @@ internal static class NativeRunner
     private sealed record Sources : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
+    private sealed record CompileBlockProbe(int Index, string Content) : Request;
     private sealed record Evaluate(int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
@@ -103,6 +105,9 @@ internal static class NativeRunner
                         if (switched is not null)
                             log($"Switched execution {evaluation.Id}");
                         await ReplyAsync(switched);
+                        break;
+                    case CompileBlockProbe probe when (uint)probe.Index < (uint)sourceCount && probe.Content is not null:
+                        await ReplyAsync(await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation));
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:

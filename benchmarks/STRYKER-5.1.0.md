@@ -191,3 +191,26 @@ all four Stryker compile errors. Keeping blocks that fail fresh compilation
 instead would miss 36 of the 93 ignored blocks. The audit records the observed
 eligibility independently of the outcome differential. The benchmark gate
 still requires matching outcomes and SmartEnum stays comparison-only.
+
+#### Independent block compilation probes
+
+`--discovery stryker --block-probes compile` independently builds the
+original test project with guarded block alternatives. A guard leaves the
+original block reachable and provides an empty branch. Each file starts
+with one group. On a compiler rejection, Rmut splits the group and rebuilds
+both subsets. Logs retain every group, its stable IDs, and its diagnostics.
+Fresh or switched evaluation still produces the regular per-edit outcomes.
+
+The probe does not consume Stryker data. Its compilation result is evidence
+for the guard shape being tried, and it does not yet authorize ignoring a
+block. Stryker also changes method epilogues and compiles expression edits
+alongside block edits. Both differences can affect definite assignment and
+rollback. SmartEnum remains comparison-only while the reports disagree.
+
+The pinned Stryker 5.1.0 block orchestrator emits a guarded original branch
+followed by a typed default return for both `SmartEnumThen.Then` (ignored)
+and `SmartEnum.GetValueComparer` (killed). Without that exit, the independent
+guard fails both small reproductions with CS0161. Adding the exit compiles
+both. Rmut's probe includes this exit for ordinary methods whose original
+body ends in a value return. Mixed mutation rollback still needs its own
+eligibility evidence.
