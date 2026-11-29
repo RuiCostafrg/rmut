@@ -125,3 +125,28 @@ reproduced the standalone failure and captured the same failure on pinned
 FluentValidation. Rmut passed its baseline and logged outcomes for 202
 mutants before the 50-minute harness deadline. The workflow now allows two
 hours per tool on FluentValidation to capture the slower fresh-build run.
+
+### Why the generated files cannot be frozen for comparison
+
+`EmitCompilerGeneratedFiles=true` exposes the normal SDK output without
+changing the source generator. Adding those files as compilation inputs
+while leaving their generator active produces duplicate declarations.
+Suppressing Zomp avoids the duplicate declarations and allows a baseline
+comparison, but the generated sync methods then keep their baseline bodies
+when the tool mutates the corresponding async methods.
+
+Run `python3 benchmarks/check_frozen_generator.py /path/to/new-output-dir`
+to check this on the standalone Zomp fixture. The live and frozen baselines
+execute the same test. The diagnostic edits the return value of the async
+method in both copies and checks that the live generated method propagates
+the change to the sync test, while the frozen copy still returns the baseline
+value. A match on baseline compiler settings and tests is insufficient to
+establish mutant equivalence.
+
+[Stryker.NET 5.2.0](https://github.com/stryker-mutator/stryker-net/releases/tag/dotnet-stryker%405.2.0)
+includes [the upstream LINQ mutator fix](https://github.com/stryker-mutator/stryker-net/pull/4007),
+which limits the mutator to invocations and avoids the invalid mutation of a
+`Count` property. It also returns a failure status when compilation fails.
+The separate hosted diagnostic exercises 5.2.0 on the standalone fixture and
+the original pinned FluentValidation project. The 5.1.0 comparison remains
+the control.

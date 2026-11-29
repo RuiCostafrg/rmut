@@ -1,0 +1,83 @@
+name: Stryker generated-source diagnostic
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/stryker-generator-diagnostic.yml'
+      - 'benchmarks/check_frozen_generator.py'
+
+permissions:
+  contents: read
+
+jobs:
+  generator-diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: 10.0.x
+      - name: Check the effect of freezing generator output
+        id: freeze
+        continue-on-error: true
+        run: python3 -B benchmarks/check_frozen_generator.py "$RUNNER_TEMP/freeze-proof"
+      - name: Install stock Stryker.NET 5.2.0
+        run: dotnet tool install dotnet-stryker --version 5.2.0 --tool-path "$RUNNER_TEMP/stryker"
+      - name: Check the standalone reproduction with 5.2.0
+        working-directory: fixtures/GeneratedRollback/Subject.Tests
+        continue-on-error: true
+        run: |
+          output="$RUNNER_TEMP/standalone"
+          mkdir -p "$output"
+          "$RUNNER_TEMP/stryker/dotnet-stryker" --skip-version-check --diag --output "$output" \
+            2>&1 | tee "$output/console.log"
+      - name: Run 5.2.0 on the original FluentValidation inputs
+        run: |
+          PYTHONPATH=benchmarks python3 -B - "$RUNNER_TEMP" <<'PY'
+          import json
+          import subprocess
+          import sys
+          from pathlib import Path
+          from types import SimpleNamespace
+
+          import run
+
+          temp = Path(sys.argv[1])
+          manifest = Path("benchmarks/workloads.json")
+          spec = json.loads(manifest.read_text())["fluent-validation"]
+          checkout = temp / "upstream"
+          subprocess.run(["git", "init", "--quiet", checkout], check=True)
+          subprocess.run(["git", "-C", checkout, "fetch", "--depth=1", spec["repository"], spec["revision"]], check=True)
+          output = temp / "fluent-validation-520"
+          output.mkdir()
+          run.extract_source(spec, output / "input", checkout, manifest)
+          args = SimpleNamespace(
+              output=output, scenario="clean", stryker=temp / "stryker/dotnet-stryker",
+              timeout=3000, measure=False,
+          )
+          result, records = run.run_tool("stryker", args, spec, output / "stryker")
+          print(f"Exit status: {result.get('exit_code')}; normalized mutants: {len(records)}")
+          if result.get("error"):
+              print(f"::warning::{result['error']}")
+          PY
+      - name: Save diagnostic evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: stryker-generated-source-diagnostic
+          path: |
+            ${{ runner.temp }}/freeze-proof/*.log
+            ${{ runner.temp }}/freeze-proof/*.trx
+            ${{ runner.temp }}/freeze-proof/*.json
+            ${{ runner.temp }}/standalone/
+            ${{ runner.temp }}/fluent-validation-520/stryker/*.log
+            ${{ runner.temp }}/fluent-validation-520/stryker/*.json
+            ${{ runner.temp }}/fluent-validation-520/reports/*.json
+      - name: Require the generator equivalence counterexample
+        if: always()
+        env:
+          FREEZE_OUTCOME: ${{ steps.freeze.outcome }}
+        run: test "$FREEZE_OUTCOME" = success
