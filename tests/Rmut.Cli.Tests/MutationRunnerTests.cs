@@ -114,6 +114,89 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task SwitchedInvocationRemovalPreservesEvaluationAndNestedElseBinding()
+    {
+        using var fixture = new Fixture("""
+            var events = new System.Collections.Generic.List<string>();
+            System.Action<int> Receiver()
+            {
+                events.Add("receiver");
+                return value => events.Add("call:" + value);
+            }
+
+            int Argument()
+            {
+                events.Add("argument");
+                return 7;
+            }
+
+            int ThrowingArgument()
+            {
+                events.Add("argument");
+                throw new System.InvalidOperationException("argument failed");
+            }
+
+            void Otherwise() => events.Add("else");
+
+            Calculator.Invoke(true, true, Receiver, Argument, Otherwise);
+            if (events.Count != 0)
+                Assert.Equal(new[] { "receiver", "argument", "call:7" }, events);
+
+            events.Clear();
+            var error = Record.Exception(() => Calculator.Invoke(true, true, Receiver, ThrowingArgument, Otherwise));
+            if (events.Count == 0)
+                Assert.Null(error);
+            else
+            {
+                Assert.Equal(new[] { "receiver", "argument" }, events);
+                Assert.Equal("argument failed", Assert.IsType<System.InvalidOperationException>(error).Message);
+            }
+
+            events.Clear();
+            Calculator.Invoke(false, false, Receiver, Argument, Otherwise);
+            Assert.Empty(events);
+            Calculator.Invoke(true, false, Receiver, Argument, Otherwise);
+            Assert.Equal(new[] { "else" }, events);
+            Assert.Equal(7, Calculator.Parse());
+            """, """
+            public static class Calculator
+            {
+                public static void Invoke(bool outer, bool inner, System.Func<System.Action<int>> receiver,
+                    System.Func<int> argument, System.Action otherwise)
+                {
+                    if (outer)
+                        if (inner)
+                            receiver()(argument());
+                        else
+                            otherwise();
+                }
+
+                public static int Parse()
+                {
+                    int.TryParse("7", out var result);
+                    return result;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        var removedInvocation = Assert.Single(switched.Mutants, mutant => mutant.Original == "receiver()(argument());");
+        var removedElse = Assert.Single(switched.Mutants, mutant => mutant.Original == "otherwise();");
+        Assert.Equal(Outcome.Survived, removedInvocation.Outcome);
+        Assert.Equal(Outcome.Killed, removedElse.Outcome);
+        Assert.Equal(new[] { $"Switched execution {removedInvocation.Id}", $"Switched execution {removedElse.Id}" },
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        Assert.DoesNotContain(switched.Mutants, mutant => mutant.Original.StartsWith("int.TryParse(", StringComparison.Ordinal)
+            && mutant.Replacement == ";");
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]

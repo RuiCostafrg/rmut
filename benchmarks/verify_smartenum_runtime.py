@@ -10,6 +10,7 @@ import shutil
 import subprocess
 from types import SimpleNamespace
 
+from profile_switched import trace
 from reports import differential, rmut_records, stryker_records
 from run import ENV, ROOT, execute, extract_source, source_hash, tool_command, write_json
 
@@ -78,7 +79,13 @@ def main():
             if name == "optimized":
                 ENV.update(DOTNET_HOST_PATH=str(ROOT / "benchmarks/profile_switched.py"),
                            RMUT_PROFILE_DOTNET=shutil.which("dotnet"), RMUT_PROFILE_OUTPUT=str(phases))
-            status = execute(command, cwd, directory / "tool.log", timeout=7200)
+                with (directory / "tool.log").open("w") as log:
+                    status = {"exit_code": trace(
+                        command, phases, timeout=7200, sample_interval=1, check=False,
+                        cwd=cwd, env=ENV, stdout=log, stderr=subprocess.STDOUT,
+                    )}
+            else:
+                status = execute(command, cwd, directory / "tool.log", timeout=7200)
         except subprocess.TimeoutExpired:
             status = {"execution_error": "Run timed out after 7200 seconds"}
         finally:
@@ -145,6 +152,7 @@ def main():
         switched_ids = set(switched)
         children = phases / "children.jsonl"
         phase_counts = Counter()
+        phase_child_seconds = Counter()
         if children.exists():
             for line in children.read_text().splitlines():
                 child = json.loads(line)
@@ -157,8 +165,15 @@ def main():
                 elif "-warnaserror:CS0436" in arguments:
                     phase += " switched preparation or block probe"
                 phase_counts[phase] += 1
+                phase_child_seconds[phase] += child["finished"] - child["started"]
+        memory_file = phases / "memory.jsonl"
+        with memory_file.open() as stream:
+            peak_sampled_tree_pss_kib = max((json.loads(line)["pss_kib"] for line in stream), default=None)
         summary["execution"] = {
             "switched": len(switched), "fresh_fallback": len(fallback),
+            "switched_statement_removals": sum(
+                mutant["id"] in switched_ids and mutant["replacement"] == ";" for mutant in mutants
+            ),
             "switched_null_conditions": sum(
                 mutant["id"] in switched_ids
                 and re.fullmatch(r"\S+\s+is\s+(?:not\s+)?null", mutant["original"]) is not None
@@ -175,6 +190,10 @@ def main():
                                                         if line.startswith("Captured source discovery skipped.")), None),
             "block_probe_builds": sum(line.startswith("Block probe ") for line in log.splitlines()),
             "phase_invocations": phase_counts,
+            "phase_child_seconds_sum_includes_overlap": {
+                phase: round(seconds, 3) for phase, seconds in phase_child_seconds.items()
+            },
+            "peak_sampled_process_tree_pss_kib": peak_sampled_tree_pss_kib,
         }
     comparisons = [
         ("fresh", "optimized"), ("stryker-diagnostic", "optimized"),
@@ -203,6 +222,7 @@ def main():
             or any(row["outcome"] != optimized_records[key]["outcome"] for key, row in fresh.items())
             or not summary.get("execution", {}).get("route_ids_match_report")
             or not summary.get("execution", {}).get("switched_null_conditions")
+            or not summary.get("execution", {}).get("switched_statement_removals")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0

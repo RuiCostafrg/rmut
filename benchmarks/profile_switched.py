@@ -71,18 +71,19 @@ def sample_memory(session, stream):
                               processes=processes)), file=stream)
 
 
-def trace(command, output, **kwargs):
+def trace(command, output, *, timeout=300, sample_interval=0.05, check=True, **kwargs):
     with (output / "memory.jsonl").open("w") as samples:
         with subprocess.Popen(command, start_new_session=True, **kwargs) as process:
             started = time.monotonic()
             while process.poll() is None:
-                if time.monotonic() - started > 300:
+                if time.monotonic() - started > timeout:
                     os.killpg(process.pid, 9)
-                    raise subprocess.TimeoutExpired(command, 300)
+                    raise subprocess.TimeoutExpired(command, timeout)
                 sample_memory(process.pid, samples)
-                time.sleep(0.05)
-            if process.returncode:
+                time.sleep(sample_interval)
+            if check and process.returncode:
                 raise subprocess.CalledProcessError(process.returncode, command)
+            return process.returncode
 
 
 def main():

@@ -15,7 +15,13 @@ pub struct Mutation<'a> {
     block_epilogue: bool,
     start: usize,
     end: usize,
-    switch: Option<Range<usize>>,
+    switch: Option<Switch>,
+}
+
+#[derive(Clone)]
+enum Switch {
+    Expression(Range<usize>),
+    SkipStatement,
 }
 
 impl Mutation<'_> {
@@ -123,8 +129,23 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         .filter(|mutant| mutant.can_switch())
         .collect();
     for alternatives in switchable.chunk_by(|a, b| a.start == b.start) {
-        let Some(range) = &alternatives[0].switch else {
-            continue;
+        let first = alternatives[0];
+        let range = match &first.switch {
+            Some(Switch::Expression(range)) => range,
+            Some(Switch::SkipStatement) => {
+                instrumented.push_str(&source[end..first.start]);
+                // Braces keep an enclosing else attached to its original if.
+                write!(
+                    instrumented,
+                    "{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") != \"{}\") {} }}",
+                    first.id,
+                    &source[first.start..first.end],
+                )
+                .expect("writing to a String cannot fail");
+                end = first.end;
+                continue;
+            }
+            None => continue,
         };
         instrumented.push_str(&source[end..range.start]);
         instrumented.push('(');
@@ -247,7 +268,7 @@ pub fn discover<'a>(
                     replacements(token)
                 };
                 if !alternatives.is_empty() {
-                    let switch = switch_range(node, source);
+                    let switch = switch_range(node, source).map(Switch::Expression);
                     for &replacement in alternatives {
                         edits.push(Edit {
                             block: false,
@@ -325,7 +346,7 @@ struct Edit<'a> {
     block_epilogue: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
-    switch: Option<Range<usize>>,
+    switch: Option<Switch>,
 }
 
 fn skip_stryker_subtree(node: Node<'_>, source: &str) -> bool {
@@ -662,16 +683,33 @@ fn can_switch_null_condition(node: Node<'_>, pattern: Node<'_>, source: &str) ->
         })
 }
 
+fn can_skip_invocation(node: Node<'_>) -> bool {
+    node.kind() == "expression_statement"
+        && node.parent().is_some_and(|parent| matches!(parent.kind(), "block" | "if_statement"))
+        && first_syntax_child(node).is_some_and(|expression| expression.kind() == "invocation_expression")
+        // Nested callbacks can themselves contain switchable ranges. Bindings
+        // in arguments can also affect definite assignment after the call.
+        && !contains_syntax(node, &["lambda_expression", "anonymous_method_expression",
+            "declaration_pattern", "declaration_expression", "out"])
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
-    let mut add = |range, replacement| {
+    let mut add = |range, replacement: Cow<'a, str>| {
+        let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
+        {
+            Some(Switch::Expression(node.byte_range()))
+        } else if replacement.as_ref() == ";" && can_skip_invocation(node) {
+            Some(Switch::SkipStatement)
+        } else {
+            None
+        };
         edits.push(Edit {
             block: node.kind() == "block",
             block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
             range,
             replacement,
-            switch: (node.kind() == "boolean_literal" && can_switch_boolean_return(node, source))
-                .then(|| node.byte_range()),
+            switch,
         })
     };
     if negatable_condition(node) {
@@ -760,7 +798,8 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
                 block_epilogue: false,
                 range: node.byte_range(),
                 replacement: Cow::Owned(replacement),
-                switch: can_switch_null_condition(node, pattern, source).then(|| node.byte_range()),
+                switch: can_switch_null_condition(node, pattern, source)
+                    .then(|| Switch::Expression(node.byte_range())),
             });
             return;
         }
