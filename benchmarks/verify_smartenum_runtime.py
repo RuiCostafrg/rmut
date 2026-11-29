@@ -14,13 +14,15 @@ from reports import differential, rmut_records, stryker_records
 from run import ENV, ROOT, execute, extract_source, source_hash, tool_command, write_json
 
 
-def observed_mutant_outcome(record):
+def observed_mutant_outcome(tool, record):
     outcome = record["outcome"]
     if outcome == "runnerError":
         # A recursive SmartEnum mutant aborts VSTest with a stack overflow.
         # Preserve that raw result and reject unrelated runner errors.
         return "Test host process crashed : Stack overflow." in (record["reason"] or "")
-    return outcome in {"killed", "survived", "buildFailed", "timedOut", "ignored", "noCoverage"}
+    if outcome == "timedOut":
+        return tool == "stryker" or record["reason"] == "Tests timed out."
+    return outcome in {"killed", "survived", "buildFailed", "ignored", "noCoverage"}
 
 
 def main():
@@ -126,7 +128,10 @@ def main():
             row["outcomes"] = Counter(record["outcome"] for record in records[name].values())
             expected_exit = int(run.tool == "rmut" and
                                 any(outcome not in {"killed", "survived"} for outcome in row["outcomes"]))
-            row["complete"] = (bool(records[name]) and all(map(observed_mutant_outcome, records[name].values()))
+            row["infrastructure_or_unfinished"] = sum(
+                not observed_mutant_outcome(run.tool, record) for record in records[name].values()
+            )
+            row["complete"] = (bool(records[name]) and not row["infrastructure_or_unfinished"]
                                and row.get("exit_code") == expected_exit)
         except (OSError, ValueError, KeyError) as error:
             row["report_error"] = str(error)
