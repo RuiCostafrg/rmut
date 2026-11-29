@@ -12,6 +12,7 @@ pub struct Mutation<'a> {
     pub replacement: Cow<'a, str>,
     pub offset: usize,
     block: bool,
+    block_epilogue: bool,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
@@ -44,7 +45,12 @@ pub fn instrument_blocks(source: &str, blocks: &[&Mutation<'_>], selector: &str)
             block.id
         ),
         ));
-        insertions.push((block.end, " }".to_owned()));
+        let epilogue = if block.block_epilogue {
+            " return default; }"
+        } else {
+            " }"
+        };
+        insertions.push((block.end, epilogue.to_owned()));
     }
     insertions.sort_by_key(|(offset, _)| *offset);
     let mut previous = 0;
@@ -245,6 +251,7 @@ pub fn discover<'a>(
                     for &replacement in alternatives {
                         edits.push(Edit {
                             block: false,
+                            block_epilogue: false,
                             range: operator.byte_range(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
@@ -278,6 +285,7 @@ pub fn discover<'a>(
         .map(
             |Edit {
                  block,
+                 block_epilogue,
                  range,
                  replacement,
                  switch,
@@ -298,6 +306,7 @@ pub fn discover<'a>(
                     replacement,
                     offset,
                     block,
+                    block_epilogue,
                     start: range.start,
                     end: range.end,
                     switch,
@@ -313,6 +322,7 @@ pub fn discover<'a>(
 
 struct Edit<'a> {
     block: bool,
+    block_epilogue: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -610,11 +620,39 @@ fn can_switch_boolean_return(node: Node<'_>, source: &str) -> bool {
         .is_some_and(|returns| &source[returns.byte_range()] == "bool")
 }
 
+// A guarded method body can fall through even when the original ends in
+// a value return. Match the emitted block scaffolding for ordinary methods.
+fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
+    let Some(method) = block
+        .parent()
+        .filter(|node| node.kind() == "method_declaration")
+    else {
+        return false;
+    };
+    let Some(returns) = method.child_by_field_name("returns") else {
+        return false;
+    };
+    if returns.kind() == "ref_type"
+        || &source[returns.byte_range()] == "void"
+        || method
+            .named_children(&mut method.walk())
+            .any(|node| node.kind() == "modifier" && &source[node.byte_range()] == "async")
+    {
+        return false;
+    }
+    block
+        .named_children(&mut block.walk())
+        .filter(|node| !node.is_extra())
+        .last()
+        .is_some_and(|node| node.kind() == "return_statement" && first_syntax_child(node).is_some())
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement| {
         edits.push(Edit {
             block: node.kind() == "block",
+            block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
             range,
             replacement,
             switch: (node.kind() == "boolean_literal" && can_switch_boolean_return(node, source))
@@ -855,6 +893,27 @@ mod tests {
         let compiled = instrument_blocks(source, &blocks, "SELECTOR");
         assert_eq!(compiled.matches("GetEnvironmentVariable").count(), 2);
         assert!(compiled.contains("Work();"));
+        assert!(!parser
+            .parse(&compiled, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+    #[test]
+    fn value_returning_method_block_probe_has_a_default_exit() {
+        let source = "class C { object Value() { return new object(); } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let blocks: Vec<_> = discovery
+            .mutations
+            .iter()
+            .filter(|mutation| mutation.is_block())
+            .collect();
+        let compiled = instrument_blocks(source, &blocks, "SELECTOR");
+        assert!(compiled.contains("return new object(); } return default; }"));
         assert!(!parser
             .parse(&compiled, None)
             .unwrap()
