@@ -214,3 +214,11 @@ guard fails both small reproductions with CS0161. Adding the exit compiles
 both. Rmut's probe includes this exit for ordinary methods whose original
 body ends in a value return. Mixed mutation rollback still needs its own
 eligibility evidence.
+
+The follow-up probe also compiles direct declaration-pattern conditions
+alongside their nearest enclosing block mutant. A rejected mixed probe is
+retried with only the nested edit. The logs identify both IDs in the mixed
+group and the remaining ID in isolation, with diagnostics for each build.
+Guarded ordinary methods also assign default values to out parameters on
+the empty path. These are compilation experiments. The normal test pass
+still records the raw outcomes of every discovered edit.

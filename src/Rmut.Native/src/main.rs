@@ -228,6 +228,30 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 .filter(|mutation| mutation.is_block())
                 .collect();
             probe_blocks(host, index, source, &blocks, selector)?;
+            for (block, pattern, combined, isolated) in
+                discovery::instrument_pattern_groups(&source.content, &file.mutations, selector)
+            {
+                let result = host.call(Request::CompileBlockProbe {
+                    index,
+                    content: combined,
+                })?;
+                log_result(
+                    host,
+                    &format!("Mixed block probe {} [{block} {pattern}]", source.path),
+                    &result,
+                )?;
+                if matches!(result.outcome, Outcome::BuildFailed) {
+                    let result = host.call(Request::CompileBlockProbe {
+                        index,
+                        content: isolated,
+                    })?;
+                    log_result(
+                        host,
+                        &format!("Isolated pattern probe {} [{pattern}]", source.path),
+                        &result,
+                    )?;
+                }
+            }
         }
         for mutant in file.mutations {
             let switched_result = if switched && mutant.can_switch() {

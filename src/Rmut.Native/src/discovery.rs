@@ -12,7 +12,8 @@ pub struct Mutation<'a> {
     pub replacement: Cow<'a, str>,
     pub offset: usize,
     block: bool,
-    block_epilogue: bool,
+    block_epilogue: String,
+    pattern_statement: Option<Range<usize>>,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
@@ -45,12 +46,7 @@ pub fn instrument_blocks(source: &str, blocks: &[&Mutation<'_>], selector: &str)
             block.id
         ),
         ));
-        let epilogue = if block.block_epilogue {
-            " return default; }"
-        } else {
-            " }"
-        };
-        insertions.push((block.end, epilogue.to_owned()));
+        insertions.push((block.end, format!("{} }}", block.block_epilogue)));
     }
     insertions.sort_by_key(|(offset, _)| *offset);
     let mut previous = 0;
@@ -251,7 +247,8 @@ pub fn discover<'a>(
                     for &replacement in alternatives {
                         edits.push(Edit {
                             block: false,
-                            block_epilogue: false,
+                            block_epilogue: String::new(),
+                            pattern_statement: None,
                             range: operator.byte_range(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
@@ -286,6 +283,7 @@ pub fn discover<'a>(
             |Edit {
                  block,
                  block_epilogue,
+                 pattern_statement,
                  range,
                  replacement,
                  switch,
@@ -307,6 +305,7 @@ pub fn discover<'a>(
                     offset,
                     block,
                     block_epilogue,
+                    pattern_statement,
                     start: range.start,
                     end: range.end,
                     switch,
@@ -322,7 +321,8 @@ pub fn discover<'a>(
 
 struct Edit<'a> {
     block: bool,
-    block_epilogue: bool,
+    block_epilogue: String,
+    pattern_statement: Option<Range<usize>>,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -595,31 +595,84 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
     ))
 }
 
-// A guarded method body can fall through even when the original ends in
-// a value return. Match the emitted block scaffolding for ordinary methods.
-fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
+// Reconstruct the missing exit for guarded method bodies. Other callable
+// forms remain diagnostic-only until their return context is available.
+fn block_epilogue(block: Node<'_>, source: &str) -> String {
     let Some(method) = block
         .parent()
         .filter(|node| node.kind() == "method_declaration")
     else {
-        return false;
+        return String::new();
     };
     let Some(returns) = method.child_by_field_name("returns") else {
-        return false;
+        return String::new();
     };
     if returns.kind() == "ref_type"
-        || &source[returns.byte_range()] == "void"
         || method
             .named_children(&mut method.walk())
             .any(|node| node.kind() == "modifier" && &source[node.byte_range()] == "async")
     {
-        return false;
+        return String::new();
     }
-    block
-        .named_children(&mut block.walk())
-        .filter(|node| !node.is_extra())
-        .last()
-        .is_some_and(|node| node.kind() == "return_statement" && first_syntax_child(node).is_some())
+    let mut output = String::new();
+    if let Some(parameters) = method.child_by_field_name("parameters") {
+        for parameter in parameters.named_children(&mut parameters.walk()) {
+            if parameter
+                .named_children(&mut parameter.walk())
+                .any(|node| node.kind() == "modifier" && &source[node.byte_range()] == "out")
+            {
+                if let Some(name) = parameter.child_by_field_name("name") {
+                    write!(output, " {} = default;", &source[name.byte_range()]).unwrap();
+                }
+            }
+        }
+    }
+    if &source[returns.byte_range()] != "void"
+        && !contains_syntax(block, &["yield_statement"])
+        && contains_syntax(block, &["return_statement"])
+    {
+        output.push_str(" return default;");
+    }
+    output
+}
+
+fn pattern_statement(node: Node<'_>) -> Option<Range<usize>> {
+    let pattern = node.child_by_field_name("pattern")?;
+    if node.kind() != "is_pattern_expression" || !contains_syntax(pattern, &["declaration_pattern"])
+    {
+        return None;
+    }
+    let statement = node.parent()?;
+    (statement.kind() == "if_statement" && statement.child_by_field_name("condition") == Some(node))
+        .then(|| statement.byte_range())
+}
+
+/// Probe a declaration-pattern edit in its nearest enclosing mutated block.
+/// The baseline branch retains the original statement, and both alternatives
+/// must satisfy the same C# scoping and definite-assignment rules.
+pub fn instrument_pattern_groups<'a>(
+    source: &'a str,
+    mutations: &'a [Mutation<'a>],
+    selector: &'a str,
+) -> impl Iterator<Item = (&'a str, &'a str, String, String)> + 'a {
+    mutations.iter().filter_map(move |pattern| {
+        let statement = pattern.pattern_statement.as_ref()?;
+        let block = mutations.iter().rev().find(|candidate| {
+            candidate.is_block() && candidate.start < statement.start && candidate.end > statement.end
+        })?;
+        let mutated_statement = format!("{}{}{}", &source[statement.start..pattern.start],
+            pattern.replacement, &source[pattern.end..statement.end]);
+        let mixed = format!("{}{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") {{ {mutated_statement} }} else {{ {} }} }}{}",
+            &source[..statement.start], pattern.id, &source[statement.clone()], &source[statement.end..]);
+        let adjusted = Mutation {
+            id: block.id.clone(), line: block.line, original: block.original,
+            replacement: Cow::Borrowed("{}"), offset: block.offset, block: true,
+            block_epilogue: block.block_epilogue.clone(), pattern_statement: None,
+            start: block.start, end: block.end + (mixed.len() - source.len()), switch: None,
+        };
+        let combined = instrument_blocks(&mixed, &[&adjusted], selector);
+        Some((block.id.as_str(), pattern.id.as_str(), combined, mixed))
+    })
 }
 
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
@@ -627,7 +680,12 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
     let mut add = |range, replacement| {
         edits.push(Edit {
             block: node.kind() == "block",
-            block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
+            block_epilogue: if node.kind() == "block" {
+                block_epilogue(node, source)
+            } else {
+                String::new()
+            },
+            pattern_statement: pattern_statement(node),
             range,
             replacement,
             switch: None,
@@ -888,6 +946,46 @@ mod tests {
             .collect();
         let compiled = instrument_blocks(source, &blocks, "SELECTOR");
         assert!(compiled.contains("return new object(); } return default; }"));
+        assert!(!parser
+            .parse(&compiled, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+    #[test]
+    fn nested_pattern_probe_keeps_the_outer_and_inner_controls_separable() {
+        let source = "class C { int Value(object value) { if (value is not string name) return 0; return name.Length; } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let groups: Vec<_> =
+            instrument_pattern_groups(source, &discovery.mutations, "SELECTOR").collect();
+        assert_eq!(groups.len(), 1);
+        let (block, pattern, combined, isolated) = &groups[0];
+        assert!(combined.contains(block) && combined.contains(pattern));
+        assert!(isolated.contains(pattern) && !isolated.contains(block));
+        assert!(combined.contains("if (value is string name) return 0;"));
+        for variant in [combined, isolated] {
+            assert!(!parser.parse(variant, None).unwrap().root_node().has_error());
+        }
+    }
+    #[test]
+    fn guarded_out_parameter_gets_assigned_on_the_empty_path() {
+        let source = "class C { bool Try(out int result) { if (true) { result = 1; return true; } else { result = 0; return false; } } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let block = discovery
+            .mutations
+            .iter()
+            .find(|mutation| mutation.is_block())
+            .unwrap();
+        let compiled = instrument_blocks(source, &[block], "SELECTOR");
+        assert!(compiled.contains("result = default; return default;"));
         assert!(!parser
             .parse(&compiled, None)
             .unwrap()
