@@ -108,6 +108,11 @@ def main():
                              stryker_records(data, run.workspace, smart["project"]))
             row["edits"] = len(records[name])
             row["outcomes"] = Counter(record["outcome"] for record in records[name].values())
+            allowed = ({"killed", "survived", "buildFailed"} if run.tool == "rmut" else
+                       {"killed", "survived", "buildFailed", "ignored", "noCoverage"})
+            expected_exit = int(run.tool == "rmut" and "buildFailed" in row["outcomes"])
+            row["complete"] = (bool(records[name]) and row["outcomes"].keys() <= allowed
+                               and row.get("exit_code") == expected_exit)
         except (OSError, ValueError, KeyError) as error:
             row["report_error"] = str(error)
 
@@ -138,6 +143,7 @@ def main():
             "replay_rejection": next((line for line in log.splitlines() if line.startswith("Compiler replay skipped.")), None),
             "switched_unavailable": next((line for line in log.splitlines()
                                           if line.startswith("Switched execution unavailable:")), None),
+            "block_probe_builds": sum(line.startswith("Block probe ") for line in log.splitlines()),
             "phase_invocations": phase_counts,
         }
     comparisons = [
@@ -160,11 +166,10 @@ def main():
 
     fresh = records.get("fresh", {})
     optimized_records = records.get("optimized", {})
-    if (len(fresh) != 396 or any(row["outcome"] not in {"killed", "survived", "buildFailed"} for row in fresh.values())
-            or fresh.keys() != optimized_records.keys()
+    if (len(fresh) != 396 or fresh.keys() != optimized_records.keys()
             or any(row["outcome"] != optimized_records[key]["outcome"] for key, row in fresh.items())
             or not summary.get("execution", {}).get("route_ids_match_report")
-            or any(not row["source_unchanged"] or "report_error" in row for row in summary["runs"].values())):
+            or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0
 

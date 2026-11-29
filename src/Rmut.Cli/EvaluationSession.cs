@@ -271,7 +271,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var controlRun = TestSwitchedAsync(template, control, cancellation);
         var firstRun = firstMutant is null ? Task.FromResult<RunResult?>(null)
             : EvaluateSwitchedInTemplateAsync(template, firstMutant, cancellation);
-        await Task.WhenAll(controlRun, firstRun);
+        await Task.WhenAll((Task)controlRun, firstRun);
         var result = await controlRun;
         if (result.Outcome == Outcome.Passed)
             return (true, await firstRun);
