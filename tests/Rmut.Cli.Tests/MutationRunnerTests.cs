@@ -106,6 +106,8 @@ public sealed class MutationRunnerTests
         var mutant = Assert.Single(report.Mutants);
         Assert.Equal(Outcome.Killed, mutant.Outcome);
         Assert.Contains($"Switched execution {mutant.Id}", log);
+        Assert.True(simpleProjects == log.Contains("Production sources read from the original build."),
+            string.Join(Environment.NewLine, log));
         Assert.True(simpleProjects == log.Contains("Incremental compiler replay ready."),
             string.Join(Environment.NewLine, log));
         fixture.AssertInputsUnchanged();

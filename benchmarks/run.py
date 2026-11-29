@@ -247,6 +247,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                     result["compiler_replay"] = "Incremental compiler replay ready." in log.splitlines()
                     if not result["compiler_replay"]:
                         raise ValueError("Rmut did not use the captured compiler arguments")
+                if spec.get("require_captured_discovery"):
+                    result["captured_discovery"] = "Production sources read from the original build." in log.splitlines()
+                    if not result["captured_discovery"]:
+                        raise ValueError("Rmut did not use production sources captured by the original build")
                 expected_ids = [mutant["id"] for mutant in data["mutants"]]
                 result["switched_mutants"] = len(switched_ids)
                 if sorted(switched_ids) != sorted(expected_ids):

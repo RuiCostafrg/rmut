@@ -39,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public int SwitchedWorkers { get; }
     public bool UsedCompilerReplay { get; private set; }
+    public bool UsedCapturedDiscovery { get; private set; }
     public BaselineBuildMode UsedBaselineBuildMode { get; private set; }
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
@@ -298,6 +299,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths)> DiscoverSourcesAsync(
         string project, string workspace, CancellationToken cancellation)
     {
+        if (compilerReplay is { } replay && compilerServer is { } server &&
+            await replay.TryDiscoverAsync(server, cancellation) is { } discovery)
+        {
+            ConfigureSwitchedLaunch(project, workspace, discovery.Target, discovery.Sdk, discovery.Host, discovery.Rid);
+            UsedCapturedDiscovery = true;
+            return (new RunResult(Outcome.Passed), discovery.Sources);
+        }
+
         var propertiesToQuery = reuseBaselineBuild
             ? "TargetFrameworks,TargetFileName,MSBuildBinPath,DOTNET_HOST_PATH,NETCoreSdkRuntimeIdentifier" : "TargetFrameworks";
         var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
@@ -313,37 +322,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var properties = document.RootElement.GetProperty("Properties");
             var frameworks = properties.GetProperty("TargetFrameworks").GetString();
             if (reuseBaselineBuild)
-            {
-                var targetFile = properties.GetProperty("TargetFileName").GetString();
-                productionAssemblyName = !string.IsNullOrEmpty(targetFile) && Path.GetFileName(targetFile) == targetFile
-                    ? targetFile : null;
-                var sdk = properties.GetProperty("MSBuildBinPath").GetString();
-                var host = properties.GetProperty("DOTNET_HOST_PATH").GetString();
-                var sdkRid = properties.GetProperty("NETCoreSdkRuntimeIdentifier").GetString();
-                var architecture = RuntimeInformation.ProcessArchitecture.ToString();
-                if (sdkRid?.EndsWith($"-{architecture}", StringComparison.OrdinalIgnoreCase) == true &&
-                    sdk is not null && Path.IsPathFullyQualified(sdk) &&
-                    host is not null && Path.IsPathFullyQualified(host) && File.Exists(host) &&
-                    Path.GetDirectoryName(host) is { } dotnetRoot &&
-                    Environment.GetEnvironmentVariable("VSTEST_CONSOLE_PATH") is null &&
-                    Environment.GetEnvironmentVariable("DOTNET_TEST_RUNNER") is null &&
-                    baselineBuildSnapshot is { } snapshot &&
-                    !HasWorkspaceSdkOverride(project, workspace) &&
-                    !HasWorkspaceSdkOverride(baselineWorkspace.Map(testProject), workspace) &&
-                    !HasWorkspaceSdkOverride(snapshot.Map(project), snapshot.Root) &&
-                    !HasWorkspaceSdkOverride(snapshot.Map(baselineWorkspace.Map(testProject)), snapshot.Root))
-                {
-                    var console = Path.Combine(sdk, "vstest.console.dll");
-                    if (File.Exists(console))
-                    {
-                        vstestConsole = new VSTestConsole(console, new Dictionary<string, string>
-                        {
-                            ["VSTEST_DOTNET_ROOT_PATH"] = dotnetRoot,
-                            ["VSTEST_DOTNET_ROOT_ARCHITECTURE"] = architecture
-                        });
-                    }
-                }
-            }
+                ConfigureSwitchedLaunch(project, workspace, properties.GetProperty("TargetFileName").GetString(),
+                    properties.GetProperty("MSBuildBinPath").GetString(), properties.GetProperty("DOTNET_HOST_PATH").GetString(),
+                    properties.GetProperty("NETCoreSdkRuntimeIdentifier").GetString());
             if (!string.IsNullOrWhiteSpace(frameworks))
                 return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), []);
 
@@ -362,6 +343,36 @@ internal sealed class EvaluationSession : IAsyncDisposable
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
             return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), []);
+        }
+    }
+
+    private void ConfigureSwitchedLaunch(string project, string workspace, string? targetFile,
+        string? sdk, string? host, string? sdkRid)
+    {
+        productionAssemblyName = !string.IsNullOrEmpty(targetFile) && Path.GetFileName(targetFile) == targetFile
+            ? targetFile : null;
+        var architecture = RuntimeInformation.ProcessArchitecture.ToString();
+        if (sdkRid?.EndsWith($"-{architecture}", StringComparison.OrdinalIgnoreCase) == true &&
+            sdk is not null && Path.IsPathFullyQualified(sdk) &&
+            host is not null && Path.IsPathFullyQualified(host) && File.Exists(host) &&
+            Path.GetDirectoryName(host) is { } dotnetRoot &&
+            Environment.GetEnvironmentVariable("VSTEST_CONSOLE_PATH") is null &&
+            Environment.GetEnvironmentVariable("DOTNET_TEST_RUNNER") is null &&
+            baselineBuildSnapshot is { } snapshot &&
+            !HasWorkspaceSdkOverride(project, workspace) &&
+            !HasWorkspaceSdkOverride(baselineWorkspace.Map(testProject), workspace) &&
+            !HasWorkspaceSdkOverride(snapshot.Map(project), snapshot.Root) &&
+            !HasWorkspaceSdkOverride(snapshot.Map(baselineWorkspace.Map(testProject)), snapshot.Root))
+        {
+            var console = Path.Combine(sdk, "vstest.console.dll");
+            if (File.Exists(console))
+            {
+                vstestConsole = new VSTestConsole(console, new Dictionary<string, string>
+                {
+                    ["VSTEST_DOTNET_ROOT_PATH"] = dotnetRoot,
+                    ["VSTEST_DOTNET_ROOT_ARCHITECTURE"] = architecture
+                });
+            }
         }
     }
 
