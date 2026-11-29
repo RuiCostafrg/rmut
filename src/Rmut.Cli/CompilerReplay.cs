@@ -17,7 +17,6 @@ internal sealed class CompilerReplay : IDisposable
         this.project = project;
         this.framework = framework;
         this.testAssembly = testAssembly;
-        projectContents = File.ReadAllText(project);
         var target = new XElement("Project",
             new XElement("Target", new XAttribute("Name", "RmutCaptureCompilerPlan"),
                 new XAttribute("AfterTargets", "CoreCompile"),
@@ -32,6 +31,7 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Overwrite", "true"))));
         try
         {
+            projectContents = File.ReadAllText(project);
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
         }
         catch

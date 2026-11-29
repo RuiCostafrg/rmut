@@ -43,7 +43,7 @@ internal static class NativeRunner
         if (packagedRid != RuntimeInformation.RuntimeIdentifier)
             throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {RuntimeInformation.RuntimeIdentifier}.");
 
-        await using var session = new EvaluationSession(options, timeout, cancellation);
+        await using var session = new EvaluationSession(options, timeout, cancellation, log);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
         var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
         // NuGet extraction may discard executable permissions. Restore them on a private copy.
@@ -56,6 +56,8 @@ internal static class NativeRunner
                 File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
+            if (report.Baseline.Outcome == Outcome.Passed && report.Error is null)
+                await session.StopCompilerAsync();
             if (session.ReusedOutcomesStillValid(cancellation))
             {
                 session.Save(report, cancellation);

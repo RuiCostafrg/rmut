@@ -101,6 +101,7 @@ jobs:
           parent_rev=736a3fe
           workload=incremental-switched-assembly
           if [[ "$GITHUB_REF_NAME" == perf/incremental-compiler-replay ]]; then
+            # This parent already supports private-server-replay and only lacks captured discovery.
             parent_rev=e2ec63f
             workload=incremental-switched-replay
           fi

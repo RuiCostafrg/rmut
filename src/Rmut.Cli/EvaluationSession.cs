@@ -25,6 +25,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
+    private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private CompilerServer? compilerServer;
     private CompilerReplay? compilerReplay;
@@ -32,8 +33,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public bool UsedCompilerReplay { get; private set; }
     public string? CompilerReplayRejection { get; private set; }
 
-    public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
+    public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation, Action<string>? log = null)
     {
+        this.log = log;
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
@@ -272,13 +274,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return (await TestSwitchedAsync(baselineWorkspace, control, cancellation)).Outcome == Outcome.Passed;
     }
 
-    private async Task StopCompilerAsync()
+    public async Task StopCompilerAsync()
     {
         if (compilerServer is not { } server)
             return;
 
-        compilerServer = null;
         await server.DisposeAsync();
+        compilerServer = null;
     }
 
     public async ValueTask DisposeAsync()
@@ -288,7 +290,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
-        await StopCompilerAsync();
+        try
+        {
+            await StopCompilerAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"Private compiler cleanup failed: {ex.Message}");
+        }
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
