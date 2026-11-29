@@ -887,7 +887,17 @@ mod tests {
         assert!(condition
             .apply(source)
             .contains("if (!(input is null || enabled))"));
-        assert!(instrument(source, &expanded.mutations, "MUTANT").is_none());
+        let removal = expanded
+            .mutations
+            .iter()
+            .find(|edit| edit.replacement == ";")
+            .unwrap();
+        let instrumented = instrument(source, &expanded.mutations, "MUTANT").unwrap();
+        assert!(instrumented.contains(&format!(
+            "{{ if (global::System.Environment.GetEnvironmentVariable(\"MUTANT\") != \"{}\") System.GC.KeepAlive(\"value\"); }}",
+            removal.id
+        )));
+        assert!(instrumented.contains("if (input is null || enabled)"));
     }
     #[test]
     fn replacements_preserve_adjacent_binary_and_unary_tokens() {
