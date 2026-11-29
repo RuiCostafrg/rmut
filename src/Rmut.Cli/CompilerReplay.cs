@@ -10,12 +10,14 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string project;
     private readonly string framework;
     private readonly string testAssembly;
+    private readonly string projectContents;
 
     private CompilerReplay(string project, string framework, string testAssembly)
     {
         this.project = project;
         this.framework = framework;
         this.testAssembly = testAssembly;
+        projectContents = File.ReadAllText(project);
         var target = new XElement("Project",
             new XElement("Target", new XAttribute("Name", "RmutCaptureCompilerPlan"),
                 new XAttribute("AfterTargets", "CoreCompile"),
@@ -24,6 +26,9 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureImports)"),
                     new XAttribute("Lines", "$(MSBuildToolsVersion);$(MSBuildExtensionsPath);$(MSBuildUserExtensionsPath)"),
+                    new XAttribute("Overwrite", "true")),
+                new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureDiscovery)"),
+                    new XAttribute("Lines", "$(TargetFileName);$(MSBuildBinPath);$(DOTNET_HOST_PATH);$(NETCoreSdkRuntimeIdentifier);@(Compile->'%(FullPath)')"),
                     new XAttribute("Overwrite", "true"))));
         try
         {
@@ -40,9 +45,12 @@ internal sealed class CompilerReplay : IDisposable
 
     private string ImportsPath => Path.Combine(capture.FullName, "imports.txt");
 
+    private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
+
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
-        $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}"];
+        $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
+        $"-p:RmutCaptureDiscovery={DiscoveryPath}"];
 
     public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
     {
@@ -145,16 +153,78 @@ internal sealed class CompilerReplay : IDisposable
 
     public string? Rejection { get; private set; }
 
+    internal sealed record Discovery(string Target, string Sdk, string Host, string Rid, string[] Sources);
+
+    public async Task<Discovery?> TryDiscoverAsync(CompilerServer server, CancellationToken cancellation)
+    {
+        try
+        {
+            if (!File.Exists(DiscoveryPath) || !await HasSupportedImportsAsync(server, cancellation) ||
+                HasBuildOverrides(project) || File.ReadAllText(project) != projectContents)
+                return null;
+
+            var entries = await File.ReadAllLinesAsync(DiscoveryPath, cancellation);
+            if (entries.Length < 5 || !server.IsSdkDirectory(entries[1]) ||
+                !Path.IsPathFullyQualified(entries[2]) || !File.Exists(entries[2]))
+                return null;
+
+            // Check the captured authored items against the intact private project
+            // after baseline tests. Ambiguous default globs go through MSBuild.
+            var directory = Path.GetDirectoryName(project)!;
+            bool Authored(string path) => Workspace.Contains(directory, path) &&
+                !Workspace.Contains(Path.Combine(directory, "obj"), path) &&
+                !Workspace.Contains(Path.Combine(directory, "bin"), path) &&
+                Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase);
+            if (entries.Skip(4).Any(path => !Path.IsPathFullyQualified(path) || !Workspace.Contains(directory, path)))
+                return null;
+            var paths = entries.Skip(4).Where(Authored).Distinct().Order(StringComparer.Ordinal).ToArray();
+            var actual = new List<string>();
+            var pending = new Stack<DirectoryInfo>();
+            pending.Push(new DirectoryInfo(directory));
+            while (pending.TryPop(out var current))
+            {
+                foreach (var entry in current.EnumerateFileSystemInfos())
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (entry is DirectoryInfo && current.FullName == directory && entry.Name is "bin" or "obj")
+                        continue;
+                    if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                        return null;
+                    if (entry is DirectoryInfo child)
+                        pending.Push(child);
+                    else if (Authored(entry.FullName))
+                        actual.Add(entry.FullName);
+                }
+            }
+            actual.Sort(StringComparer.Ordinal);
+            if (paths.Length == 0 || !paths.SequenceEqual(actual, StringComparer.Ordinal))
+                return null;
+
+            return new Discovery(entries[0], entries[1], entries[2], entries[3], paths);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation)
+    {
+        if (!File.Exists(ImportsPath))
+            return false;
+        var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
+        return imports.Length == 3 && Path.GetFileName(imports[0]) == imports[0] &&
+            imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
+                .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)));
+    }
+
     public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation)
     {
         Rejection = "The SDK did not write a compiler plan.";
         if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
             return null;
         Rejection = "The SDK import paths are unsupported or contain custom imports.";
-        var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
-        if (imports.Length != 3 || Path.GetFileName(imports[0]) != imports[0] ||
-            imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
-                .Any(path => !Path.IsPathFullyQualified(path) || HasWildcardImports(path, imports[0], server.IsSdkDirectory(path))))
+        if (!await HasSupportedImportsAsync(server, cancellation))
             return null;
 
         var directory = Path.GetDirectoryName(project)!;

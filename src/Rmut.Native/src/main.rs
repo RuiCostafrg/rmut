@@ -256,7 +256,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     if sources.selector.is_some() && !switched {
         host.send(Request::Log {
-            text: format!("Switched execution unavailable: {unavailable}"),
+            text: format!("Switched preparation skipped or rejected: {unavailable}"),
         })?;
     }
     if let Some(selector) = &sources.block_probe_selector {

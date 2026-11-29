@@ -14,6 +14,15 @@ from reports import differential, rmut_records, stryker_records
 from run import ENV, ROOT, execute, extract_source, source_hash, tool_command, write_json
 
 
+def observed_mutant_outcome(record):
+    outcome = record["outcome"]
+    if outcome == "runnerError":
+        # A recursive SmartEnum mutant aborts VSTest with a stack overflow.
+        # Preserve that raw result and reject unrelated runner errors.
+        return "Test host process crashed : Stack overflow." in (record["reason"] or "")
+    return outcome in {"killed", "survived", "buildFailed", "timedOut", "ignored", "noCoverage"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("checkout", "rmut", "stryker", "output"):
@@ -115,10 +124,9 @@ def main():
                              stryker_records(data, run.workspace, smart["project"]))
             row["edits"] = len(records[name])
             row["outcomes"] = Counter(record["outcome"] for record in records[name].values())
-            allowed = ({"killed", "survived", "buildFailed"} if run.tool == "rmut" else
-                       {"killed", "survived", "buildFailed", "ignored", "noCoverage"})
-            expected_exit = int(run.tool == "rmut" and "buildFailed" in row["outcomes"])
-            row["complete"] = (bool(records[name]) and row["outcomes"].keys() <= allowed
+            expected_exit = int(run.tool == "rmut" and
+                                any(outcome not in {"killed", "survived"} for outcome in row["outcomes"]))
+            row["complete"] = (bool(records[name]) and all(map(observed_mutant_outcome, records[name].values()))
                                and row.get("exit_code") == expected_exit)
         except (OSError, ValueError, KeyError) as error:
             row["report_error"] = str(error)
@@ -149,7 +157,10 @@ def main():
             "compiler_replay": "Incremental compiler replay ready." in log.splitlines(),
             "replay_rejection": next((line for line in log.splitlines() if line.startswith("Compiler replay skipped.")), None),
             "switched_unavailable": next((line for line in log.splitlines()
-                                          if line.startswith("Switched execution unavailable:")), None),
+                                          if line.startswith("Switched preparation skipped or rejected:")), None),
+            "captured_source_discovery": "Production sources read from the original build." in log.splitlines(),
+            "captured_source_discovery_rejection": next((line for line in log.splitlines()
+                                                        if line.startswith("Captured source discovery skipped.")), None),
             "block_probe_builds": sum(line.startswith("Block probe ") for line in log.splitlines()),
             "phase_invocations": phase_counts,
         }
@@ -170,6 +181,9 @@ def main():
                 "unfinished": len(delta["unfinished"]),
             }
     write_json(args.output / "summary.json", summary)
+    for name, row in summary["runs"].items():
+        print(name, {key: row[key] for key in ("complete", "edits", "outcomes", "report_error", "execution_error")
+                     if key in row}, flush=True)
 
     fresh = records.get("fresh", {})
     optimized_records = records.get("optimized", {})
