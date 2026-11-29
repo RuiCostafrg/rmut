@@ -87,11 +87,18 @@ public sealed class MutationRunnerTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task CompilerReplayUsesSimpleProjectsAndFallsBackForBuildOverrides(bool simpleProjects)
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task CompilerReplayUsesSimpleProjectsAndFallsBackForBuildOverrides(bool simpleProjects, bool addsSourceDuringBaseline)
     {
-        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+        var assertion = addsSourceDuringBaseline ? """
+            var output = System.IO.Path.GetDirectoryName(typeof(CalculatorTests).Assembly.Location)!;
+            var source = System.IO.Path.Combine(output, "../../../../prod/AddedDuringBaseline.cs");
+            System.IO.File.WriteAllText(source, "internal class AddedDuringBaseline { }");
+            Assert.Equal(5, Calculator.Tested());
+            """ : "Assert.Equal(5, Calculator.Tested());";
+        using var fixture = new Fixture(assertion, """
             public static class Calculator
             {
                 public static int Tested() => 3 + 2;
@@ -106,7 +113,8 @@ public sealed class MutationRunnerTests
         var mutant = Assert.Single(report.Mutants);
         Assert.Equal(Outcome.Killed, mutant.Outcome);
         Assert.Contains($"Switched execution {mutant.Id}", log);
-        Assert.True(simpleProjects == log.Contains("Production sources read from the original build."),
+        Assert.True((simpleProjects && !addsSourceDuringBaseline) ==
+            log.Contains("Production sources read from the original build."),
             string.Join(Environment.NewLine, log));
         Assert.True(simpleProjects == log.Contains("Incremental compiler replay ready."),
             string.Join(Environment.NewLine, log));
