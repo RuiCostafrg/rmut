@@ -41,6 +41,7 @@ public sealed class MutationRunnerTests
             Assert.True(Calculator.Yes());
             Assert.False(Calculator.No());
             Assert.True((bool)Calculator.Boxed());
+            Assert.False(Calculator.Initialized);
             Assert.False(Calculator.Constant);
             """, """
             public static class Calculator
@@ -48,6 +49,7 @@ public sealed class MutationRunnerTests
                 public static bool Yes() { return true; }
                 public static bool No() { return false; }
                 public static object Boxed() { return true; }
+                public static readonly bool Initialized = false;
                 public const bool Constant = false;
             }
             """);
