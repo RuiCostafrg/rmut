@@ -105,7 +105,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        return await TestAsync(privateProject, cancellation);
+        var baseline = await TestAsync(privateProject, cancellation);
+        if (UsedBaselineBuildMode != BaselineBuildMode.SeparateRestoreDirectBuild || baseline.Outcome == Outcome.Passed)
+            return baseline;
+
+        // A direct build alone cannot establish the original project's baseline.
+        // Retry a rejected baseline through the ordinary SDK path from clean inputs.
+        await StopCompilerServerAsync();
+        baselineBuildSnapshot?.Dispose();
+        baselineBuildSnapshot = null;
+        compilerReplay?.Dispose();
+        compilerReplay = null;
+        UsedBaselineBuildMode = BaselineBuildMode.Default;
+        using var retry = new Workspace(root, cancellation);
+        baselineWorkspace.RestoreSnapshot(retry);
+        return await EvaluateAsync(privateProject, cancellation);
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
