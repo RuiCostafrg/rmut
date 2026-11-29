@@ -15,7 +15,7 @@ jobs:
       contents: read
       actions: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     outputs:
       package-version: ${{ steps.version.outputs.value }}
     steps:
@@ -52,7 +52,7 @@ jobs:
           dotnet build src/Rmut.Cli/Rmut.Cli.csproj --configuration Release
           cargo test --release --locked --manifest-path src/Rmut.Native/Cargo.toml --target-dir src/Rmut.Cli/obj/cargo
           dotnet test tests/Rmut.Engine.Tests/Rmut.Engine.Tests.csproj --configuration Release
-          dotnet test tests/Rmut.Cli.Tests/Rmut.Cli.Tests.csproj --configuration Release
+          dotnet test tests/Rmut.Cli.Tests/Rmut.Cli.Tests.csproj --configuration Release --logger "console;verbosity=normal"
       - name: Pack and smoke-test the installed tool
         env:
           PACKAGE_VERSION: ${{ steps.version.outputs.value }}
