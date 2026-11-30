@@ -550,3 +550,14 @@ Compute the union of overlapping child intervals when comparing
 worker waves. The two tools' absolute times and Stryker's own
 phase logs are needed to distinguish Rmut delay from a faster
 denominator.
+
+The [instrumented Xeon 6975P-C run](https://github.com/RuiCostafrg/rmut/actions/runs/46388296850/artifacts/15362435821)
+localized the extra time to the original VSTest child. Between pairs
+05 and 06, Rmut wall time rose 0.863 s and original VSTest rose 0.766 s.
+Restore rose 0.008 s, original build 0.032 s and the combined switched
+windows 0.065 s. The original VSTest child ran in two clusters across
+the five measured pairs, at 0.569–0.588 s and 1.344–1.353 s. Stryker
+also ran 0.706 s faster in pair 06. Use `diag_original_vstest=true`
+with phase tracing to investigate the delay inside VSTest. Diagnostic
+logging can change timings, so use those logs to locate waits and
+keep gate evidence from the non-diagnostic run.

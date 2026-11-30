@@ -481,6 +481,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             arguments = [.. arguments, $"--framework:{baselineFramework}", "--logger:Console;Verbosity=minimal",
                 "--nologo", "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+            if (Environment.GetEnvironmentVariable("RMUT_ORIGINAL_VSTEST_DIAG") is { Length: > 0 } diagnostics)
+                arguments = [.. arguments, $"--diag:{diagnostics}"];
         }
 
         if (selection is { } selector)

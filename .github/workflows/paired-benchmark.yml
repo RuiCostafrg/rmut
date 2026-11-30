@@ -16,6 +16,10 @@ on:
         description: Log SDK child timings inside each measured Rmut pair
         type: boolean
         default: false
+      diag_original_vstest:
+        description: Capture original VSTest diagnostic logs in paired runs
+        type: boolean
+        default: false
       probe_compiler_phases:
         description: Collect a separate compiler evaluation and execution diagnostic
         type: boolean
@@ -75,6 +79,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WORKLOAD: ${{ inputs.workload || 'switched-operators' }}
+          RMUT_DIAG_ORIGINAL_VSTEST: ${{ inputs.diag_original_vstest && '1' || '0' }}
           RMUT_TRACE_PHASES: ${{ inputs.trace_paired_phases && '1' || '0' }}
           PROBE_COMPILER_PHASES: ${{ inputs.probe_compiler_phases }}
         run: |

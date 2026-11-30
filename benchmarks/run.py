@@ -81,10 +81,10 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def execute(command, cwd, log, timeout, parent=None, *, environment=ENV):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(command, cwd=cwd, env=environment, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -99,7 +99,7 @@ def execute(command, cwd, log, timeout, parent=None):
         ]
         start = time.monotonic()
         deadline = start + timeout
-        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
+        with subprocess.Popen(launcher, cwd=cwd, env=environment, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
                 code = process.wait(timeout=timeout)
@@ -207,8 +207,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
+        environment = ENV
+        if tool == "rmut" and not seed and ENV.get("RMUT_DIAG_ORIGINAL_VSTEST") == "1":
+            environment = {**ENV, "RMUT_ORIGINAL_VSTEST_DIAG": str(directory / "original-vstest.log")}
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed else None))
+                              args.cgroup if args.measure and not seed else None, environment=environment))
         if tool == "stryker":
             report = workspace.parent / "reports" / "mutation-report.json"
             if not report.is_file():
