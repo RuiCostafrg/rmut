@@ -36,6 +36,11 @@ jobs:
             2>&1 | tee "$output/console.log"
       - name: Run 5.2.0 on the original FluentValidation inputs
         run: |
+          cat > "$RUNNER_TEMP/stryker/run-with-diag" <<'SH'
+          #!/bin/sh
+          exec "$(dirname "$0")/dotnet-stryker" --diag "$@"
+          SH
+          chmod +x "$RUNNER_TEMP/stryker/run-with-diag"
           PYTHONPATH=benchmarks python3 -B - "$RUNNER_TEMP" <<'PY'
           import json
           import subprocess
@@ -55,7 +60,7 @@ jobs:
           output.mkdir()
           run.extract_source(spec, output / "input", checkout, manifest)
           args = SimpleNamespace(
-              output=output, scenario="clean", stryker=temp / "stryker/dotnet-stryker",
+              output=output, scenario="clean", stryker=temp / "stryker/run-with-diag",
               timeout=3000, measure=False,
           )
           result, records = run.run_tool("stryker", args, spec, output / "stryker")
@@ -75,6 +80,7 @@ jobs:
             ${{ runner.temp }}/standalone/
             ${{ runner.temp }}/fluent-validation-520/stryker/*.log
             ${{ runner.temp }}/fluent-validation-520/stryker/*.json
+            ${{ runner.temp }}/fluent-validation-520/stryker/logs/*.txt
             ${{ runner.temp }}/fluent-validation-520/reports/*.json
       - name: Require the generator equivalence counterexample
         if: always()
