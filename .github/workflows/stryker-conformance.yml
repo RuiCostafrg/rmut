@@ -77,6 +77,8 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Compare incremental and fresh mutant reports
         if: matrix.scenario
+        # Bound the full seed, comparison, and fresh-control sequence.
+        timeout-minutes: 20
         run: |
           patch=()
           if [[ "$SCENARIO" != unchanged ]]; then
