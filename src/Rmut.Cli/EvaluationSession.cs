@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -28,6 +28,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool replayCompiler;
     private readonly bool separateRestore;
     private readonly bool standaloneReplay;
+    public int SwitchedWorkers { get; }
     private readonly bool replayBeforeBaselineTest;
     private bool baselinePending;
     private RunResult? deferredBaseline;
@@ -56,8 +57,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         replayCompiler = options.ReplayCompiler;
         separateRestore = options.SeparateRestore;
         standaloneReplay = options.StandaloneReplay;
+        SwitchedWorkers = options.SwitchedWorkers;
         replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
-        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}" : "fresh";
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -166,7 +168,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cache?.Remember(key, result);
     }
 
-    public void Save(RunReport report, CancellationToken cancellation) => cache?.Save(report, cancellation);
+    public void Save(RunReport report, CancellationToken cancellation)
+    {
+        if (cache is null)
+            return;
+
+        var started = Stopwatch.GetTimestamp();
+        cache.Save(report, cancellation);
+        log?.Invoke(FormattableString.Invariant(
+            $"Outcome cache publication: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+    }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
         cache?.ReusedOutcomesStillValid(cancellation) ?? true;
@@ -188,10 +199,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation)
             : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
+        {
+            var started = Stopwatch.GetTimestamp();
             await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
                 baselineWorkspace.Map(InputPath(testProject)), production, targetPath,
                 switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null,
                 timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache validation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        }
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -208,7 +224,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector, selector is not null && cache is not null);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)

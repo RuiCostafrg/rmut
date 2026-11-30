@@ -179,7 +179,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -305,6 +305,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if args.scenario == "incremental":
                 log = (directory / "tool.log").read_text()
                 result["baseline_loaded"] = "Found baseline report for current branch" in log
+                if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
+                    raise ValueError("Stryker did not confirm the two-worker budget")
                 changes = re.findall(r"\b(\d+) files changed\b", log)
                 if len(changes) == 1:
                     result["git_changed_files"] = int(changes[0])
@@ -324,6 +326,15 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+                timing = re.findall(r"^Outcome cache (validation|publication): ([0-9.]+) s$",
+                                    (directory / "tool.log").read_text(), re.M)
+                result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
+            if spec.get("require_two_worker_batches") and not fresh:
+                batches = (directory / "tool.log").read_text().splitlines().count("Switched batch: 2.")
+                result["two_worker_batches"] = batches
+                expected = 0 if hits and len(hits) == len(data["mutants"]) else len(data["mutants"]) // 2
+                if batches != expected:
+                    raise ValueError("Rmut did not dispatch the expected two-worker batches")
             if spec.get("require_replay_before_baseline") and not fresh:
                 log = (directory / "tool.log").read_text().splitlines()
                 if "Baseline: Passed" not in log:
@@ -480,7 +491,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

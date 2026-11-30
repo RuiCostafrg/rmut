@@ -305,3 +305,25 @@ Staged replay lowered median Rmut peak cgroup charge from 209.8 MiB to
 the 0.80× target. The elapsed target was missed and the CPU target passed.
 The observed memory reduction does not by itself identify which processes
 were resident at the new peak.
+
+### Matched switched workers
+
+The clean captured-discovery workload uses two workers on each tool, launches
+the SDK VSTest console directly, and overlaps its unselected control with the
+first isolated mutant. The production-edit baseline at `7d08c52` has one
+worker per tool, invokes switched tests through `dotnet test <assembly>`, and
+runs the control before any mutant. The latter's completed memory trace
+observed seven distinct Rmut testhosts with one resident at a time. Observed
+launcher spans were 1.65, 0.58, 0.58, 0.58, 0.58, 1.37, and 0.59 seconds.
+These are sampled process spans from one diagnostic.
+[Clean winning run](https://github.com/RuiCostafrg/rmut/actions/runs/46238821590)
+[Serial production-edit run](https://github.com/RuiCostafrg/rmut/actions/runs/46384845835)
+
+The two-worker trial keeps the production-edit launcher and control ordering.
+It changes the worker budget on both tools and requires two concurrent Rmut
+batches in every five-mutant execution. Each mutant retains a separate
+workspace and test process. Seeds and fresh controls are outside the timing
+aggregate, and the equivalent one-worker workload runs separately on the same
+VM. The harness records cache validation and publication time for each stage.
+The separate memory traces show whether testhosts actually overlap and whether
+concurrent execution shifts the memory peak. The trial is pending.
