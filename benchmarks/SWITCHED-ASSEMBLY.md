@@ -528,3 +528,25 @@ The [shell-equivalent differential](https://github.com/RuiCostafrg/rmut/actions/
 passed after isolating the verification fixture from the outer testhost
 environment. It checks both test rows and the assembly name for passing
 and failing baselines, plus execution of a project VSTest hook on fallback.
+
+### Full-project integration
+
+Keep the original project's SDK test command as the default when
+extending the workload. The direct original test is an explicit opt-in
+that depends on the same simple two-project compiler replay shape.
+It requires Linux x64, SDK 10.0.404, the default .NET 10 output layout,
+and the audited xUnit, adapter and Microsoft.NET.Test.Sdk build
+imports. A different SDK, import, target assembly, runsettings,
+test adapter override, filter, collector or runner uses the normal
+project command. Keep the switched control and fresh-workspace tests
+in the full-project benchmark, and inspect the activation marker
+before attributing any result to the guarded original test.
+
+The existing Xeon pairs retain end-to-end times and Stryker bootstrap
+logs. They cannot locate Rmut's slow phase within a pair. Dispatch
+`trace_paired_phases=true` to collect monotonic child start and end
+times in each installed Rmut log without the process shim or strace.
+Compute the union of overlapping child intervals when comparing
+worker waves. The two tools' absolute times and Stryker's own
+phase logs are needed to distinguish Rmut delay from a faster
+denominator.

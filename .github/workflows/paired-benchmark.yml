@@ -12,6 +12,10 @@ on:
         description: Collect a separate switched process-tree diagnostic
         type: boolean
         default: false
+      trace_paired_phases:
+        description: Log SDK child timings inside each measured Rmut pair
+        type: boolean
+        default: false
       probe_compiler_phases:
         description: Collect a separate compiler evaluation and execution diagnostic
         type: boolean
@@ -71,6 +75,7 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WORKLOAD: ${{ inputs.workload || 'switched-operators' }}
+          RMUT_TRACE_PHASES: ${{ inputs.trace_paired_phases && '1' || '0' }}
           PROBE_COMPILER_PHASES: ${{ inputs.probe_compiler_phases }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
