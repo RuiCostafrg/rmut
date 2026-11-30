@@ -282,5 +282,7 @@ was incomplete. This trade-off leaves the shared compiler as the default.
 The `incremental-switched-replay-before-test` candidate keeps the same compiler
 server for the baseline build and instrumented replay. It restores the untouched
 baseline to its original build path, stops the server, and runs the original
-tests before selecting any mutant or returning reused outcomes. Evidence uses the
-same installed, serial production-edit workload and retained-server control.
+tests before selecting any mutant or returning reused outcomes. The unchanged
+case validates the baseline and reuses the complete outcome set without replay.
+The installed, serial production-edit comparison and retained-server control
+are pending.

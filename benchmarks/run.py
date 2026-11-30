@@ -315,6 +315,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
+            hits = []
             if args.scenario == "incremental":
                 hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
                                   (directory / "tool.log").read_text(), re.M)
@@ -323,11 +324,18 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
-            if spec.get("require_replay_before_baseline") and not fresh and len(hits) != len(data["mutants"]):
-                result["replay_before_baseline"] = (
-                    "Shared compiler replay completed before baseline tests." in (directory / "tool.log").read_text().splitlines()
-                )
-                if not result["replay_before_baseline"]:
+            if spec.get("require_replay_before_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                baseline = log.index("Baseline: Passed")
+                replay_marker = "Shared compiler replay completed before baseline tests."
+                replay_before = replay_marker in log and log.index(replay_marker) < baseline
+                result["replay_before_baseline"] = replay_before
+                if any(line.startswith(("Reused outcome ", "Switched execution ")) for line in log[:baseline]):
+                    raise ValueError("Rmut reported mutation outcomes before validating the original baseline")
+                if hits and len(hits) == len(data["mutants"]):
+                    if replay_marker in log:
+                        raise ValueError("Rmut replayed compilation despite reusing all outcomes")
+                elif not replay_before:
                     raise ValueError("Rmut did not use shared replay before baseline testing")
             if spec.get("require_standalone_replay") and not fresh:
                 result["compiler_stopped_before_baseline"] = (
