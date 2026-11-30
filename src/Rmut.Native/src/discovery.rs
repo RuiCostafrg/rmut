@@ -660,14 +660,25 @@ fn pattern_statement(node: Node<'_>) -> Option<(Range<usize>, Range<usize>)> {
         return None;
     }
     let statement = node.parent()?;
-    let method = ancestors(statement).find(|parent| parent.kind() == "method_declaration")?;
-    (statement.kind() == "if_statement" && statement.child_by_field_name("condition") == Some(node))
-        .then(|| (statement.byte_range(), method.byte_range()))
+    if statement.kind() != "if_statement"
+        || statement.child_by_field_name("condition") != Some(node)
+    {
+        return None;
+    }
+    let block = statement
+        .parent()
+        .filter(|parent| parent.kind() == "block")?;
+    let end = block
+        .children(&mut block.walk())
+        .find(|child| child.kind() == "}")?
+        .start_byte();
+    let method = ancestors(block).find(|parent| parent.kind() == "method_declaration")?;
+    Some((statement.start_byte()..end, method.byte_range()))
 }
 
 /// Probe a declaration-pattern edit with block alternatives in its enclosing method.
-/// The baseline branch retains the original statement, and both alternatives
-/// must satisfy the same C# scoping and definite-assignment rules.
+/// Duplicate the remainder of the lexical block so both branches retain
+/// the declaration and every later use in the same scope.
 pub fn instrument_pattern_groups<'a>(
     source: &'a str,
     mutations: &'a [Mutation<'a>],
@@ -992,6 +1003,7 @@ mod tests {
         assert!(combined.contains(block.as_str()) && combined.contains(pattern));
         assert!(isolated.contains(pattern) && !isolated.contains(block.as_str()));
         assert!(combined.contains("if (value is string name) return 0;"));
+        assert_eq!(isolated.matches("return name.Length;").count(), 2);
         for variant in [combined, isolated] {
             assert!(!parser.parse(variant, None).unwrap().root_node().has_error());
         }

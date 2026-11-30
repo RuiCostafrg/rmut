@@ -238,3 +238,10 @@ can expand a diagnostic to all annotated block alternatives in its
 enclosing member. The independent probe logs the grouped and isolated
 builds as evidence. It does not classify members as rolled back merely
 because the isolated pattern fails.
+
+Stryker's emitted scope for `IsValid` puts the pattern declaration and the
+subsequent return using `name` in each guarded branch. The probe likewise
+copies the rest of the lexical block into both branches. This preserves
+the declaration's scope and lets the compiler judge definite assignment
+on the mutated path. The probe still leaves rollback and production
+block-ignore decisions to a later, verified attribution policy.
