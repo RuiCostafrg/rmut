@@ -147,19 +147,30 @@ public sealed class MutationRunnerTests
             </Project>
             """ : null, simpleProjects: true, auditedTestPackages: true);
 
-        foreach (var direct in new[] { false, true })
+        // The outer SDK test runner injects its own artifact directory into this process.
+        const string artifactDirectory = "VSTEST_ARTIFACTS_DIRECTORY";
+        var outerArtifactDirectory = Environment.GetEnvironmentVariable(artifactDirectory);
+        try
         {
-            File.Delete(logPath);
-            File.Delete(hookPath);
-            var (baseline, usedDirect, rejection) = await fixture.RunBaselineAsync(direct);
-            Assert.Equal(assertionFails ? Outcome.TestFailed : Outcome.Passed, baseline.Outcome);
-            Assert.Equal(new[] { "Calculator.Tests:first", "Calculator.Tests:second" },
-                File.ReadAllLines(logPath).Order(StringComparer.Ordinal));
-            Assert.Equal(projectHook, File.Exists(hookPath));
-            if (!direct || projectHook)
-                Assert.False(usedDirect);
-            else if (Environment.GetEnvironmentVariable("RMUT_REQUIRE_GUARDED_BASELINE_TEST") == "1")
-                Assert.True(usedDirect, rejection ?? baseline.Details);
+            Environment.SetEnvironmentVariable(artifactDirectory, null);
+            foreach (var direct in new[] { false, true })
+            {
+                File.Delete(logPath);
+                File.Delete(hookPath);
+                var (baseline, usedDirect, rejection) = await fixture.RunBaselineAsync(direct);
+                Assert.Equal(assertionFails ? Outcome.TestFailed : Outcome.Passed, baseline.Outcome);
+                Assert.Equal(new[] { "Calculator.Tests:first", "Calculator.Tests:second" },
+                    File.ReadAllLines(logPath).Order(StringComparer.Ordinal));
+                Assert.Equal(projectHook, File.Exists(hookPath));
+                if (!direct || projectHook)
+                    Assert.False(usedDirect);
+                else if (Environment.GetEnvironmentVariable("RMUT_REQUIRE_GUARDED_BASELINE_TEST") == "1")
+                    Assert.True(usedDirect, rejection ?? baseline.Details);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(artifactDirectory, outerArtifactDirectory);
         }
 
         fixture.AssertInputsUnchanged();
