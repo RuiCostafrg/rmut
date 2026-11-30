@@ -268,3 +268,13 @@ Each executes all mutants with a single worker and checks fresh outcomes.
 Each workload has five unprofiled pairs, followed by separate memory
 diagnostics. The objective is to remove compiler and baseline-test overlap
 and reduce peak cgroup memory while retaining fresh outcome parity.
+
+The first same-host run collected all five measured pairs and the warmup
+for each configuration before the diagnostic step was canceled. The retained
+server's median paired ratios were 0.746× elapsed, 0.925× memory, and 0.689×
+CPU. Standalone replay measured 0.813× elapsed, 0.805× memory, and 0.752× CPU.
+All outcomes matched fresh. Standalone replay lowered the measured memory
+range at the cost of more elapsed and CPU time. Its memory ratios crossed
+the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
+was incomplete. This trade-off leaves the shared compiler as the default.
+[Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)
