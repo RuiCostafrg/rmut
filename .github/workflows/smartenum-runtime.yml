@@ -50,5 +50,5 @@ jobs:
             ${{ runner.temp }}/smartenum-runtime/*/rmut.json
             ${{ runner.temp }}/smartenum-runtime/*/stryker-config.json
             ${{ runner.temp }}/smartenum-runtime/*/reports/mutation-report.json
-            ${{ runner.temp }}/smartenum-runtime/optimized-phases/children.jsonl
-            ${{ runner.temp }}/smartenum-runtime/optimized-phases/memory.jsonl
+            ${{ runner.temp }}/smartenum-runtime/*-phases/children.jsonl
+            ${{ runner.temp }}/smartenum-runtime/*-phases/memory.jsonl

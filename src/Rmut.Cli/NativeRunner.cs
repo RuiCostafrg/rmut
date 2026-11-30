@@ -151,8 +151,11 @@ internal static class NativeRunner
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        await ReplyAsync(await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation));
+                        var fresh = await session.EvaluateMutantAsync(
+                            evaluation.Index, evaluation.MutatedSource, cancellation);
+                        if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
+                            log(freshBuildDiagnostic);
+                        await ReplyAsync(fresh);
                         break;
                     case Log message when message.Text is not null:
                         log(message.Text);

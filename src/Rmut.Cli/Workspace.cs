@@ -67,6 +67,22 @@ internal sealed class Workspace : IDisposable
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
+    public static IEnumerable<string> InputFiles(string root)
+    {
+        foreach (var entry in new DirectoryInfo(root).EnumerateFileSystemInfos())
+        {
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || entry.Name == ".git")
+                continue;
+            if (entry is FileInfo file)
+                yield return file.FullName;
+            else if (!ExcludedDirectories.Contains(entry.Name))
+            {
+                foreach (var filePath in InputFiles(entry.FullName))
+                    yield return filePath;
+            }
+        }
+    }
+
     private static void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
     {
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())

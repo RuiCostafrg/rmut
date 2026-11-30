@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import statistics
 import subprocess
 from types import SimpleNamespace
 
@@ -43,13 +44,14 @@ def main():
     frozen = args.output / "input"
     extract_source(smart, frozen, args.checkout, manifest)
     expected_hash = source_hash(frozen)
-    phases = args.output / "optimized-phases"
-    phases.mkdir()
+    phases = {name: args.output / f"{name}-phases" for name in ("optimized", "fresh")}
+    for directory in phases.values():
+        directory.mkdir()
 
     # Read every report only after all execution completes.
     runs = {}
     for name, tool, options in (
-        ("optimized", "rmut", {**smart, "rmut_args": [*smart["rmut_args"], *optimized]}),
+        ("optimized", "rmut", {**smart, "rmut_args": [*smart["rmut_args"], *optimized, "--fresh-build", "incremental"]}),
         ("fresh", "rmut", smart),
         ("rmut-default", "rmut", {**smart, "rmut_args": []}),
         ("stryker-diagnostic", "stryker", smart),
@@ -76,12 +78,12 @@ def main():
             if name.endswith("-default"):
                 ENV.clear()
                 ENV.update(os.environ)
-            if name == "optimized":
+            if name in phases:
                 ENV.update(DOTNET_HOST_PATH=str(ROOT / "benchmarks/profile_switched.py"),
-                           RMUT_PROFILE_DOTNET=shutil.which("dotnet"), RMUT_PROFILE_OUTPUT=str(phases))
+                           RMUT_PROFILE_DOTNET=shutil.which("dotnet"), RMUT_PROFILE_OUTPUT=str(phases[name]))
                 with (directory / "tool.log").open("w") as log:
                     status = {"exit_code": trace(
-                        command, phases, timeout=7200, sample_interval=1, check=False,
+                        command, phases[name], timeout=7200, sample_interval=1, check=False,
                         cwd=cwd, env=ENV, stdout=log, stderr=subprocess.STDOUT,
                     )}
             else:
@@ -97,7 +99,7 @@ def main():
     summary = {
         "revision": smart["revision"],
         "patched_input_sha256": expected_hash,
-        "rmut_defaults": {"discovery": "binary", "execution": "fresh", "block-probes": "off",
+        "rmut_defaults": {"discovery": "binary", "execution": "fresh", "block-probes": "off", "fresh-build": "clean",
                           "switched-workers": 1, "switched-compiler": "standalone",
                           "switched-baseline-build": "default"},
         "stryker_5_1_0_defaults": {
@@ -150,8 +152,14 @@ def main():
         mutants = json.loads(runs["optimized"].report.read_text())["mutants"]
         ids = [mutant["id"] for mutant in mutants]
         switched_ids = set(switched)
-        children = phases / "children.jsonl"
+        children = phases["optimized"] / "children.jsonl"
         phase_counts = Counter()
+        reuse_paths = re.findall(r"^Fresh incremental build used: (.+)$", log, re.M)
+        reuse_workdirs = set(reuse_paths)
+        reuse_compiler_calls = Counter()
+        reuse_build_seconds = []
+        clean_build_seconds = []
+        clean_compiler_calls = Counter()
         phase_child_seconds = Counter()
         if children.exists():
             for line in children.read_text().splitlines():
@@ -164,9 +172,24 @@ def main():
                     phase += " selected mutant"
                 elif "-warnaserror:CS0436" in arguments:
                     phase += " switched preparation or block probe"
+                if phase == "build" and child["cwd"] in reuse_workdirs and child["exit_code"] == 0:
+                    calls = child.get("compiler_calls")
+                    reuse_compiler_calls[str(calls) if calls is not None else "unreported"] += 1
+                    if calls == 1:
+                        reuse_build_seconds.append(child["finished"] - child["started"])
                 phase_counts[phase] += 1
                 phase_child_seconds[phase] += child["finished"] - child["started"]
-        memory_file = phases / "memory.jsonl"
+        fresh_children = phases["fresh"] / "children.jsonl"
+        if fresh_children.exists():
+            for line in fresh_children.read_text().splitlines():
+                child = json.loads(line)
+                if child["verb"] == "build" and child["exit_code"] == 0 and "-warnaserror:CS0436" not in child["arguments"]:
+                    calls = child.get("compiler_calls")
+                    clean_compiler_calls[str(calls) if calls is not None else "unreported"] += 1
+                    if calls == 2:
+                        clean_build_seconds.append(child["finished"] - child["started"])
+
+        memory_file = phases["optimized"] / "memory.jsonl"
         with memory_file.open() as stream:
             peak_sampled_tree_pss_kib = max((json.loads(line)["pss_kib"] for line in stream), default=None)
         summary["execution"] = {
@@ -183,6 +206,16 @@ def main():
                 and re.fullmatch(r"\S+\s+is\s+(?:not\s+)?null", mutant["original"]) is not None
                 for mutant in mutants
             ),
+            "fresh_incremental_accepted": len(reuse_paths),
+            "fresh_incremental_retry_reasons": Counter(
+                line for line in log.splitlines() if line.startswith("Fresh incremental ") and "retried clean:" in line
+            ),
+            "successful_snapshot_builds_by_csc_calls_including_seed": reuse_compiler_calls,
+            "successful_clean_builds_by_csc_calls_including_baseline": clean_compiler_calls,
+            "diagnostic_child_build_medians_seconds": {
+                name: round(statistics.median(values), 3) if values else None
+                for name, values in (("snapshot_one_csc", reuse_build_seconds), ("clean_two_csc", clean_build_seconds))
+            },
             "fallback_reasons": Counter(reason for _, reason in fallback),
             "route_ids_match_report": Counter(ids) == Counter(switched + [id for id, _ in fallback]),
             "compiler_replay": "Incremental compiler replay ready." in log.splitlines(),
@@ -228,6 +261,9 @@ def main():
             or not summary.get("execution", {}).get("switched_null_conditions")
             or not summary.get("execution", {}).get("switched_statement_removals")
             or not summary.get("execution", {}).get("switched_block_removals")
+            or not summary.get("execution", {}).get("fresh_incremental_accepted")
+            or not summary.get("execution", {}).get("successful_snapshot_builds_by_csc_calls_including_seed", {}).get("1")
+            or not summary.get("execution", {}).get("successful_clean_builds_by_csc_calls_including_baseline", {}).get("2")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0

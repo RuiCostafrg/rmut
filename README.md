@@ -38,6 +38,8 @@ the remaining inventory and outcome gaps.
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
 
+`--fresh-build incremental` opts fresh mutants into an SDK build from a private baseline snapshot. It forces production compilation, lets MSBuild decide whether dependent outputs need rebuilding, and checks that the new assembly reached the test output. Unsupported build inputs, changed authored inputs, and failed incremental builds use the clean path.
+
 Use `--execution switched` to opt into compiling supported mutations together. Rmut currently switches single-line binary expressions that form the entire body of an expression-bodied `int` or `bool` method, with operands drawn from `int` parameters and decimal integer literals. With `--discovery stryker`, it also switches Boolean literals returned directly from methods declared to return `bool` and standalone identifier null checks in `if`, `while`, and `do` conditions, and removal of guarded standalone calls and eligible `if` branch blocks. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
 
 For single-target VSTest projects with a self-contained test configuration, pass

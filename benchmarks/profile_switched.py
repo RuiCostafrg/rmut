@@ -3,6 +3,7 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -42,9 +43,15 @@ def child():
                 "times": root.find("{*}Times").attrib,
                 "durations": [row.get("duration") for row in root.findall(".//{*}UnitTestResult")],
             })
+    compiler_calls = None
+    if traced and verb == "build":
+        summary = result.stdout.rpartition(b"Task Performance Summary:")[2]
+        if summary != result.stdout:
+            calls = re.findall(rb"^\s*\d+ ms\s+Csc\s+(\d+) calls?\s*$", summary, re.M)
+            compiler_calls = sum(map(int, calls))
     with (output / "children.jsonl").open("a") as stream:
         print(json.dumps(dict(verb=verb, arguments=arguments, cwd=os.getcwd(), started=started, finished=finished,
-                              exit_code=result.returncode, tests=tests)), file=stream)
+                              exit_code=result.returncode, tests=tests, compiler_calls=compiler_calls)), file=stream)
     return result.returncode
 
 

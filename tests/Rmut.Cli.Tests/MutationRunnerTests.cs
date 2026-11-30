@@ -236,6 +236,48 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task FreshSnapshotRebuildsChangedReferencesAndInvalidatesChangedProps()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Constant);
+            Assert.Equal(5, Calculator.Tested());
+            Assert.Equal(5, Calculator.Other());
+            """, """
+            public static class Calculator
+            {
+                public const int Constant = 3 + 2;
+                public static int Tested() => 3 + 2;
+                public static int Other() => 3 + 2;
+            }
+            """);
+        var fresh = await fixture.RunNativeAsync();
+        var log = new List<string>();
+        var props = File.ReadAllText(fixture.BuildPropsPath);
+        var reused = 0;
+        try
+        {
+            var incremental = await fixture.RunNativeAsync(reuseFreshBuild: true, log: line =>
+            {
+                log.Add(line);
+                if (line.StartsWith("Fresh incremental build used:", StringComparison.Ordinal) && ++reused == 2)
+                    File.WriteAllText(fixture.BuildPropsPath, props + Environment.NewLine);
+            });
+
+            Assert.Equal(Outcome.Passed, incremental.Baseline.Outcome);
+            Assert.Equal(fresh.Mutants.Select(Identity), incremental.Mutants.Select(Identity));
+            Assert.Equal(3, incremental.Mutants.Count);
+            Assert.All(incremental.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+            Assert.Equal(2, reused);
+            Assert.Contains("Fresh incremental build skipped: authored inputs changed.", log);
+        }
+        finally
+        {
+            File.WriteAllText(fixture.BuildPropsPath, props);
+        }
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]
@@ -664,17 +706,19 @@ public sealed class MutationRunnerTests
                 Path.Combine(root.FullName, "test/Calculator.Tests.csproj"), null);
         }
 
+        public string BuildPropsPath => Path.Combine(root.FullName, "Directory.Build.props");
+
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
             bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false,
-            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false, bool strykerDiscovery = false) =>
+            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false, bool strykerDiscovery = false, bool reuseFreshBuild = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = switched, SwitchedTestAssembly = switchedTestAssembly, ReuseBaselineBuild = reuseBaselineBuild,
-                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler, StrykerDiscovery = strykerDiscovery
+                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler, StrykerDiscovery = strykerDiscovery, ReuseFreshBuild = reuseFreshBuild
             },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
