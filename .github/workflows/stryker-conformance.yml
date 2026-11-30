@@ -14,7 +14,7 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.scenario && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
@@ -30,6 +30,8 @@ jobs:
             scenario: unchanged
           - workload: incremental-switched-standalone-replay
             scenario: unchanged
+          - workload: incremental-switched-replay-before-test
+            scenario: unchanged
           - workload: incremental-operators
             scenario: test-only
           - workload: incremental-switched-assembly
@@ -40,6 +42,8 @@ jobs:
             scenario: test-only
           - workload: incremental-switched-standalone-replay
             scenario: test-only
+          - workload: incremental-switched-replay-before-test
+            scenario: test-only
           - workload: incremental-operators
             scenario: production
           - workload: incremental-switched-assembly
@@ -49,6 +53,8 @@ jobs:
           - workload: incremental-switched-separate-restore
             scenario: production
           - workload: incremental-switched-standalone-replay
+            scenario: production
+          - workload: incremental-switched-replay-before-test
             scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}
@@ -71,6 +77,8 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Compare incremental and fresh mutant reports
         if: matrix.scenario
+        # Bound the full seed, comparison, and fresh-control sequence.
+        timeout-minutes: 20
         run: |
           patch=()
           if [[ "$SCENARIO" != unchanged ]]; then
@@ -79,7 +87,7 @@ jobs:
           status=0
           python3 -B benchmarks/run.py compare "$WORKLOAD" --scenario incremental "${patch[@]}" \
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
-            --output "$RUNNER_TEMP/result" --timeout 300 || status=$?
+            --output "$RUNNER_TEMP/result" --timeout 600 || status=$?
           python3 - "$RUNNER_TEMP/result/pair-01/pair.json" "$SCENARIO" "$status" <<'PY'
           import json
           import sys

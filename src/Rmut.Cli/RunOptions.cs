@@ -6,7 +6,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
-    bool SeparateRestore = false, bool StandaloneReplay = false)
+    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -52,13 +52,13 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var replayProcess = paths.GetValueOrDefault("--switched-replay-process", "shared");
-        if (replayProcess is not ("shared" or "standalone") ||
-            (replayProcess == "standalone" && compiler != "private-server-replay"))
+        if (replayProcess is not ("shared" or "standalone" or "before-baseline-test") ||
+            (replayProcess != "shared" && compiler != "private-server-replay"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!), compiler == "private-server-replay",
-            restore == "separate", replayProcess == "standalone");
+            restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test");
         return true;
     }
 }

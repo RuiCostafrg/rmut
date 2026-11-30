@@ -278,3 +278,30 @@ range at the cost of more elapsed and CPU time. Its memory ratios crossed
 the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
 was incomplete. This trade-off leaves the shared compiler as the default.
 [Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)
+
+The `incremental-switched-replay-before-test` candidate keeps the same compiler
+server for the baseline build and instrumented replay. It restores the untouched
+baseline to its original build path, stops the server, and runs the original
+tests before selecting any mutant or returning reused outcomes. The unchanged
+case validates the baseline and reuses the complete outcome set without replay.
+The installed, serial production-edit comparison and retained-server control
+are pending.
+
+The hosted run at `6956bfd` completed five equivalent timed pairs and one
+warmup per configuration on the same runner. All timed runs agreed with the
+fresh controls and executed every mutant with zero outcome reuse. The job
+then reached its time limit during the staged candidate's memory diagnostic.
+The installed timing artifacts are complete, while the staged candidate's
+production-edit memory trace is absent from this run.
+[Hosted timing and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46350775500)
+
+| Replay scheduling | Median paired elapsed ratio (range) | Median paired peak-memory ratio (range) | Median paired CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| Retain compiler during baseline test | 0.740× (0.739–0.743) | 0.925× (0.921–0.982) | 0.686× (0.683–0.687) |
+| Replay before baseline test | 0.745× (0.742–0.749) | 0.772× (0.770–0.828) | 0.690× (0.688–0.692) |
+
+Staged replay lowered median Rmut peak cgroup charge from 209.8 MiB to
+175.0 MiB in this same-run comparison. The memory ratios still straddled
+the 0.80× target. The elapsed target was missed and the CPU target passed.
+The observed memory reduction does not by itself identify which processes
+were resident at the new peak.

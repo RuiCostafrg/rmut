@@ -17,6 +17,7 @@ internal static class NativeRunner
 
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "command")]
     [JsonDerivedType(typeof(Baseline), "baseline")]
+    [JsonDerivedType(typeof(ValidateBaseline), "validateBaseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
     [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
@@ -26,6 +27,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(Finish), "finish")]
     private abstract record Request;
     private sealed record Baseline : Request;
+    private sealed record ValidateBaseline : Request;
     private sealed record Sources : Request;
     private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
@@ -57,7 +59,7 @@ internal static class NativeRunner
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
             var compilerStopped = await session.TryStopCompilerAsync();
-            if (session.ReusedOutcomesStillValid(cancellation))
+            if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
                 if (compilerStopped)
                     session.Save(report, cancellation);
@@ -65,7 +67,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -97,7 +99,11 @@ internal static class NativeRunner
                 switch (request)
                 {
                     case Baseline:
-                        await ReplyAsync(await session.BaselineAsync(cancellation));
+                        var baseline = await session.BaselineAsync(cancellation);
+                        await ReplyAsync(new { result = baseline, deferred = session.BaselineDeferred });
+                        break;
+                    case ValidateBaseline:
+                        await ReplyAsync(await session.ValidateDeferredBaselineAsync(cancellation));
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
@@ -110,9 +116,6 @@ internal static class NativeRunner
                         reuse.Ids.All(id => id is { Length: 64 }) &&
                         reuse.Ids.Distinct(StringComparer.Ordinal).Count() == reuse.Ids.Length:
                         var outcomes = session.ReuseSwitched(reuse.Ids);
-                        if (outcomes is not null)
-                            foreach (var id in reuse.Ids)
-                                log($"Reused outcome {id}");
                         await ReplyAsync(outcomes);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
@@ -160,7 +163,10 @@ internal static class NativeRunner
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
-                        return finish.Report;
+                        var validatedBaseline = await session.ValidateDeferredBaselineAsync(cancellation);
+                        return validatedBaseline is { Outcome: not Outcome.Passed }
+                            ? new RunReport(validatedBaseline, [])
+                            : finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
                 }

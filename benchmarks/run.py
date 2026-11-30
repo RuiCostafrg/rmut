@@ -315,6 +315,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
+            hits = []
             if args.scenario == "incremental":
                 hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
                                   (directory / "tool.log").read_text(), re.M)
@@ -323,6 +324,21 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+            if spec.get("require_replay_before_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                if "Baseline: Passed" not in log:
+                    raise ValueError(f"Rmut original baseline did not pass ({data['baseline']['outcome']}); see tool.log")
+                baseline = log.index("Baseline: Passed")
+                replay_marker = "Shared compiler replay completed before baseline tests."
+                replay_before = replay_marker in log and log.index(replay_marker) < baseline
+                result["replay_before_baseline"] = replay_before
+                if any(line.startswith(("Reused outcome ", "Switched execution ")) for line in log[:baseline]):
+                    raise ValueError("Rmut reported mutation outcomes before validating the original baseline")
+                if hits and len(hits) == len(data["mutants"]):
+                    if replay_marker in log:
+                        raise ValueError("Rmut replayed compilation despite reusing all outcomes")
+                elif not replay_before:
+                    raise ValueError("Rmut did not use shared replay before baseline testing")
             if spec.get("require_standalone_replay") and not fresh:
                 result["compiler_stopped_before_baseline"] = (
                     "Private compiler stopped before baseline tests." in (directory / "tool.log").read_text().splitlines()
@@ -464,7 +480,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
