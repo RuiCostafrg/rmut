@@ -246,3 +246,35 @@ Testing was the largest measured phase in the candidate trace, at about
 samples. Estimating a repeatable restore overhead or isolating a memory
 effect would require repeated same-host comparisons against integrated restore. The separate-restore candidate missed the memory
 target on every measured pair.
+
+### Compiler residency experiment
+
+A separate cgroup diagnostic captured the production-edit stage for both
+installed tools. The highest sampled Rmut charge occurred during the
+original baseline test. It was 226.2 MiB, with the idle private compiler
+at 118.3 MiB PSS alongside the project-based test launcher (68.3 MiB PSS),
+VSTest console (35.6 MiB), and testhost (40.0 MiB). The highest sampled
+Stryker charge was 228.0 MiB during test execution. Its main process
+(163.5 MiB PSS), VSTest console (49.8 MiB), and testhost (53.8 MiB)
+overlapped. PSS identifies resident processes. Its sum differs from cgroup
+charge. The diagnostic produced zero timed pairs.
+[Initial memory diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46307682151)
+
+The candidate stops the private compiler before running the original
+baseline test and replays the validated compiler arguments in a standalone
+process afterward. A same-host control keeps the compiler resident.
+Both workloads independently seed and apply the same production edit.
+Each executes all mutants with a single worker and checks fresh outcomes.
+Each workload has five unprofiled pairs, followed by separate memory
+diagnostics. The objective is to remove compiler and baseline-test overlap
+and reduce peak cgroup memory while retaining fresh outcome parity.
+
+The first same-host run collected all five measured pairs and the warmup
+for each configuration before the diagnostic step was canceled. The retained
+server's median paired ratios were 0.746× elapsed, 0.925× memory, and 0.689×
+CPU. Standalone replay measured 0.813× elapsed, 0.805× memory, and 0.752× CPU.
+All outcomes matched fresh. Standalone replay lowered the measured memory
+range at the cost of more elapsed and CPU time. Its memory ratios crossed
+the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
+was incomplete. This trade-off leaves the shared compiler as the default.
+[Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)

@@ -27,9 +27,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
     private readonly bool separateRestore;
+    private readonly bool standaloneReplay;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private CompilerServer? compilerServer;
+    private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
     public bool UsedCapturedDiscovery { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
@@ -50,7 +52,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         replayCompiler = options.ReplayCompiler;
         separateRestore = options.SeparateRestore;
-        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}" : "fresh";
+        standaloneReplay = options.StandaloneReplay;
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}" : "fresh";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -89,6 +92,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerServer = server;
+        replayCompilerSdk = server;
         var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
         if (build.Outcome != Outcome.Passed)
         {
@@ -99,7 +103,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return await EvaluateAsync(privateProject, cancellation);
         }
 
-        replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+        if (!standaloneReplay || await TryStopCompilerAsync())
+        {
+            replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            if (standaloneReplay)
+                log?.Invoke("Private compiler stopped before baseline tests.");
+        }
         return await TestAsync(privateProject, cancellation);
     }
 
@@ -128,7 +137,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
         var production = baselineWorkspace.Map(InputPath(project));
-        var captured = compilerReplay is { } replay && compilerServer is { } server
+        var captured = compilerReplay is { } replay && replaySnapshot is not null && replayCompilerSdk is { } server
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
@@ -179,7 +188,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (selector is null)
             return false;
 
-        if (replaySnapshot is { } snapshot && compilerServer is { } server && compilerReplay is { } replay)
+        if (replaySnapshot is { } snapshot && replayCompilerSdk is { } server && compilerReplay is { } replay)
         {
             try
             {
@@ -192,7 +201,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
                             file.Content, cancellation);
 
-                    replayed = await replay.TryBuildAsync(server, timeout, cancellation);
+                    replayed = await replay.TryBuildAsync(server, timeout, cancellation, standaloneReplay);
                     CompilerReplayRejection = replay.Rejection;
                 }
                 finally

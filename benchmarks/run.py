@@ -81,7 +81,28 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def sample_memory(group, stream):
+    started = time.time()
+    current = int((group.path / "memory.current").read_text())
+    peak = int((group.path / "memory.peak").read_text())
+    charge = counters(group.path, "memory.stat")
+    processes = []
+    for pid in (group.path / "cgroup.procs").read_text().split():
+        proc = Path("/proc") / pid
+        try:
+            command = (proc / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+            pss = next((int(line.split()[1]) for line in (proc / "smaps_rollup").read_text().splitlines()
+                        if line.startswith("Pss:")), None)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        processes.append({"pid": int(pid), "command": command, "pss_kib": pss})
+    print(json.dumps({"time": started, "sample_finished": time.time(),
+                      "memory_current_bytes": current, "memory_peak_bytes": peak,
+                      "charge": {key: int(charge[key]) for key in ("anon", "file", "kernel", "shmem")},
+                      "processes": processes}), file=stream)
+
+
+def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
             with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
@@ -102,7 +123,18 @@ def execute(command, cwd, log, timeout, parent=None):
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
-                code = process.wait(timeout=timeout)
+                if profile:
+                    with log.with_name("memory.jsonl").open("w") as memory:
+                        while process.poll() is None:
+                            sample_memory(group, memory)
+                            try:
+                                process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                            except subprocess.TimeoutExpired:
+                                if time.monotonic() >= deadline:
+                                    raise
+                    code = process.returncode
+                else:
+                    code = process.wait(timeout=timeout)
                 while group.populated():
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Process tree stayed alive past timeout")
@@ -147,7 +179,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -258,8 +290,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
+        profile = getattr(args, "memory_profile", False)
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed and not fresh else None))
+                              args.cgroup if profile or (args.measure and not seed and not fresh) else None,
+                              profile=profile))
         if tool == "stryker":
             report = (directory if fresh else workspace.parent) / "reports" / "mutation-report.json"
             if not report.is_file():
@@ -289,6 +323,12 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+            if spec.get("require_standalone_replay") and not fresh:
+                result["compiler_stopped_before_baseline"] = (
+                    "Private compiler stopped before baseline tests." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["compiler_stopped_before_baseline"]:
+                    raise ValueError("Rmut kept the private compiler during the baseline test")
             if spec.get("require_separate_restore") and not fresh:
                 result["separate_restore"] = "Separate baseline restore used." in (directory / "tool.log").read_text().splitlines()
                 if not result["separate_restore"]:
@@ -383,6 +423,7 @@ def main():
     parser.add_argument("--rmut", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cgroup", type=Path)
+    parser.add_argument("--memory-profile", action="store_true")
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
     parser.add_argument("--incremental-patch", type=Path)
@@ -391,6 +432,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    if args.memory_profile and (args.measure or args.cgroup is None or args.scenario != "incremental"):
+        parser.error("--memory-profile requires an incremental compare with --cgroup")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
     if args.timeout <= 0:
@@ -421,7 +464,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
@@ -457,14 +500,15 @@ def main():
             "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
-        "cgroup": str(args.cgroup) if args.measure else None,
+        "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,
+        "memory_profile": args.memory_profile,
         "package_sha256": {
             "stryker": package_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
             "rmut": package_hash(args.rmut, "rmut", candidate_version[1]),
         },
     })
 
-    if args.measure:
+    if args.measure or args.memory_profile:
         try:
             preflight(args.cgroup, args.output)
         except (OSError, ValueError) as error:
