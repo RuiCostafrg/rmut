@@ -510,15 +510,16 @@ hooks can change behavior for other projects.
 
 The opt-in guarded launch uses the original assembly identified by the SDK
 build. The installed harness requires the guard to activate during each
-warmup and measured run. Both runners completed five equivalent pairs
+warmup and measured run. Each runner completed five equivalent pairs
 with two workers per tool.
 
 | Runner and raw evidence | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
 | --- | ---: | ---: | ---: |
 | [Xeon 8573C](https://github.com/RuiCostafrg/rmut/actions/runs/46350623675/artifacts/15346416500) | 0.487× (0.471–0.529), inconclusive | 0.654× (0.643–0.707), pass | 0.550× (0.533–0.611), pass |
 | [EPYC 9V45](https://github.com/RuiCostafrg/rmut/actions/runs/46350630222/artifacts/15346058416) | 0.434× (0.417–0.443), pass | 0.629× (0.612–0.633), pass | 0.530× (0.528–0.539), pass |
+| [EPYC 9V74](https://github.com/RuiCostafrg/rmut/actions/runs/46384681867/artifacts/15360546714) | 0.478× (0.444–0.484), pass | 0.623× (0.610–0.669), pass | 0.541× (0.533–0.564), pass |
 
-The separate differential step on both runs inherited VSTest overrides
+The separate differential step on the first two runs inherited VSTest overrides
 from its outer testhost and failed its activation assertion. The
 installed benchmark ran from the shell and observed the guarded launch
 in every pair. The Xeon wall range still crosses the 0.50 gate.
