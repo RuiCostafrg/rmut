@@ -326,6 +326,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["reused_outcomes"] = len(hits)
             if spec.get("require_replay_before_baseline") and not fresh:
                 log = (directory / "tool.log").read_text().splitlines()
+                if "Baseline: Passed" not in log:
+                    raise ValueError(f"Rmut original baseline did not pass ({data['baseline']['outcome']}); see tool.log")
                 baseline = log.index("Baseline: Passed")
                 replay_marker = "Shared compiler replay completed before baseline tests."
                 replay_before = replay_marker in log and log.index(replay_marker) < baseline

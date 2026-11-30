@@ -30,7 +30,7 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ (github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
