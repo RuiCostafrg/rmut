@@ -22,6 +22,7 @@ pub struct Mutation<'a> {
 enum Switch {
     Expression(Range<usize>),
     SkipStatement,
+    SkipBlock,
 }
 
 impl Mutation<'_> {
@@ -122,6 +123,7 @@ fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
     let mut end = 0;
     let mut instrumented = String::new();
+    let mut block_ends = Vec::new();
     // Discovery keeps all alternatives for one operator adjacent. Emit one
     // conditional chain for its expression so only the selected alternative runs.
     let switchable: Vec<_> = mutations
@@ -130,19 +132,34 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         .collect();
     for alternatives in switchable.chunk_by(|a, b| a.start == b.start) {
         let first = alternatives[0];
+        while let Some(&block_end) = block_ends.last() {
+            if block_end > first.start {
+                break;
+            }
+            instrumented.push_str(&source[end..block_end]);
+            instrumented.push_str(" }");
+            end = block_end;
+            block_ends.pop();
+        }
         let range = match &first.switch {
             Some(Switch::Expression(range)) => range,
-            Some(Switch::SkipStatement) => {
+            Some(kind @ (Switch::SkipStatement | Switch::SkipBlock)) => {
                 instrumented.push_str(&source[end..first.start]);
-                // Braces keep an enclosing else attached to its original if.
+                // Braces preserve the original else binding and lexical scope.
                 write!(
                     instrumented,
-                    "{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") != \"{}\") {} }}",
+                    "{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") != \"{}\") ",
                     first.id,
-                    &source[first.start..first.end],
                 )
                 .expect("writing to a String cannot fail");
-                end = first.end;
+                if matches!(kind, Switch::SkipBlock) {
+                    block_ends.push(first.end);
+                    end = first.start;
+                } else {
+                    instrumented.push_str(&source[first.start..first.end]);
+                    instrumented.push_str(" }");
+                    end = first.end;
+                }
                 continue;
             }
             None => continue,
@@ -169,6 +186,11 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
     }
     if instrumented.is_empty() {
         return None;
+    }
+    for block_end in block_ends.into_iter().rev() {
+        instrumented.push_str(&source[end..block_end]);
+        instrumented.push_str(" }");
+        end = block_end;
     }
     instrumented.push_str(&source[end..]);
     Some(instrumented)
@@ -693,12 +715,24 @@ fn can_skip_invocation(node: Node<'_>) -> bool {
             "declaration_pattern", "declaration_expression", "out"])
 }
 
+fn can_skip_branch_block(node: Node<'_>) -> bool {
+    node.kind() == "block"
+        && node.parent().is_some_and(|parent| parent.kind() == "if_statement")
+        // Keep assignments, nonlocal jumps, and iterator bodies on the fresh path.
+        && !contains_syntax(node, &[
+            "assignment_expression", "out", "goto_statement", "labeled_statement",
+            "yield_statement", "local_function_statement",
+        ])
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement: Cow<'a, str>| {
         let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
         {
             Some(Switch::Expression(node.byte_range()))
+        } else if replacement.as_ref() == "{}" && can_skip_branch_block(node) {
+            Some(Switch::SkipBlock)
         } else if replacement.as_ref() == ";" && can_skip_invocation(node) {
             Some(Switch::SkipStatement)
         } else {

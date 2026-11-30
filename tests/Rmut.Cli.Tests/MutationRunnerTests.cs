@@ -197,6 +197,45 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task NestedBranchBlocksAndCallsSwitchIndependently()
+    {
+        using var fixture = new Fixture("""
+            var values = new System.Collections.Generic.List<int>();
+            Calculator.Add(values, true, true);
+            Assert.Equal(new[] { 1, 2 }, values);
+            """, """
+            public static class Calculator
+            {
+                public static void Add(System.Collections.Generic.List<int> values, bool outer, bool inner)
+                {
+                    if (outer)
+                    {
+                        values.Add(1);
+                        if (inner)
+                        {
+                            values.Add(2);
+                        }
+                    }
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        var removals = switched.Mutants.Where(mutant => mutant.Replacement == ";"
+            || (mutant.Replacement == "{}" && !mutant.Original.Contains("if (outer)", StringComparison.Ordinal))).ToArray();
+        Assert.Equal(4, removals.Length);
+        Assert.All(removals, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(removals.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]

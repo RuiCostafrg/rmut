@@ -171,6 +171,10 @@ def main():
             peak_sampled_tree_pss_kib = max((json.loads(line)["pss_kib"] for line in stream), default=None)
         summary["execution"] = {
             "switched": len(switched), "fresh_fallback": len(fallback),
+            "switched_block_removals": sum(
+                mutant["id"] in switched_ids and mutant["replacement"] == "{}"
+                and mutant["original"].startswith("{") for mutant in mutants
+            ),
             "switched_statement_removals": sum(
                 mutant["id"] in switched_ids and mutant["replacement"] == ";" for mutant in mutants
             ),
@@ -223,6 +227,7 @@ def main():
             or not summary.get("execution", {}).get("route_ids_match_report")
             or not summary.get("execution", {}).get("switched_null_conditions")
             or not summary.get("execution", {}).get("switched_statement_removals")
+            or not summary.get("execution", {}).get("switched_block_removals")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):
         return 1
     return 0
