@@ -24,6 +24,12 @@ struct RunResult {
 }
 
 #[derive(Deserialize)]
+struct BaselineReply {
+    result: RunResult,
+    deferred: bool,
+}
+
+#[derive(Deserialize)]
 struct Source {
     path: String,
     content: String,
@@ -65,6 +71,7 @@ struct Report {
 )]
 enum Request<'a> {
     Baseline,
+    ValidateBaseline,
     Sources,
     ReuseSwitched {
         ids: Vec<String>,
@@ -127,10 +134,12 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
-    let baseline = host.call(Request::Baseline)?;
-    log_result(host, "Baseline", &baseline)?;
+    let baseline: BaselineReply = host.call(Request::Baseline)?;
+    if !baseline.deferred {
+        log_result(host, "Baseline", &baseline.result)?;
+    }
     let mut report = Report {
-        baseline,
+        baseline: baseline.result,
         mutants: Vec::new(),
         error: None,
     };
@@ -191,9 +200,20 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             switched = host.call(Request::Prepare { files })?;
         }
     }
+    if baseline.deferred {
+        let validated: Option<RunResult> = host.call(Request::ValidateBaseline)?;
+        report.baseline =
+            validated.ok_or_else(|| io::Error::other("Deferred baseline was not validated"))?;
+        if !matches!(report.baseline.outcome, Outcome::Passed) {
+            return Ok(report);
+        }
+    }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         for mutant in file.mutations {
             let switched_result = if let Some(outcomes) = reused.as_mut() {
+                host.send(Request::Log {
+                    text: format!("Reused outcome {}", mutant.id),
+                })?;
                 Some(outcomes.remove(&mutant.id).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,

@@ -278,3 +278,9 @@ range at the cost of more elapsed and CPU time. Its memory ratios crossed
 the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
 was incomplete. This trade-off leaves the shared compiler as the default.
 [Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)
+
+The `incremental-switched-replay-before-test` candidate keeps the same compiler
+server for the baseline build and instrumented replay. It restores the untouched
+baseline to its original build path, stops the server, and runs the original
+tests before selecting any mutant or returning reused outcomes. Evidence uses the
+same installed, serial production-edit workload and retained-server control.
