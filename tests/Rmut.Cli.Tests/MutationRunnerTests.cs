@@ -148,11 +148,13 @@ public sealed class MutationRunnerTests
             """ : null, simpleProjects: true, auditedTestPackages: true);
 
         // The outer SDK test runner injects its own artifact directory into this process.
-        const string artifactDirectory = "VSTEST_ARTIFACTS_DIRECTORY";
-        var outerArtifactDirectory = Environment.GetEnvironmentVariable(artifactDirectory);
+        string[] runnerVariables = ["VSTEST_ARTIFACTS_DIRECTORY", "VSTEST_DOTNET_ROOT_PATH",
+            "VSTEST_DOTNET_ROOT_ARCHITECTURE", "VSTEST_TEST_SESSION_CORRELATION_ID"];
+        var inherited = runnerVariables.ToDictionary(name => name, Environment.GetEnvironmentVariable);
         try
         {
-            Environment.SetEnvironmentVariable(artifactDirectory, null);
+            foreach (var name in inherited.Keys)
+                Environment.SetEnvironmentVariable(name, null);
             foreach (var direct in new[] { false, true })
             {
                 File.Delete(logPath);
@@ -170,7 +172,8 @@ public sealed class MutationRunnerTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable(artifactDirectory, outerArtifactDirectory);
+            foreach (var (name, value) in inherited)
+                Environment.SetEnvironmentVariable(name, value);
         }
 
         fixture.AssertInputsUnchanged();

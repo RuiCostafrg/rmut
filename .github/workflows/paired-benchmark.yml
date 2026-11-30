@@ -51,6 +51,7 @@ jobs:
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Install and verify benchmark tools
+        id: install
         run: |
           test "$(dotnet --version)" = 10.0.404
           rustc --version
@@ -67,6 +68,7 @@ jobs:
           RMUT_REQUIRE_GUARDED_BASELINE_TEST: '1'
         run: dotnet test tests/Rmut.Cli.Tests --filter FullyQualifiedName~GuardedOriginalBaseline
       - name: Run paired benchmark
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WORKLOAD: ${{ inputs.workload || 'switched-operators' }}
           PROBE_COMPILER_PHASES: ${{ inputs.probe_compiler_phases }}
