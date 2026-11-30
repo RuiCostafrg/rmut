@@ -13,13 +13,13 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
         "'$(VSTestSetting)$(RunSettingsFilePath)$(VSTestTestAdapterPath)$(VSTestTestCaseFilter)$(VSTestLogger)$(VSTestListTests)" +
         "$(VSTestDiag)$(VSTestCLIRunSettings)$(VSTestCollect)$(VSTestBlame)$(VSTestBlameCrash)$(VSTestBlameCrashDumpType)" +
         "$(VSTestBlameCrashCollectAlways)$(VSTestBlameHang)$(VSTestBlameHangDumpType)$(VSTestBlameHangTimeout)" +
-        "$(TraceDataCollectorDirectoryPath)$(VSTestArtifactsProcessingMode)$(VSTestSessionCorrelationId)" +
+        "$(VSTestArtifactsProcessingMode)$(VSTestSessionCorrelationId)" +
         "$(PlatformTarget)$(_Xunit_ImportPropsFile)$(_Xunit_ImportTargetsFile)$(TestingPlatformDotnetTestSupport)" +
         "$(IsTestingPlatformApplication)' == ''";
 
     public const string CaptureCondition = "'$(IsTestProject)' == 'true' And " + EmptyProperties;
     public const string CaptureLines = "$(TargetPath);$(TargetFrameworkMoniker);$(MSBuildBinPath);$(DOTNET_HOST_PATH);" +
-        "$(NETCoreSdkRuntimeIdentifier);$(NuGetPackageRoot);$(VSTestConsolePath);$(VSTestTaskAssemblyFile)";
+        "$(NETCoreSdkRuntimeIdentifier);$(NuGetPackageRoot);$(VSTestConsolePath);$(VSTestTaskAssemblyFile);$(TraceDataCollectorDirectoryPath)";
 
     // These package imports were audited for test settings and hooks. An unknown or
     // changed import goes through the project target, including transitive packages.
@@ -62,7 +62,7 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
 
             var entries = await File.ReadAllLinesAsync(capture.BaselineTestPath, cancellation);
             if (entries is not [var target, ".NETCoreApp,Version=v10.0", var sdk, var host, var rid, var packages,
-                    var console, "Microsoft.TestPlatform.Build.dll"] ||
+                    var console, "Microsoft.TestPlatform.Build.dll", var collector] ||
                 target != assembly || !File.Exists(assembly) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".deps.json")) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".runtimeconfig.json")) ||
@@ -70,6 +70,8 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
                 console != Path.Combine(sdk, "vstest.console.dll") || !File.Exists(console) ||
                 !File.Exists(host) || !Path.IsPathFullyQualified(host) ||
                 !rid.EndsWith($"-{RuntimeInformation.ProcessArchitecture}", StringComparison.OrdinalIgnoreCase) ||
+                Path.TrimEndingDirectorySeparator(collector) !=
+                    Path.Combine(packages, "microsoft.codecoverage", "18.12.0", "build", "netstandard2.0") ||
                 !HasAuditedImports(testProject, packages) ||
                 !MatchesHash(Path.Combine(sdk, "Microsoft.TestPlatform.targets"),
                     "8e7036c73aa93eef90d38969bb1309920cfe38c78db42b218f6b3fcc8313ff84") ||
