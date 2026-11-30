@@ -106,6 +106,7 @@ jobs:
         env:
           WORKLOAD: ${{ inputs.workload }}
         run: |
+          mkdir -p "$RUNNER_TEMP/benchmark-evidence"
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \

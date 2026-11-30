@@ -63,6 +63,12 @@ It checks the reference assembly and runs the usual switched control
 after replay. Custom build imports, unsupported project shapes, and
 failed output checks use the normal SDK build path.
 
+With compiler replay, `--switched-baseline-test guarded-direct` lets
+audited Linux x64 SDK and xUnit project combinations run the original
+test assembly directly. The build must identify the original assembly
+and default VSTest settings. Projects with custom test settings, build
+imports or unsupported packages use the SDK project test.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 ## Verify a local package

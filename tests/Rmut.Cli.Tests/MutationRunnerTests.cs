@@ -132,7 +132,7 @@ public sealed class MutationRunnerTests
         var hookPath = Path.Combine(proof.Directory.FullName, "hook.txt");
         using var fixture = new Fixture($$"""
             System.IO.File.AppendAllLines({{System.Text.Json.JsonSerializer.Serialize(logPath)}},
-                new[] { typeof(CalculatorTests).Assembly.GetName().Name! });
+                new[] { $"{typeof(CalculatorTests).Assembly.GetName().Name}:{testCase}" });
             Assert.Equal({{(assertionFails ? 6 : 5)}}, Calculator.Tested());
             """, """
             public static class Calculator
@@ -151,14 +151,15 @@ public sealed class MutationRunnerTests
         {
             File.Delete(logPath);
             File.Delete(hookPath);
-            var (baseline, usedDirect) = await fixture.RunBaselineAsync(direct);
+            var (baseline, usedDirect, rejection) = await fixture.RunBaselineAsync(direct);
             Assert.Equal(assertionFails ? Outcome.TestFailed : Outcome.Passed, baseline.Outcome);
-            Assert.Equal("Calculator.Tests", Assert.Single(File.ReadAllLines(logPath)));
+            Assert.Equal(new[] { "Calculator.Tests:first", "Calculator.Tests:second" },
+                File.ReadAllLines(logPath).Order(StringComparer.Ordinal));
             Assert.Equal(projectHook, File.Exists(hookPath));
             if (!direct || projectHook)
                 Assert.False(usedDirect);
             else if (Environment.GetEnvironmentVariable("RMUT_REQUIRE_GUARDED_BASELINE_TEST") == "1")
-                Assert.True(usedDirect, baseline.Details);
+                Assert.True(usedDirect, rejection ?? baseline.Details);
         }
 
         fixture.AssertInputsUnchanged();
@@ -452,6 +453,9 @@ public sealed class MutationRunnerTests
 
             if (auditedTestPackages)
             {
+                inputs["test/CalculatorTests.cs"] = inputs["test/CalculatorTests.cs"]
+                    .Replace("[Fact]", "[Theory, InlineData(\"first\"), InlineData(\"second\")]", StringComparison.Ordinal)
+                    .Replace("void Check()", "void Check(string testCase)", StringComparison.Ordinal);
                 inputs["test/Calculator.Tests.csproj"] = inputs["test/Calculator.Tests.csproj"]
                     .Replace("17.14.1", "18.12.0", StringComparison.Ordinal)
                     .Replace("3.1.4", "3.1.5", StringComparison.Ordinal);
@@ -471,7 +475,7 @@ public sealed class MutationRunnerTests
                 Path.Combine(root.FullName, "test/Calculator.Tests.csproj"), null);
         }
 
-        public async Task<(RunResult Result, bool UsedDirect)> RunBaselineAsync(bool direct)
+        public async Task<(RunResult Result, bool UsedDirect, string? Rejection)> RunBaselineAsync(bool direct)
         {
             await using var session = new EvaluationSession(options with
             {
@@ -480,7 +484,7 @@ public sealed class MutationRunnerTests
                 BaselineBuild = BaselineBuildMode.SeparateRestore, DirectBaselineTest = direct
             }, TimeSpan.FromMinutes(2), CancellationToken.None);
             var result = await session.BaselineAsync(CancellationToken.None);
-            return (result, session.UsedDirectBaselineTest);
+            return (result, session.UsedDirectBaselineTest, session.DirectBaselineTestRejection ?? session.CompilerReplayRejection);
         }
 
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>

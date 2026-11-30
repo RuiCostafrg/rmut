@@ -7,7 +7,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record BaselineTestPlan(string Assembly, string Console, string Framework,
-    IReadOnlyDictionary<string, string> Environment)
+    IReadOnlyDictionary<string, string> EnvironmentVariables)
 {
     private const string EmptyProperties =
         "'$(VSTestSetting)$(RunSettingsFilePath)$(VSTestTestAdapterPath)$(VSTestTestCaseFilter)$(VSTestLogger)$(VSTestListTests)" +
@@ -37,15 +37,28 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
     };
 
     public static async Task<BaselineTestPlan?> TryReadAsync(CompilerReplay capture, CompilerServer server,
-        string testProject, string assembly, CancellationToken cancellation)
+        string testProject, string assembly, Action<string> reject, CancellationToken cancellation)
     {
         try
         {
-            if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64 ||
-                !File.Exists(capture.BaselineTestPath) || File.Exists(testProject + ".user") ||
-                CompilerReplay.HasBuildOverrides(testProject) || HasAmbientTestOverride() ||
-                !await capture.HasSupportedImportsAsync(server, cancellation))
+            if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
                 return null;
+            if (!File.Exists(capture.BaselineTestPath))
+            {
+                reject("No baseline test settings were captured.");
+                return null;
+            }
+            if (FindAmbientTestOverride() is { } ambient)
+            {
+                reject($"Ambient test override: {ambient}.");
+                return null;
+            }
+            if (File.Exists(testProject + ".user") || CompilerReplay.HasBuildOverrides(testProject) ||
+                !await capture.HasSupportedImportsAsync(server, cancellation, checkCommonTargetsHooks: true))
+            {
+                reject("Project or common SDK imports are unsupported.");
+                return null;
+            }
 
             var entries = await File.ReadAllLinesAsync(capture.BaselineTestPath, cancellation);
             if (entries is not [var target, ".NETCoreApp,Version=v10.0", var sdk, var host, var rid, var packages,
@@ -61,8 +74,13 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
                 !MatchesHash(Path.Combine(sdk, "Microsoft.TestPlatform.targets"),
                     "8e7036c73aa93eef90d38969bb1309920cfe38c78db42b218f6b3fcc8313ff84") ||
                 !MatchesHash(Path.Combine(sdk, "Current", "Microsoft.Common.targets", "ImportAfter", "Microsoft.TestPlatform.ImportAfter.targets"),
-                    "756dc130cb63c753c0c3e165b6dab8f955cecb5b22e0d34d47c7ff5b726034fe"))
+                    "756dc130cb63c753c0c3e165b6dab8f955cecb5b22e0d34d47c7ff5b726034fe") ||
+                !MatchesHash(Path.Combine(sdk, "Current", "Microsoft.Common.targets", "ImportAfter", "Microsoft.NET.Build.Extensions.targets"),
+                    "b7818806a224741b051fb1395dcd6c74e436dd46a904e015fdad226dcb34713a"))
+            {
+                reject("The captured SDK, assembly or audited package inputs do not match.");
                 return null;
+            }
 
             return new BaselineTestPlan(assembly, console, entries[1], new Dictionary<string, string>
             {
@@ -76,7 +94,7 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
         }
     }
 
-    internal static bool HasAmbientTestOverride()
+    private static string? FindAmbientTestOverride()
     {
         foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
         {
@@ -88,10 +106,10 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
                 name.Equals("TraceDataCollectorDirectoryPath", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("DOTNET_TEST_RUNNER", StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("NuGetPackageRoot", StringComparison.OrdinalIgnoreCase))
-                return true;
+                return name;
         }
 
-        return false;
+        return null;
     }
 
     private static bool HasAuditedImports(string project, string root)

@@ -217,14 +217,18 @@ internal sealed class CompilerReplay : IDisposable
         }
     }
 
-    internal async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation)
+    internal async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation,
+        bool checkCommonTargetsHooks = false)
     {
         if (!File.Exists(ImportsPath))
             return false;
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         return imports.Length == 3 && Path.GetFileName(imports[0]) == imports[0] &&
             imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
-                .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)));
+                .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)) &&
+                    (!checkCommonTargetsHooks ||
+                        (!File.Exists(Path.Combine(path, "v" + imports[0], "Custom.Before.Microsoft.Common.targets")) &&
+                         !File.Exists(Path.Combine(path, "v" + imports[0], "Custom.After.Microsoft.Common.targets")))));
     }
 
     public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation)

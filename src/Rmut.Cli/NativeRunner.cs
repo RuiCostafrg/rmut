@@ -89,6 +89,8 @@ internal static class NativeRunner
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
                         if (session.UsedDirectBaselineTest)
                             log("Original baseline used the guarded VSTest assembly launch.");
+                        if (session.DirectBaselineTestRejection is { } rejection)
+                            log($"Guarded original baseline unavailable. {rejection}");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:

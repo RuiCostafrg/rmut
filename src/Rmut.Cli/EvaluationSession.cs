@@ -39,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private VSTestConsole? vstestConsole;
 
     public int SwitchedWorkers { get; }
+    public string? DirectBaselineTestRejection { get; private set; }
     public bool UsedDirectBaselineTest { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
     public bool UsedCapturedDiscovery { get; private set; }
@@ -108,11 +109,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (directBaselineTest && compilerReplay is not null && compilerServer is not null &&
             baselineBuildSnapshot is not null && switchedTestAssembly is not null &&
             await BaselineTestPlan.TryReadAsync(compilerReplay, compilerServer, privateProject,
-                baselineWorkspace.Map(switchedTestAssembly), cancellation) is { } plan)
+                baselineWorkspace.Map(switchedTestAssembly), reason => DirectBaselineTestRejection = reason, cancellation) is { } plan)
         {
             UsedDirectBaselineTest = true;
             return await TestAsync(privateProject, cancellation, assembly: plan.Assembly,
-                console: new VSTestConsole(plan.Console, plan.Environment), baselineFramework: plan.Framework);
+                console: new VSTestConsole(plan.Console, plan.EnvironmentVariables), baselineFramework: plan.Framework);
         }
 
         return await TestAsync(privateProject, cancellation);
