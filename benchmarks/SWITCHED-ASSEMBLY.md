@@ -505,3 +505,25 @@ with overlap between the observed ranges. This bounds the potential
 gain from avoiding repeated SDK test evaluation for a simple project.
 The production baseline still runs the SDK project test, whose target
 hooks can change behavior for other projects.
+
+## Guarded original baseline assembly
+
+The opt-in guarded launch uses the original assembly identified by the SDK
+build. The installed harness requires the guard to activate during each
+warmup and measured run. Both runners completed five equivalent pairs
+with two workers per tool.
+
+| Runner and raw evidence | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| [Xeon 8573C](https://github.com/RuiCostafrg/rmut/actions/runs/46350623675/artifacts/15346416500) | 0.487× (0.471–0.529), inconclusive | 0.654× (0.643–0.707), pass | 0.550× (0.533–0.611), pass |
+| [EPYC 9V45](https://github.com/RuiCostafrg/rmut/actions/runs/46350630222/artifacts/15346058416) | 0.434× (0.417–0.443), pass | 0.629× (0.612–0.633), pass | 0.530× (0.528–0.539), pass |
+
+The separate differential step on both runs inherited VSTest overrides
+from its outer testhost and failed its activation assertion. The
+installed benchmark ran from the shell and observed the guarded launch
+in every pair. The Xeon wall range still crosses the 0.50 gate.
+
+The [shell-equivalent differential](https://github.com/RuiCostafrg/rmut/actions/runs/46384681867)
+passed after isolating the verification fixture from the outer testhost
+environment. It checks both test rows and the assembly name for passing
+and failing baselines, plus execution of a project VSTest hook on fallback.
