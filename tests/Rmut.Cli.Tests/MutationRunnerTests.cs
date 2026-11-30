@@ -147,10 +147,10 @@ public sealed class MutationRunnerTests
             </Project>
             """ : null, simpleProjects: true, auditedTestPackages: true);
 
-        // The outer SDK test runner injects its own artifact directory into this process.
-        string[] runnerVariables = ["VSTEST_ARTIFACTS_DIRECTORY", "VSTEST_DOTNET_ROOT_PATH",
-            "VSTEST_DOTNET_ROOT_ARCHITECTURE", "VSTEST_TEST_SESSION_CORRELATION_ID"];
-        var inherited = runnerVariables.ToDictionary(name => name, Environment.GetEnvironmentVariable);
+        // Run both inner commands as if launched from a shell instead of the outer VSTest testhost.
+        var inherited = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+            .Where(name => name.StartsWith("VSTEST", StringComparison.OrdinalIgnoreCase))
+            .ToDictionary(name => name, Environment.GetEnvironmentVariable);
         try
         {
             foreach (var name in inherited.Keys)
