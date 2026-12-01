@@ -245,3 +245,17 @@ copies the rest of the lexical block into both branches. This preserves
 the declaration's scope and lets the compiler judge definite assignment
 on the mutated path. The probe still leaves rollback and production
 block-ignore decisions to a later, verified attribution policy.
+
+The hosted differential now records each mismatch with both tools' edit IDs,
+the original Stryker location, and the independent Rmut probe evidence.
+A diagnostic block candidate requires a successful guarded build and a
+contained edit with a killed or survived outcome. Rejected mixed groups
+are excluded from candidacy. Stryker results are joined afterward for
+verification, never supplied to Rmut.
+
+On the existing pinned run, this identifies 92 of 93 ignored blocks without
+an extra candidate. The remaining ignored block is the loop body at line 80
+in `SmartEnumNameAttribute.cs` (Stryker mutant 142). It shares the failing
+mixed group with the enclosing method and the declaration-pattern edit.
+The group failure is insufficient to distinguish the loop from the method.
+The diagnostic candidates do not change raw outcomes or benchmark eligibility.
