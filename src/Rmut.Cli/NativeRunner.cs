@@ -21,6 +21,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(Sources), "sources")]
     [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
+    [JsonDerivedType(typeof(EvaluateSwitchedBatch), "evaluateSwitchedBatch")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(Log), "log")]
@@ -31,6 +32,7 @@ internal static class NativeRunner
     private sealed record Sources : Request;
     private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
+    private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
@@ -67,7 +69,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1 }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -129,13 +131,18 @@ internal static class NativeRunner
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
+                    case EvaluateSwitchedBatch batch when session.SwitchedWorkers == 2 &&
+                        batch.Ids is { Length: 2 } && batch.Ids.All(id => id is { Length: 64 }) &&
+                        batch.Ids[0] != batch.Ids[1]:
+                        log("Switched batch: 2.");
+                        var results = await Task.WhenAll(batch.Ids.Select(id => session.EvaluateSwitchedAsync(id, cancellation)));
+                        for (var index = 0; index < results.Length; index++)
+                            RecordSwitched(batch.Ids[index], results[index]);
+                        await ReplyAsync(results);
+                        break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
-                        if (switched is not null)
-                        {
-                            log($"Switched execution {evaluation.Id}");
-                            session.Remember(evaluation.Id, switched, switched: true);
-                        }
+                        RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
@@ -196,6 +203,14 @@ internal static class NativeRunner
                 }
                 await engine.WaitForExitAsync();
             }
+        }
+
+        void RecordSwitched(string id, RunResult? result)
+        {
+            if (result is null)
+                return;
+            log($"Switched execution {id}");
+            session.Remember(id, result, switched: true);
         }
 
         Task ReplyAsync<T>(T response) =>

@@ -305,3 +305,50 @@ Staged replay lowered median Rmut peak cgroup charge from 209.8 MiB to
 the 0.80× target. The elapsed target was missed and the CPU target passed.
 The observed memory reduction does not by itself identify which processes
 were resident at the new peak.
+
+### Matched switched workers
+
+The clean captured-discovery workload uses two workers on each tool, launches
+the SDK VSTest console directly, and overlaps its unselected control with the
+first isolated mutant. The production-edit baseline at `7d08c52` has one
+worker per tool, invokes switched tests through `dotnet test <assembly>`, and
+runs the control before any mutant. The latter's completed memory trace
+observed seven distinct Rmut testhosts with one resident at a time. Observed
+launcher spans were 1.65, 0.58, 0.58, 0.58, 0.58, 1.37, and 0.59 seconds.
+These are sampled process spans from one diagnostic.
+[Clean winning run](https://github.com/RuiCostafrg/rmut/actions/runs/46238821590)
+[Serial production-edit run](https://github.com/RuiCostafrg/rmut/actions/runs/46384845835)
+
+The two-worker trial keeps the production-edit launcher and control ordering.
+It changes the worker budget on both tools and requires two concurrent Rmut
+batches in every five-mutant execution. Each mutant retains a separate
+workspace and test process. Seeds and fresh controls are outside the timing
+aggregate, and the equivalent one-worker workload runs separately on the same
+VM. The harness records cache validation and publication time for each stage.
+The separate memory traces show whether testhosts actually overlap and whether
+concurrent execution shifts the memory peak.
+
+The hosted run completed five measured pairs and one warmup per worker
+configuration on the same VM. Every measured mutant ran and matched
+independent fresh outcomes. The sampled testhost overlap was two for both
+tools in the two-worker run and one in the serial control.
+[Hosted benchmark and memory traces](https://github.com/RuiCostafrg/rmut/actions/runs/46432104555)
+
+| Workers per tool | Median paired elapsed ratio (range) | Median paired memory ratio (range) | Median paired CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| 1 | 0.787× (0.757–0.799, fail) | 0.781× (0.774–0.844, inconclusive) | 0.725× (0.707–0.803, inconclusive) |
+| 2 | 0.707× (0.693–0.734, fail) | 0.649× (0.643–0.685, pass) | 0.717× (0.707–0.724, pass) |
+
+Rmut's median elapsed time was 14.57 s with one worker and 13.76 s with
+two. Rmut's median absolute peak cgroup charge increased from 177.5 MiB
+to 183.6 MiB. The lower relative memory ratio reflects a larger increase
+on the Stryker side. The two-worker Rmut diagnostic reached its sampled
+peak during build or compiler replay. The corresponding Stryker peak
+included two VSTest console processes and two testhosts.
+
+Median Rmut cache validation and publication took 1.51 s and 0.88 s in
+the two-worker measured runs, compared with 1.51 s and 0.87 s in the
+serial measured runs. These phases are outside the switched test batches
+and remain on the serial path. The timing blocks ran sequentially rather
+than interleaving worker configurations, so the results compare observed
+configurations on this VM.

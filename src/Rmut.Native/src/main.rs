@@ -42,6 +42,8 @@ struct Sources {
     paths: Vec<Source>,
     selector: Option<String>,
     switched_cache: bool,
+    #[serde(default)]
+    switched_workers: usize,
 }
 
 #[derive(Serialize)]
@@ -78,6 +80,9 @@ enum Request<'a> {
     },
     Prepare {
         files: Vec<InstrumentedSource>,
+    },
+    EvaluateSwitchedBatch {
+        ids: Vec<String>,
     },
     EvaluateSwitched {
         id: String,
@@ -208,6 +213,24 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             return Ok(report);
         }
     }
+    let mut parallel = HashMap::new();
+    if switched && sources.switched_workers == 2 {
+        let ids: Vec<_> = candidates
+            .iter()
+            .flat_map(|file| &file.mutations)
+            .filter(|mutant| mutant.can_switch())
+            .map(|mutant| mutant.id.clone())
+            .collect();
+        for batch in ids.chunks_exact(2) {
+            let results: Vec<Option<RunResult>> = host.call(Request::EvaluateSwitchedBatch {
+                ids: batch.to_vec(),
+            })?;
+            if results.len() != batch.len() {
+                return Err(io::Error::other("Invalid switched batch result count").into());
+            }
+            parallel.extend(batch.iter().cloned().zip(results));
+        }
+    }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         for mutant in file.mutations {
             let switched_result = if let Some(outcomes) = reused.as_mut() {
@@ -220,6 +243,8 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                         "Missing reused mutation outcome",
                     )
                 })?)
+            } else if let Some(result) = parallel.remove(&mutant.id) {
+                result
             } else if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {
                     id: mutant.id.clone(),

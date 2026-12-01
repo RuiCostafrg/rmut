@@ -6,14 +6,14 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore, incremental-switched-standalone-replay, incremental-switched-replay-before-test]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore, incremental-switched-standalone-replay, incremental-switched-replay-before-test, incremental-switched-two-workers]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
         type: boolean
         default: false
   push:
-    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore, perf/incremental-memory-profile, perf/incremental-replay-before-test]
+    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore, perf/incremental-memory-profile, perf/incremental-replay-before-test, perf/incremental-matched-workers]
     paths:
       - '.github/workflows/paired-benchmark.yml'
       - 'benchmarks/run.py'
@@ -30,7 +30,7 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
+    timeout-minutes: ${{ (github.ref_name == 'perf/incremental-matched-workers' || inputs.workload == 'incremental-switched-two-workers' || github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -54,7 +54,7 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Run paired benchmark
         env:
-          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-replay-before-test' && 'incremental-switched-replay-before-test') || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-matched-workers' && 'incremental-switched-two-workers') || (github.ref_name == 'perf/incremental-replay-before-test' && 'incremental-switched-replay-before-test') || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -83,10 +83,16 @@ jobs:
             common=(--stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --timeout 300)
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" "${scenario[@]}" \
               "${common[@]}" --pairs 5 --warmups 1 --output "$report/results"
-            if [[ "$WORKLOAD" == incremental-switched-standalone-replay || "$WORKLOAD" == incremental-switched-replay-before-test ]]; then
-              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure incremental-switched-separate-restore "${scenario[@]}" \
+            case "$WORKLOAD" in
+              incremental-switched-two-workers) control=incremental-switched-replay-before-test ;;
+              incremental-switched-standalone-replay|incremental-switched-replay-before-test)
+                control=incremental-switched-separate-restore ;;
+              *) control= ;;
+            esac
+            if [[ -n "$control" ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$control" "${scenario[@]}" \
                 "${common[@]}" --pairs 5 --warmups 1 --output "$report/control"
-              for variant in incremental-switched-separate-restore "$WORKLOAD"; do
+              for variant in "$control" "$WORKLOAD"; do
                 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
                   "${common[@]}" --memory-profile --output "$report/memory/$variant"
               done
