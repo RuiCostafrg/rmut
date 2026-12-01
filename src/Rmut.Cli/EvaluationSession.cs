@@ -32,6 +32,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool standaloneReplay;
     public int SwitchedWorkers { get; }
     private readonly bool replayBeforeBaselineTest;
+    private readonly bool directBaseline;
     private bool baselinePending;
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
@@ -62,8 +63,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         standaloneReplay = options.StandaloneReplay;
         SwitchedWorkers = options.SwitchedWorkers;
         replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
+        directBaseline = options.DirectBaseline;
         var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
-        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
+        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
+            directBaseline ? $"{execution}:direct-baseline" : execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -93,7 +96,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
-            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, out var rejection);
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection);
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
@@ -123,7 +126,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             baselinePending = true;
             return build;
         }
-        return await TestAsync(privateProject, cancellation);
+        return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)
+    {
+        BaselineTestPlan? plan = null;
+        if (directBaseline && compilerReplay is { } replay && replayCompilerSdk is { } server &&
+            switchedTestAssembly is { } assembly)
+            plan = await BaselineTestPlan.TryReadAsync(replay, server, privateProject,
+                baselineWorkspace.Map(InputPath(assembly)),
+                reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
+        if (plan is not null)
+            log?.Invoke("Guarded direct baseline used.");
+        var started = Stopwatch.GetTimestamp();
+        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        log?.Invoke(FormattableString.Invariant(
+            $"Original baseline test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return result;
     }
 
     public bool RetryWithFreshExecution { get; private set; }
@@ -139,7 +159,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
         else
         {
-            deferredBaseline = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+            deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
                 compilerReplay is { } replay && replayCompilerSdk is { } server &&
                 (await replay.TryDiscoverAsync(server, cancellation) is null ||
@@ -518,7 +538,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -526,9 +546,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (baseline is { } plan)
+            arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
+                $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
+                "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         if (selection is { } selector)
             arguments = [.. arguments, "--environment", $"{selector.Key}={selector.Value}"];
-        var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, arguments);
+        var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 

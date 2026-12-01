@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Rmut.Cli;
 
-const string usage = "Usage: rmut run --project PATH --test-project PATH [--json PATH] [--execution fresh|switched] [--switched-test-assembly RELATIVE_DLL] [--switched-compiler standalone|private-server-replay] [--switched-restore integrated|separate] [--switched-replay-process shared|standalone|before-baseline-test] [--switched-workers 1 | --switched-workers 2 --switched-tests-isolated true] [--outcome-cache PATH --cache-inputs PATH] [--cache-attribution evaluate|capture]\n--cache-attribution capture requires --outcome-cache PATH, --cache-inputs PATH, and --switched-compiler private-server-replay with --execution switched and --switched-test-assembly RELATIVE_DLL.";
+const string usage = "Usage: rmut run --project PATH --test-project PATH [--json PATH] [--execution fresh|switched] [--switched-test-assembly RELATIVE_DLL] [--switched-compiler standalone|private-server-replay] [--switched-restore integrated|separate] [--switched-replay-process shared|standalone|before-baseline-test] [--switched-workers 1 | --switched-workers 2 --switched-tests-isolated true] [--outcome-cache PATH --cache-inputs PATH] [--cache-attribution evaluate|capture] [--switched-baseline project|direct]\n--cache-attribution capture requires --outcome-cache PATH, --cache-inputs PATH, and --switched-compiler private-server-replay with --execution switched and --switched-test-assembly RELATIVE_DLL.\n--switched-baseline direct requires --switched-compiler private-server-replay.";
 if (args is ["--help"] or ["-h"] or ["run", "--help"])
 {
     Console.WriteLine(usage);

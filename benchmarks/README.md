@@ -369,3 +369,14 @@ check with the immediately following save step. Atomic publication and the
 payload checksum are unchanged. The two-worker candidate and control use
 the same launcher, seeds, production patch, and independently rebuilt
 fresh controls. The hosted comparison is pending.
+
+### Guarded direct original baseline on a production edit
+
+The `incremental-switched-direct-baseline` workload uses the same
+production patch, worker budgets, captured discovery and attribution,
+and replay-before-baseline ordering as `incremental-switched-captured-attribution`.
+The original test launcher is the experimental variable. The benchmark
+requires the guarded direct launcher in both Rmut seed and measured runs
+and records original baseline test time for each arm. Each arm retains
+independent fresh outcome checks. Production-edit timings and gate
+results are pending.
