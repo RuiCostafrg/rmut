@@ -26,12 +26,12 @@ jobs:
         run: |
           git init -q "$RUNNER_TEMP/upstream"
           git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/FluentValidation/FluentValidation.git ffdfb3f9ff86a3ea75134fef01c17e195de29795
-          git fetch --depth=1 origin 42fdca24a2283dea600f66509d1cc0d2ba41baea
+          git fetch --depth=1 origin ec6a4f1f6977e05e916562d8563b52bf8c44dc71
       - name: Install stock Stryker and diagnostic Rmut
         run: |
           dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
           # Combine the evaluated compiler inputs with the expanded SmartEnum parser.
-          git show 42fdca24:src/Rmut.Native/src/discovery.rs > src/Rmut.Native/src/discovery.rs
+          git show ec6a4f1:src/Rmut.Native/src/discovery.rs > src/Rmut.Native/src/discovery.rs
           python3 - <<'PY'
           from pathlib import Path
 
