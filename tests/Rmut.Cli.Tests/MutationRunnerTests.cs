@@ -389,15 +389,18 @@ public sealed class MutationRunnerTests
               </Target>
             </Project>
             """);
-        var log = new List<string>();
-        var report = await fixture.RunNativeAsync(switched: true, log: log.Add,
-            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, useCompilerServer: true,
-            reuseFreshBuild: true, useFreshCompilerServer: true);
+        var report = await fixture.RunNativeAsync(switched: true,
+            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, useCompilerServer: true);
 
         Assert.True(File.Exists(attempted));
-        Assert.Contains("Fresh incremental build skipped: Unsupported build input Directory.Build.targets.", log);
         Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
         Assert.Equal(Outcome.Killed, Assert.Single(report.Mutants).Outcome);
+
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(log: log.Add, reuseFreshBuild: true, useFreshCompilerServer: true);
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(report.Mutants.Select(Identity), fresh.Mutants.Select(Identity));
+        Assert.Contains("Fresh incremental build skipped: Unsupported build input Directory.Build.targets.", log);
         fixture.AssertInputsUnchanged();
     }
 
