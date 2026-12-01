@@ -17,6 +17,7 @@ enum Outcome {
     TimedOut,
     RunnerError,
     Ignored,
+    HostCrashed,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -54,6 +55,8 @@ struct MutantResult {
     offset: usize,
     #[serde(rename = "rawOutcome", skip_serializing_if = "Option::is_none")]
     raw_outcome: Option<Outcome>,
+    #[serde(rename = "rawDetails", skip_serializing_if = "Option::is_none")]
+    raw_details: Option<String>,
     #[serde(flatten)]
     result: RunResult,
 }
@@ -184,7 +187,10 @@ fn apply_block_filter(
         .zip(results.iter())
         .filter(|(mutation, result)| {
             !uncertain.contains(&mutation.id)
-                && matches!(result.result.outcome, Outcome::Killed | Outcome::Survived)
+                && matches!(
+                    result.raw_outcome.unwrap_or(result.result.outcome),
+                    Outcome::Killed | Outcome::Survived
+                )
         })
         .map(|(mutation, _)| mutation)
         .collect();
@@ -193,10 +199,19 @@ fn apply_block_filter(
             && !uncertain.contains(&mutation.id)
             && witnesses.iter().any(|witness| mutation.contains(witness))
         {
-            result.raw_outcome = Some(result.result.outcome);
+            result.raw_outcome.get_or_insert(result.result.outcome);
             result.result.outcome = Outcome::Ignored;
         }
     }
+}
+
+fn only_missing_return(details: &str) -> bool {
+    let mut codes = details
+        .lines()
+        .filter_map(|line| line.split_once(": error "))
+        .map(|(_, code)| code);
+    codes.next().is_some_and(|code| code.starts_with("CS0161:"))
+        && codes.all(|code| code.starts_with("CS0161:"))
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
@@ -314,6 +329,41 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     mutated_source: mutant.apply(&source.content),
                 })?,
             };
+            let mut raw_outcome = None;
+            let mut raw_details = None;
+            if sources.stryker_discovery
+                && matches!(result.outcome, Outcome::BuildFailed)
+                && result.details.as_deref().is_some_and(only_missing_return)
+            {
+                if let Some(content) = mutant.repair_missing_return(&source.content) {
+                    let repaired: RunResult = host.call(Request::Evaluate {
+                        index,
+                        mutated_source: content,
+                    })?;
+                    log_result(
+                        host,
+                        &format!("Default return retry [{}]", mutant.id),
+                        &repaired,
+                    )?;
+                    if matches!(repaired.outcome, Outcome::Passed | Outcome::TestFailed) {
+                        raw_outcome = Some(result.outcome);
+                        raw_details = result.details;
+                        result = repaired;
+                    }
+                }
+            }
+            if matches!(result.outcome, Outcome::RunnerError)
+                && result.details.as_deref().is_some_and(|details| {
+                    details.lines().any(|line| {
+                        line.starts_with(
+                            "The active test run was aborted. Reason: Test host process crashed",
+                        )
+                    })
+                })
+            {
+                raw_outcome = Some(result.outcome);
+                result.outcome = Outcome::HostCrashed;
+            }
             result.outcome = match result.outcome {
                 Outcome::Passed => Outcome::Survived,
                 Outcome::TestFailed => Outcome::Killed,
@@ -334,7 +384,8 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 original: mutant.original.to_owned(),
                 replacement: mutant.replacement.to_string(),
                 offset: mutant.offset,
-                raw_outcome: None,
+                raw_outcome,
+                raw_details,
                 result,
             });
         }
@@ -381,6 +432,16 @@ mod block_filter_tests {
     use super::*;
 
     #[test]
+    fn missing_return_retry_requires_a_compiler_error_and_no_other_compiler_error() {
+        let missing = "A.cs(5,1): error CS0161: not all code paths return";
+        assert!(only_missing_return(missing));
+        assert!(!only_missing_return("CS0161 in ordinary command output"));
+        assert!(!only_missing_return(&format!(
+            "{missing}\nA.cs(5,1): error CS0177: unassigned out parameter"
+        )));
+    }
+
+    #[test]
     fn block_filter_requires_a_compiled_block_and_a_certain_completed_child() {
         let source = "class C { void M() { Call(); } }";
         let mut parser = Parser::new();
@@ -401,6 +462,7 @@ mod block_filter_tests {
                 replacement: edit.replacement.to_string(),
                 offset: edit.offset,
                 raw_outcome: None,
+                raw_details: None,
                 result: RunResult {
                     outcome: Outcome::Killed,
                     details: None,

@@ -14,6 +14,7 @@ pub struct Mutation<'a> {
     block: bool,
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
+    terminal_throw: bool,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
@@ -26,6 +27,21 @@ impl Mutation<'_> {
 
     pub fn is_block(&self) -> bool {
         self.block
+    }
+
+    pub fn repair_missing_return(&self, source: &str) -> Option<String> {
+        let replacement = if self.block && self.block_epilogue == " return default;" {
+            "{ return default; }"
+        } else if self.terminal_throw {
+            "return default;"
+        } else {
+            return None;
+        };
+        Some(format!(
+            "{}{replacement}{}",
+            &source[..self.start],
+            &source[self.end..]
+        ))
     }
 
     pub fn apply(&self, source: &str) -> String {
@@ -253,6 +269,7 @@ pub fn discover<'a>(
                             block: false,
                             block_epilogue: String::new(),
                             pattern_statement: None,
+                            terminal_throw: false,
                             range: operator.byte_range(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
@@ -288,6 +305,7 @@ pub fn discover<'a>(
                  block,
                  block_epilogue,
                  pattern_statement,
+                 terminal_throw,
                  range,
                  replacement,
                  switch,
@@ -310,6 +328,7 @@ pub fn discover<'a>(
                     block,
                     block_epilogue,
                     pattern_statement,
+                    terminal_throw,
                     start: range.start,
                     end: range.end,
                     switch,
@@ -327,6 +346,7 @@ struct Edit<'a> {
     block: bool,
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
+    terminal_throw: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -704,7 +724,7 @@ pub fn instrument_pattern_groups<'a>(
         let adjusted: Vec<_> = blocks.iter().map(|block| Mutation {
             id: block.id.clone(), line: block.line, original: block.original,
             replacement: Cow::Borrowed("{}"), offset: block.offset, block: true,
-            block_epilogue: block.block_epilogue.clone(), pattern_statement: None,
+            block_epilogue: block.block_epilogue.clone(), pattern_statement: None, terminal_throw: false,
             start: block.start + if block.start >= statement.end { growth } else { 0 },
             end: block.end + if block.end > statement.start { growth } else { 0 },
             switch: None,
@@ -726,6 +746,15 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
                 String::new()
             },
             pattern_statement: pattern_statement(node),
+            terminal_throw: node.kind() == "throw_statement"
+                && node.parent().is_some_and(|body| {
+                    body.kind() == "block"
+                        && node.next_named_sibling().is_none()
+                        && block_epilogue(body, source) == " return default;"
+                        && body
+                            .parent()
+                            .is_some_and(|owner| owner.kind() == "method_declaration")
+                }),
             range,
             replacement,
             switch: None,
@@ -1053,5 +1082,30 @@ mod tests {
             .unwrap()
             .root_node()
             .has_error());
+    }
+    #[test]
+    fn missing_return_repair_is_limited_to_body_removal_and_terminal_throw() {
+        let source = "class C { int Body() { return 1; } int Throw(bool flag) { if (flag) return 1; throw new System.Exception(); } void Void() { Call(); } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let repairs: Vec<_> = edits
+            .iter()
+            .filter_map(|edit| edit.repair_missing_return(source))
+            .collect();
+        assert_eq!(repairs.len(), 3);
+        assert!(repairs
+            .iter()
+            .any(|text| text.contains("int Body() { return default; }")));
+        assert!(repairs
+            .iter()
+            .any(|text| text.contains("if (flag) return 1; return default;")));
+        assert!(!repairs
+            .iter()
+            .any(|text| text.contains("void Void() { return default; }")));
     }
 }

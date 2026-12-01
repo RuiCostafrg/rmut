@@ -55,6 +55,7 @@ def collect(pair_dir):
         start = len(source.encode("utf-16-le")[:2 * mutant["offset"]].decode("utf-16-le"))
         key = canonical_edit(path, source, start, mutant["original"], mutant["replacement"])
         evidence[key] = {"id": mutant["id"], "offset": mutant["offset"],
+                         "reported_outcome": mutant["outcome"],
                          "compiled_block_probe": mutant["id"] in compiled,
                          "rejected_mixed_group": mutant["id"] in uncertain,
                          "nested_witness": candidate.get(mutant["id"])}
@@ -64,9 +65,13 @@ def collect(pair_dir):
         for row in pair["differential"]["outcome_mismatches"]
     ]
     reported_ignores = {m["id"] for m in raw if m["outcome"] == "ignored" and m.get("rawOutcome")}
-    remaining = [row for row in differences if not (
-        row["rmut_edit"]["id"] in reported_ignores and row["stryker"]["outcome"] == "ignored"
-    )]
+    stryker_outcomes = {tuple(row["identity"]): row["outcome"] for row in pair["stryker"]["mutants"]}
+    remaining = [
+        {"identity": list(key), "upstream_edit": upstream[key], "rmut_edit": edit,
+         "stryker_outcome": stryker_outcomes[key]}
+        for key, edit in sorted(evidence.items())
+        if key in stryker_outcomes and edit["reported_outcome"] != stryker_outcomes[key]
+    ]
     return {"raw_mutants": len(raw), "diagnostic_block_candidates": candidate,
             "outcome_differences": differences, "remaining_outcome_differences": remaining,
             "reported_ignores": sorted(reported_ignores)}
