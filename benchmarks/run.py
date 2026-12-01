@@ -179,7 +179,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -326,7 +326,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
-                timing = re.findall(r"^Outcome cache (validation|publication): ([0-9.]+) s$",
+                timing = re.findall(r"^Outcome cache (validation|save): ([0-9.]+) s$",
                                     (directory / "tool.log").read_text(), re.M)
                 result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
             if spec.get("require_two_worker_batches") and not fresh:

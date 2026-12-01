@@ -36,6 +36,11 @@ The original baseline and fresh fallback still run through the test project.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
+Use `--switched-workers 2 --switched-tests-isolated true` only when concurrent test
+runs can safely share the same machine. Each mutant gets a private workspace and
+test process. The suite must isolate resources outside that workspace, including
+fixed ports, absolute paths, and databases. Use one worker if isolation is uncertain.
+
 ## Verify a local package
 
 Run these commands from the repository root with the .NET 10 SDK, Bash, and jq.

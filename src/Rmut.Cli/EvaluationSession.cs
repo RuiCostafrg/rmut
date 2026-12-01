@@ -176,7 +176,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var started = Stopwatch.GetTimestamp();
         cache.Save(report, cancellation);
         log?.Invoke(FormattableString.Invariant(
-            $"Outcome cache publication: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
     }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>

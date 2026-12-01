@@ -17,7 +17,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -57,7 +57,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var workers = paths.GetValueOrDefault("--switched-workers", "1");
-        if (workers is not ("1" or "2") || (workers == "2" && (execution != "switched" || assembly is null)))
+        var isolation = paths.GetValueOrDefault("--switched-tests-isolated");
+        if (workers is not ("1" or "2") ||
+            (workers == "2" && (execution != "switched" || assembly is null || isolation != "true")) ||
+            (workers == "1" && isolation is not null))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
