@@ -89,6 +89,33 @@ def stryker_records(report, root, project, *, configured_exclusions=()):
     return records
 
 
+def audit_stryker_scope(report, root, spec):
+    """Classify every raw report record before restricting the differential."""
+    included = spec["mutation_file"]
+    excluded_names = set(spec["excluded_mutator_names"])
+    entries = []
+    for filename, file in report["files"].items():
+        path = relative_path(filename, root, spec["project"])
+        if file.get("language") == "none":
+            if path == included:
+                raise ValueError(f"Stryker excluded the scoped file: {path}")
+            entries.append({"path": path, "scope": "outside file", "status": "Excluded file"})
+        for mutant in file.get("mutants", []):
+            status = mutant["status"]
+            name = mutant["mutatorName"]
+            scope = "included"
+            if path != included:
+                if status not in {"Ignored", "CompileError"}:
+                    raise ValueError(f"Stryker reported an executed mutant outside the scoped file: {path}")
+                scope = "outside file"
+            elif (status == "Ignored" and mutant.get("statusReason") == "Removed by mutation type filter"
+                  and name in excluded_names):
+                scope = "excluded operator"
+            entries.append({"path": path, "scope": scope, "id": mutant["id"],
+                            "name": name, "status": status, "reason": mutant.get("statusReason")})
+    return entries
+
+
 def rmut_records(report, root):
     if report["baseline"]["outcome"] != "passed" or report.get("error"):
         raise ValueError("Rmut did not complete a passing baseline and mutation run")

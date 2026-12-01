@@ -171,6 +171,38 @@ jobs:
               if not pair["equivalent"]:
                   print("::warning::Completed reports differ. See the differential in pair.json.")
           PYCODE
+      - name: Measure matching regex-validator runs
+        if: endsWith(matrix.workload, '-regex-validator')
+        run: |
+          python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["equivalent"]' "$RUNNER_TEMP/result/summary.json"
+          parent="/sys/fs/cgroup/rmut-regex-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          uptime
+          nproc
+          sudo mkdir "$parent"
+          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
+          sudo mkdir "$parent/harness"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          (
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
+              --checkout "$RUNNER_TEMP/upstream" \
+              --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
+              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$RUNNER_TEMP/scoped-clean"
+          ) || status=$?
+          test "${status:-0}" -le 1
+      - name: Save scoped clean benchmark
+        if: always() && endsWith(matrix.workload, '-regex-validator')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: scoped-regex-validator-clean
+          path: |
+            ${{ runner.temp }}/scoped-clean/*.json
+            ${{ runner.temp }}/scoped-clean/pair-*/*.json
+            ${{ runner.temp }}/scoped-clean/pair-*/*/*.json
+            ${{ runner.temp }}/scoped-clean/pair-*/*/*.log
+            ${{ runner.temp }}/scoped-clean/pair-*/stryker/reports/*.json
       - name: Save generator reproduction evidence
         if: always() && matrix.workload == 'fluent-validation'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

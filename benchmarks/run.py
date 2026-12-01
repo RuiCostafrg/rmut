@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 
-from reports import differential, rmut_records, stryker_records
+from reports import audit_stryker_scope, differential, rmut_records, stryker_records
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,7 +221,13 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             exclusions = ()
-            if spec.get("stryker_config", {}).get("mutate") and spec.get("shared_operators"):
+            if "mutation_file" in spec:
+                audit = audit_stryker_scope(data, workspace, spec)
+                write_json(directory / "scope-audit.json", audit)
+                if any(row["scope"] == "included" and row["status"] == "Ignored" and
+                       row["reason"] in ("Removed by mutate filter", "Removed by mutation type filter")
+                       for row in audit):
+                    raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
                 exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
             records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
         else:
@@ -393,6 +399,11 @@ def main():
         samples, records = {}, {}
         for tool in order:
             samples[tool], records[tool] = run_tool(tool, args, spec, pair_dir / tool)
+        raw_diff = differential(records["stryker"], records["rmut"])
+        if mutation_file := spec.get("mutation_file"):
+            if any(key[0] != mutation_file for key in records["rmut"]):
+                samples["rmut"]["error"] = "Rmut reported mutants outside the scoped file"
+            records["stryker"] = {key: row for key, row in records["stryker"].items() if key[0] == mutation_file}
         diff = differential(records["stryker"], records["rmut"])
         stable = reference is None or all(
             {key: row["outcome"] for key, row in records[tool].items()} == reference[tool]
@@ -401,6 +412,8 @@ def main():
         same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if mutation_file:
+            pair["unscoped_differential"] = raw_diff
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:

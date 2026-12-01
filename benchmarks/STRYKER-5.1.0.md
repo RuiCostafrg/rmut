@@ -157,3 +157,17 @@ its filtered baseline without a report. The scoped workload now links the
 unchanged test class and four upstream helpers into a dedicated test project.
 Both tools discover the same test assembly without a runtime filter.
 [First scoped run](https://github.com/RuiCostafrg/rmut/actions/runs/46639621815)
+
+The [linked-test run](https://github.com/RuiCostafrg/rmut/actions/runs/46695338163)
+produced the same three edits and kills. The 115 excluded-file markers and
+25 compile-error records in its differential all belong to other files.
+The raw report also contains 549 ignored mutations outside the file and 19
+explicitly disabled operator mutations within it. The comparison now
+publishes the raw report, a per-record scope audit, the unscoped
+differential, and the scoped differential. Compile errors and unexpected
+exclusions inside the validator still block equivalence.
+
+The clean measurement applies only to this module and these 15 tests.
+Incremental performance still requires an Rmut build with verified cache
+reuse for the scoped workload. The installed package on this branch does
+not provide that feature.
