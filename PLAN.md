@@ -25,6 +25,8 @@ The figures below are median paired Rmut/Stryker.NET 5.1.0 ratios. Each hosted L
 
 The clean fixture exercises an opt-in execution path. A release claim still requires matched clean and incremental evidence on representative upstream code. On SmartEnum, compare each mutant with Stryker after verifying switched execution against isolated fresh execution. On FluentValidation, track failures to compile the upstream comparator separately from performance measurements.
 
+On FluentValidation 11.12.0, both installed tools killed the same two equality edits and one logical edit in `RegularExpressionValidator.cs`. Stryker's raw report lists 19 other edits in that file as excluded by the mutation-type filter. All 140 additional entries in the normalized differential belong to other files, including all 25 compiler failures. Use this evidence only for the selected module and operators. Clean and incremental resource gates still require paired measurements. [Regex-validator conformance artifact](https://github.com/RuiCostafrg/rmut/actions/runs/46695338163)
+
 ## Next implementation tasks
 
 1. Build a Rust vertical slice that discovers mutations and drives the existing fixture through the installed NuGet tool. Check per-mutant outcomes against the managed reference and ship the native executable for each validated runtime.
