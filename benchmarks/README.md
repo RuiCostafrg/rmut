@@ -390,3 +390,18 @@ and 0.728. Both passed memory and CPU and missed the 0.500 elapsed
 target. The arms ran in successive blocks on the same VM, so the
 baseline-stage timings isolate the change more closely than the
 end-to-end arm medians.
+
+### Guarded direct switched tests
+
+The measured production-edit run for the direct baseline still spent about
+0.6 s on the initial cache fingerprint. The reuse decision consumes that
+fingerprint before replay so a complete hit can skip switched compilation.
+The final fingerprint remains after evaluation to protect publication.
+
+The `incremental-switched-direct-tests` workload tests the launcher used for
+the unselected control and selected mutants against the direct-baseline
+control. It retains the audited original test plan and uses it only on
+validated compiler-replay output in private test workspaces. The harness
+requires direct-launch markers for every executed switched test and records
+control and mutant process durations in the seed and measured stages.
+Fresh parity, invalidation, and performance results are pending.

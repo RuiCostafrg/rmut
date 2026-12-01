@@ -6,7 +6,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
-    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false)
+    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -69,14 +69,14 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var baseline = paths.GetValueOrDefault("--switched-baseline", "project");
-        if (baseline is not ("project" or "direct") ||
-            (baseline == "direct" && compiler != "private-server-replay"))
+        if (baseline is not ("project" or "direct" or "direct-all") ||
+            (baseline != "project" && compiler != "private-server-replay"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
-            workers == "2" ? 2 : 1, baseline == "direct");
+            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all");
         return true;
     }
 }
