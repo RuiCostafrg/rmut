@@ -26,6 +26,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
+    private readonly bool captureCacheAttribution;
+    private CacheAttribution? cachedAttribution;
     private readonly bool separateRestore;
     private readonly bool standaloneReplay;
     public int SwitchedWorkers { get; }
@@ -55,6 +57,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
         replayCompiler = options.ReplayCompiler;
+        captureCacheAttribution = options.OutcomeCache?.CaptureAttribution == true;
         separateRestore = options.SeparateRestore;
         standaloneReplay = options.StandaloneReplay;
         SwitchedWorkers = options.SwitchedWorkers;
@@ -90,7 +93,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
-            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, out var rejection);
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, out var rejection);
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
@@ -139,10 +142,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
                 compilerReplay is { } replay && replayCompilerSdk is { } server &&
-                await replay.TryDiscoverAsync(server, cancellation) is null)
+                (await replay.TryDiscoverAsync(server, cancellation) is null ||
+                 (cachedAttribution is not null &&
+                  await replay.TryReadCacheAttributionAsync(server, cancellation) != cachedAttribution)))
             {
                 RetryWithFreshExecution = true;
-                deferredBaseline = new RunResult(Outcome.RunnerError, "Baseline tests changed the captured source inputs.");
+                deferredBaseline = new RunResult(Outcome.RunnerError, "Baseline tests changed captured source inputs or cache attribution.");
             }
         }
 
@@ -201,10 +206,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
+            cachedAttribution = captured is not null && compilerReplay is { } plan &&
+                replayCompilerSdk is { } sdk
+                ? await plan.TryReadCacheAttributionAsync(sdk, cancellation)
+                : null;
             await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
                 baselineWorkspace.Map(InputPath(testProject)), production, targetPath,
                 switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null,
-                timeout, cancellation);
+                timeout, cancellation, cachedAttribution, log);
             log?.Invoke(FormattableString.Invariant(
                 $"Outcome cache validation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         }

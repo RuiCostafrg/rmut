@@ -346,9 +346,26 @@ on the Stryker side. The two-worker Rmut diagnostic reached its sampled
 peak during build or compiler replay. The corresponding Stryker peak
 included two VSTest console processes and two testhosts.
 
-Median Rmut cache validation and publication took 1.51 s and 0.88 s in
+Median Rmut cache validation and save times were 1.51 s and 0.88 s in
 the two-worker measured runs, compared with 1.51 s and 0.87 s in the
 serial measured runs. These phases are outside the switched test batches
 and remain on the serial path. The timing blocks ran sequentially rather
 than interleaving worker configurations, so the results compare observed
 configurations on this VM.
+
+### Captured cache attribution
+
+Across the five measured two-worker runs above, median cache validation
+and save times were 1.51 s and 0.88 s. The captured-attribution trial records
+the test-project query and the initial fingerprint separately. It captures
+the evaluated SDK path, restore graph path, and test assembly path during
+the guarded baseline build. The harness requires that capture in each seed
+and production-edit invocation. The usual SDK query is the fallback when
+capture cannot be attributed.
+
+Initial and final full-content checks still cover the same dependencies.
+A run that already revalidated a reused outcome shares that final fingerprint
+check with the immediately following save step. Atomic publication and the
+payload checksum are unchanged. The two-worker candidate and control use
+the same launcher, seeds, production patch, and independently rebuilt
+fresh controls. The hosted comparison is pending.

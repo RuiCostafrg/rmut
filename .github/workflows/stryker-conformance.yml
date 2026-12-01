@@ -34,6 +34,8 @@ jobs:
             scenario: unchanged
           - workload: incremental-switched-two-workers
             scenario: unchanged
+          - workload: incremental-switched-captured-attribution
+            scenario: unchanged
           - workload: incremental-operators
             scenario: test-only
           - workload: incremental-switched-assembly
@@ -48,6 +50,8 @@ jobs:
             scenario: test-only
           - workload: incremental-switched-two-workers
             scenario: test-only
+          - workload: incremental-switched-captured-attribution
+            scenario: test-only
           - workload: incremental-operators
             scenario: production
           - workload: incremental-switched-assembly
@@ -61,6 +65,8 @@ jobs:
           - workload: incremental-switched-replay-before-test
             scenario: production
           - workload: incremental-switched-two-workers
+            scenario: production
+          - workload: incremental-switched-captured-attribution
             scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}
