@@ -261,7 +261,7 @@ internal sealed class CompilerReplay : IDisposable
                          !File.Exists(Path.Combine(path, "v" + imports[0], "Custom.After.Microsoft.Common.targets")))));
     }
 
-    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation, bool standalone)
+    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation, bool standalone, Func<Task>? beforeCompilation, Action<string>? log)
     {
         Rejection = "The SDK did not write a compiler plan.";
         if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
@@ -295,7 +295,12 @@ internal sealed class CompilerReplay : IDisposable
         File.Delete(reference);
         File.Delete(symbols);
         Rejection = "Compiler replay failed to produce the expected outputs.";
+        if (beforeCompilation is not null)
+            await beforeCompilation();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments, standalone);
+        log?.Invoke(FormattableString.Invariant(
+            $"Switched compiler invocation: {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         if (compilation.ExitCode != 0 || !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
             return false;
         Rejection = "Compiler replay changed the production reference assembly.";

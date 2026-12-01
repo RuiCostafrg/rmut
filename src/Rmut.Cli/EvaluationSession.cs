@@ -32,6 +32,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool standaloneReplay;
     public int SwitchedWorkers { get; }
     private readonly bool replayBeforeBaselineTest;
+    private readonly bool overlapCacheValidation;
+    private Task<(long Finished, long HashStarted, long HashFinished, List<string> Messages)>? pendingCacheValidation;
+    private long cacheValidationStarted;
+    private long replayStarted;
+    private long replayPreparationFinished;
     private readonly bool directBaseline;
     private readonly bool directSwitchedTests;
     private BaselineTestPlan? directTestPlan;
@@ -61,6 +66,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         replayCompiler = options.ReplayCompiler;
         captureCacheAttribution = options.OutcomeCache?.CaptureAttribution == true;
+        overlapCacheValidation = options.OutcomeCache?.OverlapValidation == true;
         separateRestore = options.SeparateRestore;
         standaloneReplay = options.StandaloneReplay;
         SwitchedWorkers = options.SwitchedWorkers;
@@ -160,6 +166,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async Task<RunResult?> ValidateDeferredBaselineAsync(CancellationToken cancellation)
     {
+        await CompleteCacheValidationAsync();
         if (!baselinePending)
             return deferredBaseline;
 
@@ -193,7 +200,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     public Dictionary<string, RunResult>? ReuseSwitched(string[] ids) =>
-        selector is not null ? cache?.FindComplete(ids) : null;
+        selector is not null && pendingCacheValidation is null ? cache?.FindComplete(ids) : null;
 
     public void Remember(string key, RunResult result, bool switched = false)
     {
@@ -214,6 +221,35 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
         cache?.ReusedOutcomesStillValid(cancellation) ?? true;
+
+    private void LogCacheValidation(long started) => log?.Invoke(FormattableString.Invariant(
+        $"Outcome cache validation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+
+    private Task FinishReplayPreparationAsync()
+    {
+        replayPreparationFinished = Stopwatch.GetTimestamp();
+        return CompleteCacheValidationAsync();
+    }
+
+    private async Task CompleteCacheValidationAsync()
+    {
+        if (pendingCacheValidation is not { } pending)
+            return;
+
+        pendingCacheValidation = null;
+        var (finished, hashStarted, hashFinished, messages) = await pending;
+        foreach (var message in messages)
+            log?.Invoke(message);
+        log?.Invoke(FormattableString.Invariant(
+            $"Outcome cache validation: {Stopwatch.GetElapsedTime(cacheValidationStarted, finished).TotalSeconds:F6} s"));
+        if (replayPreparationFinished != 0 && hashFinished != 0)
+        {
+            var start = Math.Max(hashStarted, replayStarted);
+            var end = Math.Max(start, Math.Min(hashFinished, replayPreparationFinished));
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache replay preparation overlap: {Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} s"));
+        }
+    }
 
     private string InputPath(string path) => inputSnapshot?.Map(path) ?? path;
 
@@ -238,12 +274,37 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 replayCompilerSdk is { } sdk
                 ? await plan.TryReadCacheAttributionAsync(sdk, cancellation)
                 : null;
-            await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
-                baselineWorkspace.Map(InputPath(testProject)), production, targetPath,
-                switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null,
-                timeout, cancellation, cachedAttribution, log);
-            log?.Invoke(FormattableString.Invariant(
-                $"Outcome cache validation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            var precheckStarted = Stopwatch.GetTimestamp();
+            var overlap = overlapCacheValidation && baselinePending && cachedAttribution is not null &&
+                cache!.CanDeferMiss(snapshot.Root, cancellation);
+            if (overlapCacheValidation)
+                log?.Invoke(FormattableString.Invariant(
+                    $"Outcome cache precheck: {Stopwatch.GetElapsedTime(precheckStarted).TotalSeconds:F6} s"));
+            var baselineProject = baselineWorkspace.Map(InputPath(testProject));
+            var selectedAssembly = switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null;
+            if (overlap)
+            {
+                cacheValidationStarted = Stopwatch.GetTimestamp();
+                pendingCacheValidation = LoadDeferredAsync();
+            }
+            else
+            {
+                await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log);
+                LogCacheValidation(started);
+            }
+
+            async Task<(long Finished, long HashStarted, long HashFinished, List<string> Messages)> LoadDeferredAsync()
+            {
+                var messages = new List<string>();
+                long hashStarted = 0, hashFinished = 0;
+                // With captured attribution, LoadAsync reads the baseline outputs before yielding
+                // to the fingerprint task. Replay can then modify only its build workspace.
+                await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end));
+                return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
+            }
         }
         var files = new List<SourceFile>();
         originals.Clear();
@@ -290,6 +351,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             Workspace? staged = null;
             try
             {
+                if (pendingCacheValidation is not null)
+                    replayStarted = Stopwatch.GetTimestamp();
                 if (baselinePending)
                     original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
                 bool? replayed;
@@ -301,7 +364,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
                             file.Content, cancellation);
 
-                    replayed = await replay.TryBuildAsync(server, timeout, cancellation, standaloneReplay);
+                    replayed = await replay.TryBuildAsync(server, timeout, cancellation, standaloneReplay,
+                        pendingCacheValidation is null ? null : FinishReplayPreparationAsync, log);
                     CompilerReplayRejection = replay.Rejection;
                 }
                 finally
@@ -445,7 +509,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
-        await TryStopCompilerAsync();
+        try
+        {
+            await CompleteCacheValidationAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // A canceled fingerprint must finish before the snapshot is deleted.
+        }
+        finally
+        {
+            await TryStopCompilerAsync();
+        }
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
@@ -520,13 +595,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return new RunResult(Outcome.TimedOut, "Restore timed out.");
             if (restore.ExitCode != 0)
                 return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
-            remaining -= Stopwatch.GetElapsedTime(started);
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            log?.Invoke(FormattableString.Invariant($"Original baseline restore: {elapsed.TotalSeconds:F6} s"));
+            remaining -= elapsed;
             if (remaining <= TimeSpan.Zero)
                 return new RunResult(Outcome.TimedOut, "Baseline build timed out after restore.");
             arguments = [.. arguments, "--no-restore"];
         }
 
+        var buildStarted = Stopwatch.GetTimestamp();
         var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (capture is not null)
+            log?.Invoke(FormattableString.Invariant(
+                $"Original baseline build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
         if (!build.TimedOut && build.ExitCode == 0 && usedSeparateRestore)
             log?.Invoke("Separate baseline restore used.");
         if (build.TimedOut)

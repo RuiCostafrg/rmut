@@ -12,7 +12,7 @@ internal sealed record CacheAttribution(string SdkPath, string AssetsPath, strin
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? WorkspaceFingerprint = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -27,6 +27,7 @@ internal sealed class OutcomeCache
     private string? fingerprint;
     private string[] dependencies = [];
     private string? snapshotRoot;
+    private string? workspaceFingerprint;
     private string restoreGraph = "";
 
     private OutcomeCache(string path, string manifestPath, string root, string project, string testProject, string execution)
@@ -52,7 +53,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null)
+        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null, Action<long, long>? deferredHashTiming = null)
     {
         try
         {
@@ -101,7 +102,20 @@ internal sealed class OutcomeCache
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
             var hashStarted = Stopwatch.GetTimestamp();
-            var current = Fingerprint(snapshot, cancellation);
+            var current = deferredHashTiming is null
+                ? Fingerprint(snapshot, cancellation)
+                : await Task.Run(() =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        return Fingerprint(snapshot, cancellation);
+                    }
+                    finally
+                    {
+                        deferredHashTiming(started, Stopwatch.GetTimestamp());
+                    }
+                }, cancellation);
             log?.Invoke(FormattableString.Invariant(
                 $"Outcome cache fingerprint: {Stopwatch.GetElapsedTime(hashStarted).TotalSeconds:F6} s"));
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
@@ -116,19 +130,41 @@ internal sealed class OutcomeCache
             return;
         }
 
+        if (deferredHashTiming is null && ReadEntry() is { } entry && entry.Fingerprint == fingerprint)
+            previous = entry;
+    }
+
+    public bool CanDeferMiss(string snapshot, CancellationToken cancellation)
+    {
+        try
+        {
+            workspaceFingerprint = Fingerprint(snapshot, cancellation, workspaceOnly: true);
+            return ReadEntry() switch
+            {
+                null => true,
+                { WorkspaceFingerprint: { } prior } => prior != workspaceFingerprint,
+                _ => false
+            };
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return false;
+        }
+    }
+
+    private Entry? ReadEntry()
+    {
         try
         {
             var data = File.ReadAllBytes(path);
             if (data.Length <= 32 || !SHA256.HashData(data.AsSpan(32)).AsSpan().SequenceEqual(data.AsSpan(0, 32)))
-                return;
+                return null;
             var entry = JsonSerializer.Deserialize<Entry>(data.AsSpan(32));
-            if (entry?.Fingerprint == fingerprint && entry.Outcomes is not null &&
-                entry.Outcomes.Values.All(IsReusable))
-                previous = entry;
+            return entry?.Outcomes is { } outcomes && outcomes.Values.All(IsReusable) ? entry : null;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            // An incomplete or unreadable entry is a cache miss.
+            return null;
         }
     }
 
@@ -202,7 +238,7 @@ internal sealed class OutcomeCache
             if (!revalidated && Fingerprint(snapshotRoot!, cancellation) != fingerprint)
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, workspaceFingerprint));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -227,7 +263,7 @@ internal sealed class OutcomeCache
         }
     }
 
-    private string Fingerprint(string snapshot, CancellationToken cancellation)
+    private string Fingerprint(string snapshot, CancellationToken cancellation, bool workspaceOnly = false)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
@@ -267,6 +303,8 @@ internal sealed class OutcomeCache
         Add(RuntimeInformation.OSDescription);
         Add(RuntimeInformation.RuntimeIdentifier);
         AddTree("workspace", snapshot);
+        if (workspaceOnly)
+            return Convert.ToHexString(hash.GetHashAndReset());
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
                      .OrderBy(entry => (string)entry.Key, StringComparer.Ordinal))
         {
