@@ -10,13 +10,16 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string project;
     private readonly string framework;
     private readonly string testAssembly;
+    private readonly string testProject;
+    private readonly string? testProjectContents;
     private readonly string projectContents;
 
-    private CompilerReplay(string project, string framework, string testAssembly)
+    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution)
     {
         this.project = project;
         this.framework = framework;
         this.testAssembly = testAssembly;
+        this.testProject = testProject;
         var target = new XElement("Project",
             new XElement("Target", new XAttribute("Name", "RmutCaptureCompilerPlan"),
                 new XAttribute("AfterTargets", "CoreCompile"),
@@ -32,6 +35,16 @@ internal sealed class CompilerReplay : IDisposable
         try
         {
             projectContents = File.ReadAllText(project);
+            if (captureAttribution)
+            {
+                testProjectContents = File.ReadAllText(testProject);
+                target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestAttribution"),
+                    new XAttribute("AfterTargets", "CoreCompile"),
+                    new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                    new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureAttribution)"),
+                        new XAttribute("Lines", "$(MSBuildSDKsPath);$(ProjectAssetsFile);$(TargetPath)"),
+                        new XAttribute("Overwrite", "true"))));
+            }
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
         }
         catch
@@ -47,12 +60,16 @@ internal sealed class CompilerReplay : IDisposable
 
     private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
 
+    private string AttributionPath => Path.Combine(capture.FullName, "attribution.txt");
+
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
-        $"-p:RmutCaptureDiscovery={DiscoveryPath}"];
+        $"-p:RmutCaptureDiscovery={DiscoveryPath}",
+        .. (testProjectContents is null ? [] : new[] {
+            $"-p:RmutCaptureTestProject={testProject}", $"-p:RmutCaptureAttribution={AttributionPath}" })];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, out string? rejection)
     {
         rejection = "Project settings are outside the supported compiler replay scope.";
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
@@ -116,7 +133,7 @@ internal sealed class CompilerReplay : IDisposable
             if (expectedTest != testAssembly)
                 return null;
             rejection = null;
-            return new CompilerReplay(project, framework, testAssembly);
+            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {
@@ -185,6 +202,33 @@ internal sealed class CompilerReplay : IDisposable
                 return null;
 
             return new Discovery(entries[0], paths);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    public async Task<CacheAttribution?> TryReadCacheAttributionAsync(CompilerServer server,
+        CancellationToken cancellation)
+    {
+        if (testProjectContents is null)
+            return null;
+
+        try
+        {
+            if (HasBuildOverrides(testProject) || File.ReadAllText(testProject) != testProjectContents ||
+                !await HasSupportedImportsAsync(server, cancellation))
+                return null;
+
+            var entries = await File.ReadAllLinesAsync(AttributionPath, cancellation);
+            if (entries.Length != 3 || entries.Any(entry => !Path.IsPathFullyQualified(entry)) ||
+                !Path.GetFileName(entries[0]).Equals("Sdks", StringComparison.Ordinal) ||
+                Directory.GetParent(entries[0]) is not { } sdk || !server.IsSdkDirectory(sdk.FullName) ||
+                !Path.GetRelativePath(testAssembly, entries[2]).Equals(".", StringComparison.Ordinal))
+                return null;
+
+            return new CacheAttribution(entries[0], entries[1], entries[2]);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {

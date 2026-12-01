@@ -177,7 +177,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
-            excluded = {"--outcome-cache", "--cache-inputs"}
+            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution"}
             if spec.get("verify_outcome_reuse"):
                 excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
@@ -326,9 +326,15 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
-                timing = re.findall(r"^Outcome cache (validation|save): ([0-9.]+) s$",
+                timing = re.findall(r"^Outcome cache (validation|attribution|fingerprint|save): ([0-9.]+) s$",
                                     (directory / "tool.log").read_text(), re.M)
                 result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
+            if spec.get("require_captured_attribution") and not fresh:
+                result["captured_attribution"] = (
+                    "Captured cache attribution used." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["captured_attribution"]:
+                    raise ValueError("Rmut did not validate the captured cache attribution")
             if spec.get("require_two_worker_batches") and not fresh:
                 batches = (directory / "tool.log").read_text().splitlines().count("Switched batch: 2.")
                 result["two_worker_batches"] = batches
@@ -491,7 +497,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

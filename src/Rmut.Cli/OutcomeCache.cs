@@ -1,10 +1,13 @@
 using System.Collections;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Rmut.Cli;
+
+internal sealed record CacheAttribution(string SdkPath, string AssetsPath, string TestAssembly);
 
 internal sealed class OutcomeCache
 {
@@ -20,6 +23,7 @@ internal sealed class OutcomeCache
     private readonly Dictionary<string, Outcome> recorded = new(StringComparer.Ordinal);
     private Entry? previous;
     private bool reused;
+    private bool revalidated;
     private string? fingerprint;
     private string[] dependencies = [];
     private string? snapshotRoot;
@@ -48,7 +52,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation)
+        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null)
     {
         try
         {
@@ -58,22 +62,21 @@ internal sealed class OutcomeCache
                 manifest.ExternalInputs.Any(string.IsNullOrWhiteSpace))
                 return;
 
-            var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProject)!, timeout, cancellation,
-                "msbuild", baselineProject, "-nologo", "-getProperty:MSBuildSDKsPath",
-                "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
-            if (sdk.ExitCode != 0 || sdk.TimedOut)
+            var queryStarted = Stopwatch.GetTimestamp();
+            var attribution = captured ?? await EvaluateAttributionAsync(baselineProject, timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache attribution: {Stopwatch.GetElapsedTime(queryStarted).TotalSeconds:F6} s"));
+            if (attribution is null)
                 return;
 
-            using var evaluation = JsonDocument.Parse(sdk.Output);
-            var properties = evaluation.RootElement.GetProperty("Properties");
-            var sdkPath = properties.GetProperty("MSBuildSDKsPath").GetString()!;
+            var sdkPath = attribution.SdkPath;
             var install = Directory.GetParent(sdkPath)?.Parent?.Parent;
-            var assetsPath = properties.GetProperty("ProjectAssetsFile").GetString()!;
+            var assetsPath = attribution.AssetsPath;
             if (install is null || !Path.IsPathFullyQualified(assetsPath) ||
                 !Workspace.Contains(baselineRoot, assetsPath))
                 return;
 
-            var testAssembly = properties.GetProperty("TargetPath").GetString()!;
+            var testAssembly = attribution.TestAssembly;
             if (productionAssembly is null ||
                 !Path.IsPathFullyQualified(testAssembly) || !Path.IsPathFullyQualified(productionAssembly) ||
                 !Workspace.Contains(baselineRoot, testAssembly) || !Workspace.Contains(baselineRoot, productionAssembly) ||
@@ -97,11 +100,16 @@ internal sealed class OutcomeCache
                 Path.Combine(install.FullName, "packs"), Directory.GetParent(sdkPath)!.FullName,
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
+            var hashStarted = Stopwatch.GetTimestamp();
             var current = Fingerprint(snapshot, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache fingerprint: {Stopwatch.GetElapsedTime(hashStarted).TotalSeconds:F6} s"));
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
             fingerprint = current;
             snapshotRoot = snapshot;
+            if (captured is not null)
+                log?.Invoke("Captured cache attribution used.");
         }
         catch (Exception ex) when (Unavailable(ex))
         {
@@ -122,6 +130,21 @@ internal sealed class OutcomeCache
         {
             // An incomplete or unreadable entry is a cache miss.
         }
+    }
+
+    private static async Task<CacheAttribution?> EvaluateAttributionAsync(string project, TimeSpan timeout,
+        CancellationToken cancellation)
+    {
+        var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
+            "msbuild", project, "-nologo", "-getProperty:MSBuildSDKsPath",
+            "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
+        if (sdk.ExitCode != 0 || sdk.TimedOut)
+            return null;
+
+        using var evaluation = JsonDocument.Parse(sdk.Output);
+        var properties = evaluation.RootElement.GetProperty("Properties");
+        return new CacheAttribution(properties.GetProperty("MSBuildSDKsPath").GetString()!,
+            properties.GetProperty("ProjectAssetsFile").GetString()!, properties.GetProperty("TargetPath").GetString()!);
     }
 
     public Dictionary<string, RunResult>? FindComplete(string[] ids)
@@ -147,7 +170,11 @@ internal sealed class OutcomeCache
     {
         try
         {
-            return !reused || Fingerprint(snapshotRoot!, cancellation) == fingerprint;
+            if (!reused)
+                return true;
+
+            revalidated = Fingerprint(snapshotRoot!, cancellation) == fingerprint;
+            return revalidated;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
@@ -172,7 +199,7 @@ internal sealed class OutcomeCache
             if (previous is not null && previous.Outcomes.Count == recorded.Count &&
                 recorded.All(row => previous.Outcomes.TryGetValue(row.Key, out var outcome) && outcome == row.Value))
                 return;
-            if (Fingerprint(snapshotRoot!, cancellation) != fingerprint)
+            if (!revalidated && Fingerprint(snapshotRoot!, cancellation) != fingerprint)
                 return;
 
             var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded));

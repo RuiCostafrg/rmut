@@ -352,3 +352,20 @@ serial measured runs. These phases are outside the switched test batches
 and remain on the serial path. The timing blocks ran sequentially rather
 than interleaving worker configurations, so the results compare observed
 configurations on this VM.
+
+### Captured cache attribution
+
+The two-worker traces put cache validation at about 1.51 s and the final
+cache save step at about 0.88 s. The captured-attribution trial records
+the test-project query and the initial fingerprint separately. It captures
+the evaluated SDK path, restore graph path, and test assembly path during
+the guarded baseline build. The harness requires that capture in each seed
+and production-edit invocation. The usual SDK query is the fallback when
+capture cannot be attributed.
+
+Initial and final full-content checks still cover the same dependencies.
+A run that already revalidated a reused outcome shares that final fingerprint
+check with the immediately following save step. Atomic publication and the
+payload checksum are unchanged. The two-worker candidate and control use
+the same launcher, seeds, production patch, and independently rebuilt
+fresh controls. The hosted comparison is pending.

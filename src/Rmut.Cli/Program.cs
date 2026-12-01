@@ -2,7 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Rmut.Cli;
 
-const string usage = "Usage: rmut run --project PATH --test-project PATH [--json PATH] [--execution fresh|switched] [--switched-test-assembly RELATIVE_DLL] [--switched-compiler standalone|private-server-replay] [--switched-restore integrated|separate] [--switched-replay-process shared|standalone|before-baseline-test] [--switched-workers 1|2 --switched-tests-isolated true] [--outcome-cache PATH --cache-inputs PATH]";
+const string usage = "Usage: rmut run --project PATH --test-project PATH [--json PATH] [--execution fresh|switched] [--switched-test-assembly RELATIVE_DLL] [--switched-compiler standalone|private-server-replay] [--switched-restore integrated|separate] [--switched-replay-process shared|standalone|before-baseline-test] [--switched-workers 1|2 --switched-tests-isolated true] [--outcome-cache PATH --cache-inputs PATH] [--cache-attribution evaluate|capture]";
 if (args is ["--help"] or ["-h"] or ["run", "--help"])
 {
     Console.WriteLine(usage);
