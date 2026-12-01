@@ -38,6 +38,8 @@ jobs:
             scenario: unchanged
           - workload: incremental-switched-direct-baseline
             scenario: unchanged
+          - workload: incremental-switched-direct-tests
+            scenario: unchanged
           - workload: incremental-operators
             scenario: test-only
           - workload: incremental-switched-assembly
@@ -56,6 +58,8 @@ jobs:
             scenario: test-only
           - workload: incremental-switched-direct-baseline
             scenario: test-only
+          - workload: incremental-switched-direct-tests
+            scenario: test-only
           - workload: incremental-operators
             scenario: production
           - workload: incremental-switched-assembly
@@ -73,6 +77,8 @@ jobs:
           - workload: incremental-switched-captured-attribution
             scenario: production
           - workload: incremental-switched-direct-baseline
+            scenario: production
+          - workload: incremental-switched-direct-tests
             scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}
@@ -84,15 +90,15 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.x
-        if: matrix.workload != 'incremental-switched-direct-baseline'
+        if: ${{ !startsWith(matrix.workload, 'incremental-switched-direct-') }}
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        if: matrix.workload == 'incremental-switched-direct-baseline'
+        if: startsWith(matrix.workload, 'incremental-switched-direct-')
         with:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Verify the audited SDK is active
-        if: matrix.workload == 'incremental-switched-direct-baseline'
+        if: startsWith(matrix.workload, 'incremental-switched-direct-')
         run: test "$(dotnet --version)" = 10.0.404
       - name: Verify harness logic
         run: python3 -B -m unittest discover -s benchmarks -v

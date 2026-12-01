@@ -33,6 +33,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public int SwitchedWorkers { get; }
     private readonly bool replayBeforeBaselineTest;
     private readonly bool directBaseline;
+    private readonly bool directSwitchedTests;
+    private BaselineTestPlan? directTestPlan;
     private bool baselinePending;
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
@@ -64,9 +66,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         SwitchedWorkers = options.SwitchedWorkers;
         replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
         directBaseline = options.DirectBaseline;
+        directSwitchedTests = options.DirectSwitchedTests;
         var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
-        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
-            directBaseline ? $"{execution}:direct-baseline" : execution);
+        if (directSwitchedTests)
+            execution += ":direct-all";
+        else if (directBaseline)
+            execution += ":direct-baseline";
+        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -141,6 +147,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke("Guarded direct baseline used.");
         var started = Stopwatch.GetTimestamp();
         var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        if (directSwitchedTests && result.Outcome == Outcome.Passed)
+            directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
             $"Original baseline test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         return result;
@@ -388,7 +396,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id));
+            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
+                useDirectPlan: UsedCompilerReplay);
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
@@ -408,7 +417,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return false;
 
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-        return (await TestSwitchedAsync(template, control, cancellation)).Outcome == Outcome.Passed;
+        return (await TestSwitchedAsync(template, control, cancellation, useDirectPlan: true)).Outcome == Outcome.Passed;
     }
 
     public async Task<bool> TryStopCompilerAsync()
@@ -525,16 +534,29 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.ExitCode == 0 ? new RunResult(Outcome.Passed) : new RunResult(Outcome.BuildFailed, build.Diagnostics);
     }
 
-    private Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null)
+    private async Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false)
     {
         var privateProject = workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)));
         var privateAssembly = switchedTestAssembly is null ? null :
             workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly)));
         if (privateAssembly is not null && !File.Exists(privateAssembly))
-            return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
+            return new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy.");
 
-        return TestAsync(privateProject, cancellation, selection, privateAssembly);
+        BaselineTestPlan? direct = null;
+        if (useDirectPlan && directTestPlan is { } plan && privateAssembly is not null &&
+            File.Exists(Path.ChangeExtension(privateAssembly, ".deps.json")) &&
+            File.Exists(Path.ChangeExtension(privateAssembly, ".runtimeconfig.json")))
+        {
+            direct = plan with { Assembly = privateAssembly };
+            log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
+        }
+        var started = Stopwatch.GetTimestamp();
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct);
+        var stage = selection is null ? "control" : "mutant";
+        log?.Invoke(FormattableString.Invariant(
+            $"Switched {stage} test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return result;
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
@@ -551,7 +573,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         if (selection is { } selector)
-            arguments = [.. arguments, "--environment", $"{selector.Key}={selector.Value}"];
+            arguments = baseline is null
+                ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
+                : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
