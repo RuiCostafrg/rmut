@@ -269,9 +269,10 @@ still evaluates the full inventory before classifying it. It makes no
 runtime savings claim. The hosted comparison checks the raw differential
 and independently verifies the reported ignored IDs.
 
-For Stryker discovery, Rmut retries a rejected empty callable body or
+With block probes enabled, Rmut retries a rejected empty callable body or
 removed terminal throw with a default return when the compiler reports
-only CS0161. The original source edit, ID, build outcome and diagnostics
+only CS0161. Block retries require a successful guarded build, and any
+edit in a rejected mixed group is withheld. The original source edit, ID, build outcome and diagnostics
 remain in the report. The retry supplies the reported outcome only when
 the tests complete. An explicit VSTest host crash is reported separately
 from a deadline timeout, with the original runner outcome retained.

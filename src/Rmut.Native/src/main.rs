@@ -331,7 +331,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             };
             let mut raw_outcome = None;
             let mut raw_details = None;
-            if sources.stryker_discovery
+            if sources.block_probe_selector.is_some()
+                && (!mutant.is_block() || compiled.contains(&mutant.id))
+                && !uncertain.contains(&mutant.id)
                 && matches!(result.outcome, Outcome::BuildFailed)
                 && result.details.as_deref().is_some_and(only_missing_return)
             {
