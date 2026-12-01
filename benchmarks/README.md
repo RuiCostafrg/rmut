@@ -405,3 +405,21 @@ validated compiler-replay output in private test workspaces. The harness
 requires direct-launch markers for every executed switched test and records
 control and mutant process durations in the seed and measured stages.
 Fresh parity, invalidation, and performance results are pending.
+
+### Cache fingerprint overlap on known misses
+
+The `incremental-switched-cache-overlap` workload uses the same direct
+launchers, workers, and production edit as the direct-tests control.
+A workspace fingerprint can rule out a cache hit before hashing the
+rest of the declared inputs. A missing or unreadable cache can also
+take this path. Entries without the workspace fingerprint retain
+the serial validation path.
+
+The full initial fingerprint runs alongside instrumentation and replay
+preparation on a known miss. The runner joins it before invoking the
+compiler, which can read mutable dependencies. It still checks the full
+fingerprint after evaluation before publishing the replacement entry.
+Complete hits retain the serial checks around original baseline testing.
+The harness records the intersection of the fingerprint and replay
+preparation intervals. The paired run and separate phase diagnostic
+will show whether the overlap moves the end-to-end result.

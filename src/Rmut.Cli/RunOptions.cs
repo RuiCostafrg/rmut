@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Rmut.Cli;
 
-internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, bool CaptureAttribution = false);
+internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, bool CaptureAttribution = false, bool OverlapValidation = false);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
@@ -17,7 +17,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -68,13 +68,18 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (attribution == "capture" && (cache is null || compiler != "private-server-replay")))
             return false;
 
+        var validation = paths.GetValueOrDefault("--cache-validation", "serial");
+        if (validation is not ("serial" or "overlap") ||
+            (validation == "overlap" && (attribution != "capture" || replayProcess != "before-baseline-test")))
+            return false;
+
         var baseline = paths.GetValueOrDefault("--switched-baseline", "project");
         if (baseline is not ("project" or "direct" or "direct-all") ||
             (baseline != "project" && compiler != "private-server-replay"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
-            cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture"), compiler == "private-server-replay",
+            cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all");
         return true;

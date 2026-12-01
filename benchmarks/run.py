@@ -177,7 +177,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
-            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution"}
+            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse"):
                 excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
@@ -326,7 +326,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
-                timing = re.findall(r"^Outcome cache (validation|attribution|fingerprint|save): ([0-9.]+) s$",
+                timing = re.findall(r"^Outcome cache (validation|attribution|fingerprint|precheck|save): ([0-9.]+) s$",
                                     (directory / "tool.log").read_text(), re.M)
                 result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
             if spec.get("require_captured_attribution") and not fresh:
@@ -345,6 +345,19 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not result["direct_baseline"]:
                     raise ValueError("Rmut did not use the guarded direct original baseline; see tool.log")
             log = (directory / "tool.log").read_text().splitlines()
+            overlap = [float(match[1]) for line in log
+                       if (match := re.fullmatch(r"Outcome cache replay preparation overlap: ([0-9.]+) s", line))]
+            if overlap:
+                result["cache_replay_overlap_seconds"] = overlap[-1]
+            if spec.get("verify_cache_overlap") and not fresh:
+                if hits and overlap:
+                    raise ValueError("Rmut deferred validation despite reusing outcomes")
+                if not hits and not overlap:
+                    raise ValueError("Rmut did not record deferred cache validation; see tool.log")
+            phases = [match.groups() for line in log if (match := re.fullmatch(
+                r"(Original baseline restore|Original baseline build|Switched compiler invocation): ([0-9.]+) s", line))]
+            if phases:
+                result["build_phase_seconds"] = {phase: float(seconds) for phase, seconds in phases}
             switched_times = [match.groups() for line in log
                               if (match := re.fullmatch(r"Switched (control|mutant) test: ([0-9.]+) s", line))]
             if switched_times:
@@ -520,7 +533,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
