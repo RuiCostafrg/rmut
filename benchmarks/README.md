@@ -378,5 +378,15 @@ and replay-before-baseline ordering as `incremental-switched-captured-attributio
 The original test launcher is the experimental variable. The benchmark
 requires the guarded direct launcher in both Rmut seed and measured runs
 and records original baseline test time for each arm. Each arm retains
-independent fresh outcome checks. Production-edit timings and gate
-results are pending.
+independent fresh outcome checks. The [hosted production-edit run](https://github.com/RuiCostafrg/rmut/actions/runs/46594269470)
+verified five equivalent measured pairs per arm with five mutants and zero
+outcomes reused by either tool. The direct original test took a median
+0.600 s (0.586–0.612 s) versus 0.927 s (0.921–1.708 s) for the project
+launcher in the measured stage. Seed medians were 1.364 s and 1.691 s.
+
+The candidate's median paired Rmut/Stryker ratios were 0.612 elapsed,
+0.668 peak memory, and 0.695 CPU. The control recorded 0.648, 0.667,
+and 0.728. Both passed memory and CPU and missed the 0.500 elapsed
+target. The arms ran in successive blocks on the same VM, so the
+baseline-stage timings isolate the change more closely than the
+end-to-end arm medians.
