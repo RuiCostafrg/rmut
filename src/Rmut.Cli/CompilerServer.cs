@@ -4,6 +4,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 {
     private readonly string pipe = $"rmut-{Guid.NewGuid():N}";
 
+    public string PipeName => pipe;
+
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
         $"-p:SharedCompilationId={pipe}"];
 

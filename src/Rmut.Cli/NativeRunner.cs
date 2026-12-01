@@ -147,7 +147,11 @@ internal static class NativeRunner
                         await ReplyAsync(results);
                         break;
                     case CompileBlockProbe probe when (uint)probe.Index < (uint)sourceCount && probe.Content is not null:
-                        await ReplyAsync(await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation));
+                        var previousPipe = session.BlockProbeCompilerPipe;
+                        var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
+                        if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
+                            log($"Block probe compiler pipe: {pipe}");
+                        await ReplyAsync(probeResult);
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:

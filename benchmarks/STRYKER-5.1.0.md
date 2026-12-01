@@ -201,6 +201,14 @@ with one group. On a compiler rejection, Rmut splits the group and rebuilds
 both subsets. Logs retain every group, its stable IDs, and its diagnostics.
 Fresh or switched evaluation still produces the regular per-edit outcomes.
 
+Probes are optional for ordinary mutation evaluation and required when collecting
+the independent block classification. `--block-probes compile-private-server`
+runs the same isolated SDK builds using a private compiler server for supported
+projects. Unsupported inputs or uncertain build results use the ordinary probe.
+The hosted probe comparison verifies the complete group classifications and all
+raw mutation outcomes before interpreting the wall, CPU, and peak memory
+measurements. The probes-off measurement is a separate workload.
+
 The probe does not consume Stryker data. Its compilation result is evidence
 for the guard shape being tried, and it does not yet authorize ignoring a
 block. Stryker also changes method epilogues and compiles expression edits

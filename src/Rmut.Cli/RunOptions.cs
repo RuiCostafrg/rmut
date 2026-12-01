@@ -7,7 +7,7 @@ internal enum BaselineBuildMode { Default, SeparateRestore }
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
     BaselineBuildMode BaselineBuild = BaselineBuildMode.Default, bool ReplayCompiler = false,
-    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false)
+    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false, bool UseBlockProbeCompilerServer = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -42,7 +42,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var blockProbes = paths.GetValueOrDefault("--block-probes", "off");
-        if (blockProbes is not ("off" or "compile") || (blockProbes == "compile" && discovery != "stryker"))
+        if (blockProbes is not ("off" or "compile" or "compile-private-server") || (blockProbes != "off" && discovery != "stryker"))
             return false;
 
         if (execution == "switched-incremental" && assembly is null)
@@ -73,7 +73,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,
             execution == "switched-incremental", workers == "2" ? 2 : 1, compiler != "standalone", baselineBuild.Value, compiler == "private-server-replay",
-            discovery == "stryker", blockProbes == "compile", freshBuild != "clean", freshBuild == "incremental-private-server");
+            discovery == "stryker", blockProbes != "off", freshBuild != "clean", freshBuild == "incremental-private-server",
+            blockProbes == "compile-private-server");
         return true;
     }
 }

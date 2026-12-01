@@ -39,6 +39,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private readonly bool strykerDiscovery;
     private readonly string? blockProbeSelector;
+    private bool initializeBlockProbeCompiler;
+    private CompilerServer? blockProbeCompiler;
+    private byte[]? blockProbeInputs;
+    public string? BlockProbeCompilerPipe => blockProbeCompiler?.PipeName;
     private Workspace? switchedWorkspace;
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
@@ -66,6 +70,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
+        initializeBlockProbeCompiler = options.UseBlockProbeCompilerServer;
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         initializeFreshBuild = options.ReuseFreshBuild;
@@ -147,14 +152,90 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         try
         {
+            if (initializeBlockProbeCompiler)
+            {
+                initializeBlockProbeCompiler = false;
+                await InitializeBlockProbeCompilerAsync(cancellation);
+            }
+
             using var workspace = new Workspace(root, cancellation);
+            var privateTest = workspace.Map(testProject);
+            var guardedCompiler = CanUseBlockProbeCompiler(workspace, privateTest, cancellation);
             await File.WriteAllTextAsync(workspace.Map(originals[index]), content, cancellation);
-            return await BuildAsync(workspace.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+            if (guardedCompiler is { } server)
+            {
+                try
+                {
+                    var build = await BuildAsync(privateTest, cancellation, rejectFrameworkTypeConflicts: true, server: server);
+                    if (build.Outcome == Outcome.Passed || IsCompilerRejection(build))
+                        return build;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+                {
+                    // Retry below in a clean workspace.
+                }
+
+                // Do not reuse the output of a build whose classification is uncertain.
+                using var clean = new Workspace(root, cancellation);
+                await File.WriteAllTextAsync(clean.Map(originals[index]), content, cancellation);
+                return await BuildAsync(clean.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+            }
+
+            return await BuildAsync(privateTest, cancellation, rejectFrameworkTypeConflicts: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return new RunResult(Outcome.RunnerError, ex.Message);
         }
+    }
+
+    private CompilerServer? CanUseBlockProbeCompiler(Workspace workspace, string privateTest, CancellationToken cancellation)
+    {
+        try
+        {
+            return blockProbeCompiler is { } server && blockProbeInputs is { } inputs &&
+                inputs.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(root, cancellation)) &&
+                FreshBuildSnapshot.UnsupportedInputs(workspace.Root, workspace.Map(project), privateTest) is null &&
+                !server.HasSdkCommonTargetsHook() && server.FindSdkEnvironmentOverride() is null
+                ? server : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
+            or XmlException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private async Task InitializeBlockProbeCompilerAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            if (FreshBuildSnapshot.UnsupportedInputs(root, project, testProject) is not null)
+                return;
+
+            var sdk = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(baselineWorkspace.Map(testProject))!,
+                timeout, cancellation);
+            if (sdk is null || sdk.HasSdkCommonTargetsHook() || sdk.FindSdkEnvironmentOverride() is not null)
+                return;
+
+            blockProbeInputs = FreshBuildSnapshot.Fingerprint(root, cancellation);
+            blockProbeCompiler = sdk;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
+            or XmlException or ArgumentException)
+        {
+            // The ordinary probe uses the build inputs as authored.
+        }
+    }
+
+    private static bool IsCompilerRejection(RunResult build)
+    {
+        if (build.Outcome != Outcome.BuildFailed || build.Details is not { } details)
+            return false;
+        var errors = details.Split('\n').Where(line => line.StartsWith("error ", StringComparison.Ordinal)
+            || line.Contains(": error ", StringComparison.Ordinal)).ToArray();
+        return errors.Length > 0 && errors.All(line =>
+            System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:^|:\s+)error CS\d+:"));
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
@@ -484,6 +565,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replay = compilerReplay;
         using var fresh = freshBuildSnapshot;
         await using var freshCompiler = freshCompilerServer;
+        await using var probeCompiler = blockProbeCompiler;
         try
         {
             await StopCompilerServerAsync();
