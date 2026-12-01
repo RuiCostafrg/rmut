@@ -147,7 +147,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                   await replay.TryReadCacheAttributionAsync(server, cancellation) != cachedAttribution)))
             {
                 RetryWithFreshExecution = true;
-                deferredBaseline = new RunResult(Outcome.RunnerError, "Baseline tests changed the captured source inputs.");
+                deferredBaseline = new RunResult(Outcome.RunnerError, "Baseline tests changed captured source inputs or cache attribution.");
             }
         }
 
