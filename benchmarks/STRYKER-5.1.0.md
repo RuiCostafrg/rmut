@@ -150,3 +150,10 @@ to `RegularExpressionValidator.cs`, the shared operator set, and the 15
 upstream tests in `RegularExpressionValidatorTests`. The full project is
 still compiled. Raw reports retain Stryker exclusions. The differential
 omits explicit file and operator exclusions for this scoped run.
+
+The first scoped run kept the original test project and passed an identical
+VSTest filter. Rmut ran 15 tests and killed all three edits. Stryker aborted
+its filtered baseline without a report. The scoped workload now links the
+unchanged test class and four upstream helpers into a dedicated test project.
+Both tools discover the same test assembly without a runtime filter.
+[First scoped run](https://github.com/RuiCostafrg/rmut/actions/runs/46639621815)

@@ -17,7 +17,6 @@ internal sealed class EvaluationSession : IDisposable
     private readonly string root;
     private readonly string? switchedTestAssembly;
     private readonly string? mutateFile;
-    private readonly string? testFilter;
     private readonly Workspace baselineWorkspace;
     private readonly TimeSpan timeout;
     private readonly string compilerCapture;
@@ -31,7 +30,6 @@ internal sealed class EvaluationSession : IDisposable
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
         mutateFile = options.MutateFile is null ? null : Path.GetFullPath(options.MutateFile);
-        testFilter = options.TestFilter;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
             var testDirectory = Path.GetDirectoryName(testProject)!;
@@ -248,8 +246,6 @@ internal sealed class EvaluationSession : IDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
-        if (testFilter is not null)
-            arguments = [.. arguments, "--filter", testFilter];
         if (selection is { } selector)
             arguments = [.. arguments, "--environment", $"{selector.Key}={selector.Value}"];
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, arguments);

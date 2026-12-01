@@ -87,11 +87,11 @@ jobs:
 
   real-projects:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (matrix.workload == 'fluent-validation' || matrix.workload == 'fluent-validation-11.12.0') && 250 || 55 }}
+    timeout-minutes: ${{ matrix.workload == 'fluent-validation' && 250 || 55 }}
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum, fluent-validation, fluent-validation-11.12.0, fluent-validation-11.12.0-regex-validator]
+        workload: [smart-enum, fluent-validation, fluent-validation-11.12.0-regex-validator]
     env:
       WORKLOAD: ${{ matrix.workload }}
     steps:
@@ -147,7 +147,7 @@ jobs:
           results="$RUNNER_TEMP/result"
           status=0
           timeout=1200
-          if [ "$WORKLOAD" = fluent-validation ] || [ "$WORKLOAD" = fluent-validation-11.12.0 ]; then
+          if [ "$WORKLOAD" = fluent-validation ]; then
             timeout=7200
           fi
           python3 -B benchmarks/run.py compare "$WORKLOAD" \
