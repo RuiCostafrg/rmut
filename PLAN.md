@@ -12,6 +12,17 @@ Use a frozen corpus of small and large real projects plus conformance fixtures. 
 
 For each agreed workload, require median elapsed time at most 0.50 times Stryker.NET, peak process-tree memory at most 0.80 times, and total user plus system CPU seconds at most 0.80 times. Use isolated Linux cgroups for peak memory and CPU accounting including short-lived child processes. Record average CPU utilization separately. Report an inconclusive result if noise crosses a gate. These are release targets pending measurement.
 
+## Performance evidence
+
+The figures below are median paired Rmut/Stryker.NET 5.1.0 ratios. Each hosted Linux x64 run used two workers, one warmup pair and five measured pairs. The harness compared individual mutant outcomes and measured the whole process tree.
+
+| Workload | Elapsed | CPU seconds | Peak memory | Result |
+| --- | ---: | ---: | ---: | --- |
+| [Clean five-mutant xUnit fixture, guarded direct baseline](https://github.com/RuiCostafrg/rmut/actions/runs/46510266007) | 0.478 | 0.547 | 0.609 | All five pairs met all three gates. |
+| [Incremental fixture, two matched workers](https://github.com/RuiCostafrg/rmut/actions/runs/46432104555) | 0.707 | 0.717 | 0.649 | All five pairs exceeded the elapsed target. CPU and memory passed. |
+
+The clean fixture exercises an opt-in execution path. A release claim still requires matched clean and incremental evidence on representative upstream code. On SmartEnum, compare each mutant with Stryker after verifying switched execution against isolated fresh execution. On FluentValidation, track failures to compile the upstream comparator separately from performance measurements.
+
 ## Next implementation tasks
 
 1. Build a Rust vertical slice that discovers mutations and drives the existing fixture through the installed NuGet tool. Check per-mutant outcomes against the managed reference and ship the native executable for each validated runtime.
