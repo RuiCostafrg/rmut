@@ -268,7 +268,8 @@ public sealed class MutationRunnerTests
             Assert.Equal(fresh.Mutants.Select(Identity), incremental.Mutants.Select(Identity));
             Assert.Equal(3, incremental.Mutants.Count);
             Assert.All(incremental.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
-            Assert.Equal(2, reused);
+            Assert.True(reused == 2, string.Join(Environment.NewLine, log.Where(line =>
+                line.StartsWith("Fresh incremental", StringComparison.Ordinal))));
             Assert.Contains("Fresh incremental build skipped: authored inputs changed.", log);
         }
         finally

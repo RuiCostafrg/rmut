@@ -48,7 +48,7 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
         return hash.GetHashAndReset();
     }
 
-    public static bool HasSupportedInputs(string root, string project, string testProject)
+    public static string? UnsupportedInputs(string root, string project, string testProject)
     {
         var overrides = new[] { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
             "Directory.Build.rsp", "MSBuild.rsp", "global.json" };
@@ -56,15 +56,14 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
             "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps", "CustomBeforeDirectoryBuildProps",
             "CustomAfterDirectoryBuildProps", "CustomBeforeDirectoryBuildTargets", "CustomAfterDirectoryBuildTargets",
             "DirectoryBuildPropsPath", "DirectoryBuildTargetsPath", "DirectoryPackagesPropsPath",
-            "MSBuildUserExtensionsPath", "MSBuildProjectExtensionsPath", "MSBuildExtensionsPath",
-            "MSBuildSDKsPath", "CscToolPath", "CscToolExe" };
-        if (environmentOverrides.Any(name => Environment.GetEnvironmentVariable(name) is not null))
-            return false;
+            "MSBuildUserExtensionsPath", "MSBuildProjectExtensionsPath", "CscToolPath", "CscToolExe" };
+        if (environmentOverrides.FirstOrDefault(name => Environment.GetEnvironmentVariable(name) is not null) is { } environmentOverride)
+            return $"MSBuild environment override {environmentOverride}.";
 
         for (var parent = Directory.GetParent(root); parent is not null; parent = parent.Parent)
         {
-            if (overrides.Any(name => File.Exists(Path.Combine(parent.FullName, name))))
-                return false;
+            if (overrides.FirstOrDefault(name => File.Exists(Path.Combine(parent.FullName, name))) is { } inherited)
+                return $"Inherited build input {inherited} outside the workspace.";
         }
 
         foreach (var file in Workspace.InputFiles(root))
@@ -73,23 +72,25 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
             if (name is "Directory.Build.props" or "Directory.Packages.props")
             {
                 if (!IsDeclarative(XDocument.Load(file).Root, projectFile: false))
-                    return false;
+                    return $"Unsupported declarations in {Path.GetRelativePath(root, file)}.";
             }
             else if (overrides.Contains(name, StringComparer.OrdinalIgnoreCase))
             {
-                return false;
+                return $"Unsupported build input {Path.GetRelativePath(root, file)}.";
             }
         }
 
         var production = XDocument.Load(project).Root;
         var tests = XDocument.Load(testProject).Root;
-        if (!IsDeclarative(production, projectFile: true) || !IsDeclarative(tests, projectFile: true)
-            || production!.Descendants("ProjectReference").Any())
-            return false;
+        if (!IsDeclarative(production, projectFile: true) || production!.Descendants("ProjectReference").Any())
+            return $"Unsupported production project declarations in {Path.GetRelativePath(root, project)}.";
+        if (!IsDeclarative(tests, projectFile: true))
+            return $"Unsupported test project declarations in {Path.GetRelativePath(root, testProject)}.";
         var references = tests!.Descendants("ProjectReference").ToArray();
         return references.Length == 1 && !references[0].HasElements && references[0].Attributes().Count() == 1
             && (string?)references[0].Attribute("Include") is { } include
-            && Path.GetFullPath(include.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(testProject)!) == project;
+            && Path.GetFullPath(include.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(testProject)!) == project
+            ? null : "The test project must have one direct reference to the production project.";
     }
 
     private static bool IsDeclarative(XElement? document, bool projectFile)
@@ -109,7 +110,8 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
                     && (item.Name.LocalName is not ("PackageReference" or "GlobalPackageReference")
                         || (string?)item.Attribute("Include") is "Microsoft.NET.Test.Sdk" or "xunit"
                             or "xunit.runner.visualstudio" or "FluentAssertions" or "coverlet.collector"
-                            or "coverlet.msbuild" or "Microsoft.SourceLink.GitHub" or "SonarAnalyzer.CSharp")),
+                            or "coverlet.msbuild" or "Microsoft.SourceLink.GitHub" or "SonarAnalyzer.CSharp"
+                            or "System.ComponentModel.Annotations")),
                 _ => false
             });
     }

@@ -187,9 +187,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         Workspace? workspace = null;
         try
         {
-            if (!FreshBuildSnapshot.HasSupportedInputs(root, project, testProject))
+            if (FreshBuildSnapshot.UnsupportedInputs(root, project, testProject) is { } rejection)
             {
-                FreshBuildDiagnostic = "Fresh incremental build skipped: unsupported build inputs.";
+                FreshBuildDiagnostic = $"Fresh incremental build skipped: {rejection}";
                 return null;
             }
 
@@ -200,8 +200,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             var privateProject = workspace.Map(project);
             var privateTest = workspace.Map(testProject);
-            if (!FreshBuildSnapshot.HasSupportedInputs(workspace.Root, privateProject, privateTest))
+            if (FreshBuildSnapshot.UnsupportedInputs(workspace.Root, privateProject, privateTest) is { } privateRejection)
+            {
+                FreshBuildDiagnostic = $"Fresh incremental build skipped: {privateRejection}";
                 return null;
+            }
+
+            // Resolve the installed SDK without launching a compiler server.
+            var sdk = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateTest)!, timeout, cancellation);
+            if (sdk is null || sdk.HasSdkCommonTargetsHook() || sdk.FindSdkEnvironmentOverride() is not null)
+            {
+                FreshBuildDiagnostic = "Fresh incremental build skipped: unverified SDK paths or hooks.";
+                return null;
+            }
             var build = await BuildAsync(privateTest, cancellation);
             if (build.Outcome != Outcome.Passed ||
                 !fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(workspace.Root, cancellation)))
