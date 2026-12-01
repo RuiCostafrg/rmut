@@ -125,3 +125,18 @@ reproduced the standalone failure and captured the same failure on pinned
 FluentValidation. Rmut passed its baseline and logged outcomes for 202
 mutants before the 50-minute harness deadline. The workflow now allows two
 hours per tool on FluentValidation to capture the slower fresh-build run.
+
+### FluentValidation 11.12.0
+
+The separately named `fluent-validation-11.12.0` workload uses the exact
+source revision named in the published
+[11.12.0 NuGet package](https://www.nuget.org/packages/FluentValidation/11.12.0).
+This release has no Zomp dependency. The
+[upstream changelog](https://github.com/FluentValidation/FluentValidation/blob/ffdfb3f9ff86a3ea75134fef01c17e195de29795/Changelog.txt)
+records the release, and the 12.0.0 release introduced Zomp.
+
+The harness patch selects a single .NET 8 build, uses the .NET 10 SDK for
+Rmut's compiler-input capture, and adds a direct reference so Stryker selects
+the production project. It preserves all production C# and upstream test
+sources. The run covers the full production project and upstream test suite.
+It remains comparison-only pending per-mutant equivalence.
