@@ -1,0 +1,62 @@
+name: FluentValidation full discovery inventory
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/fluentvalidation-inventory.yml'
+      - 'benchmarks/full_inventory.*'
+
+permissions:
+  contents: read
+
+jobs:
+  full-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Fetch pinned FluentValidation and Rust discovery revisions
+        run: |
+          git init -q "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/FluentValidation/FluentValidation.git ffdfb3f9ff86a3ea75134fef01c17e195de29795
+          git fetch --depth=1 origin 42fdca24a2283dea600f66509d1cc0d2ba41baea
+      - name: Install stock Stryker and diagnostic Rmut
+        run: |
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          # Combine the evaluated compiler inputs with the expanded SmartEnum parser.
+          git show 42fdca24:src/Rmut.Native/src/discovery.rs > src/Rmut.Native/src/discovery.rs
+          python3 - <<'PY'
+          from pathlib import Path
+
+          path = Path("src/Rmut.Native/src/discovery.rs")
+          source = path.read_text()
+          signature = "    source: &'a str,\n    stryker: bool,\n"
+          assert source.count(signature) == source.count(".parse(source, None)") == 1
+          source = source.replace(signature, signature.replace("    stryker:", "    active_source: &str,\n    stryker:"))
+          path.write_text(source.replace(".parse(source, None)", ".parse(active_source, None)"))
+          PY
+          cp benchmarks/full_inventory.rs src/Rmut.Native/src/main.rs
+          dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-inventory --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-inventory --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+      - name: Capture the full pre-execution inventories
+        run: |
+          python3 -B benchmarks/full_inventory.py \
+            --checkout "$RUNNER_TEMP/upstream" --output "$RUNNER_TEMP/full-inventory" \
+            --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut"
+          python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print({k:d[k] for k in ("workload","stryker","rmut","matched")}); assert d["stryker"] == 5315' "$RUNNER_TEMP/full-inventory/differential.json"
+      - name: Save inventories and diagnostic logs
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: fluent-validation-11.12.0-full-inventory
+          path: |
+            ${{ runner.temp }}/full-inventory/*.json
+            ${{ runner.temp }}/full-inventory/*.log
+            ${{ runner.temp }}/full-inventory/reports/*.html
