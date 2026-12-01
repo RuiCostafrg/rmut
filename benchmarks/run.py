@@ -220,7 +220,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
             if seed:
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
-            records = stryker_records(data, workspace, spec["project"])
+            exclusions = ()
+            if spec.get("stryker_config", {}).get("mutate") and spec.get("shared_operators"):
+                exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
+            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)

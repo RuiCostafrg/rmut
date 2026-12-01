@@ -67,7 +67,7 @@ def relative_path(path, root, project):
     return (Path(project).parent / path).as_posix()
 
 
-def stryker_records(report, root, project):
+def stryker_records(report, root, project, *, configured_exclusions=()):
     records = {}
     for filename, file in report["files"].items():
         path = relative_path(filename, root, project)
@@ -78,6 +78,8 @@ def stryker_records(report, root, project):
         if mutants and (root / path).read_bytes().decode("utf-8-sig") != source:
             raise ValueError(f"Stryker report source differs from the workspace: {path}")
         for mutant in mutants:
+            if mutant["status"] == "Ignored" and mutant.get("statusReason") in configured_exclusions:
+                continue
             start = source_offset(source, mutant["location"]["start"])
             end = source_offset(source, mutant["location"]["end"])
             if end < start:

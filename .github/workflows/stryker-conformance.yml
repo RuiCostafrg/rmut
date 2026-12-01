@@ -87,11 +87,11 @@ jobs:
 
   real-projects:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.workload != 'smart-enum' && 250 || 55 }}
+    timeout-minutes: ${{ (matrix.workload == 'fluent-validation' || matrix.workload == 'fluent-validation-11.12.0') && 250 || 55 }}
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum, fluent-validation, fluent-validation-11.12.0]
+        workload: [smart-enum, fluent-validation, fluent-validation-11.12.0, fluent-validation-11.12.0-regex-validator]
     env:
       WORKLOAD: ${{ matrix.workload }}
     steps:
@@ -102,7 +102,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        if: matrix.workload == 'fluent-validation-11.12.0'
+        if: startsWith(matrix.workload, 'fluent-validation-11.12.0')
         with:
           dotnet-version: 8.0.x
       - name: Fetch pinned source
@@ -147,7 +147,7 @@ jobs:
           results="$RUNNER_TEMP/result"
           status=0
           timeout=1200
-          if [ "$WORKLOAD" != smart-enum ]; then
+          if [ "$WORKLOAD" = fluent-validation ] || [ "$WORKLOAD" = fluent-validation-11.12.0 ]; then
             timeout=7200
           fi
           python3 -B benchmarks/run.py compare "$WORKLOAD" \

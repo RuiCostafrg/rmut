@@ -16,6 +16,8 @@ internal sealed class EvaluationSession : IDisposable
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
+    private readonly string? mutateFile;
+    private readonly string? testFilter;
     private readonly Workspace baselineWorkspace;
     private readonly TimeSpan timeout;
     private readonly string compilerCapture;
@@ -28,6 +30,8 @@ internal sealed class EvaluationSession : IDisposable
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
+        mutateFile = options.MutateFile is null ? null : Path.GetFullPath(options.MutateFile);
+        testFilter = options.TestFilter;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
             var testDirectory = Path.GetDirectoryName(testProject)!;
@@ -67,7 +71,9 @@ internal sealed class EvaluationSession : IDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (!File.Exists(originalPath))
+            if ((mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) ||
+                !File.Exists(originalPath))
                 continue;
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
@@ -81,6 +87,8 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content, SourceProjection.ActiveText(content, syntax)));
         }
 
+        if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
+            result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
         return new SourceList(result, files, selector);
     }
 
@@ -240,6 +248,8 @@ internal sealed class EvaluationSession : IDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (testFilter is not null)
+            arguments = [.. arguments, "--filter", testFilter];
         if (selection is { } selector)
             arguments = [.. arguments, "--environment", $"{selector.Key}={selector.Value}"];
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, arguments);

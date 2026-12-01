@@ -140,3 +140,13 @@ Rmut's compiler-input capture, and adds a direct reference so Stryker selects
 the production project. It preserves all production C# and upstream test
 sources. The run covers the full production project and upstream test suite.
 It remains comparison-only pending per-mutant equivalence.
+
+The full-release run exceeded the two-hour limit per tool. Stryker enumerated
+5,315 mutants, and Rmut logged 400 outcomes before the timeout. Neither
+completed a report.
+
+The separate `fluent-validation-11.12.0-regex-validator` run limits both tools
+to `RegularExpressionValidator.cs`, the shared operator set, and the 15
+upstream tests in `RegularExpressionValidatorTests`. The full project is
+still compiled. Raw reports retain Stryker exclusions. The differential
+omits explicit file and operator exclusions for this scoped run.
