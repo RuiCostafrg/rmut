@@ -20,6 +20,10 @@ pub struct Mutation<'a> {
 }
 
 impl Mutation<'_> {
+    pub fn contains(&self, other: &Self) -> bool {
+        self.start <= other.start && other.end <= self.end && self.id != other.id
+    }
+
     pub fn is_block(&self) -> bool {
         self.block
     }

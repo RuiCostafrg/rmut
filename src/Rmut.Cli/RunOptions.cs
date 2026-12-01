@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Rmut.Cli;
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
-    string? SwitchedTestAssembly = null, bool StrykerDiscovery = false, bool ProbeBlocks = false)
+    string? SwitchedTestAssembly = null, bool StrykerDiscovery = false, bool ProbeBlocks = false, bool IgnoreBlocks = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -38,11 +38,11 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var blockProbes = paths.GetValueOrDefault("--block-probes", "off");
-        if (blockProbes is not ("off" or "compile") || (blockProbes == "compile" && discovery != "stryker"))
+        if (blockProbes is not ("off" or "compile" or "ignore") || (blockProbes != "off" && discovery != "stryker"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
-            discovery == "stryker", blockProbes == "compile");
+            discovery == "stryker", blockProbes != "off", blockProbes == "ignore");
         return true;
     }
 }

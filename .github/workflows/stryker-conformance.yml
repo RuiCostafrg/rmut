@@ -175,6 +175,7 @@ jobs:
           corroborated = {row["rmut_edit"]["id"] for row in evidence["outcome_differences"]
                           if row["stryker"]["reason"] == "Removed by block already covered filter"}
           assert len(candidates) == 92 and candidates <= corroborated, candidates - corroborated
+          assert set(evidence["reported_ignores"]) == candidates
           PYCODE
       - name: Save comparison evidence
         if: always()

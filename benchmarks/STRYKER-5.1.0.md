@@ -259,3 +259,12 @@ in `SmartEnumNameAttribute.cs` (Stryker mutant 142). It shares the failing
 mixed group with the enclosing method and the declaration-pattern edit.
 The group failure is insufficient to distinguish the loop from the method.
 The diagnostic candidates do not change raw outcomes or benchmark eligibility.
+
+Use `--discovery stryker --block-probes ignore` to apply the conservative
+block policy to the CLI report. A successful guarded build and a contained
+completed edit are required, and a rejected mixed group prevents ignoring
+its members. The JSON report records the original outcome as `rawOutcome`
+for each ignored block and preserves its original diagnostics. The mode
+still evaluates the full inventory before classifying it. It makes no
+runtime savings claim. The hosted comparison checks the raw differential
+and independently verifies the reported ignored IDs.

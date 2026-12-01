@@ -1,5 +1,7 @@
 mod discovery;
 
+use std::collections::HashSet;
+
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, BufRead, BufReader, Write};
 use tree_sitter::Parser;
@@ -14,6 +16,7 @@ enum Outcome {
     BuildFailed,
     TimedOut,
     RunnerError,
+    Ignored,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -37,6 +40,8 @@ struct Sources {
     #[serde(default)]
     stryker_discovery: bool,
     block_probe_selector: Option<String>,
+    #[serde(default)]
+    ignore_blocks: bool,
 }
 
 #[derive(Serialize)]
@@ -47,6 +52,8 @@ struct MutantResult {
     original: String,
     replacement: String,
     offset: usize,
+    #[serde(rename = "rawOutcome", skip_serializing_if = "Option::is_none")]
+    raw_outcome: Option<Outcome>,
     #[serde(flatten)]
     result: RunResult,
 }
@@ -134,6 +141,7 @@ fn probe_blocks(
     source: &Source,
     blocks: &[&discovery::Mutation<'_>],
     selector: &str,
+    compiled: &mut HashSet<String>,
 ) -> io::Result<()> {
     if blocks.is_empty() {
         return Ok(());
@@ -152,12 +160,43 @@ fn probe_blocks(
         &format!("Block probe {} [{ids}]", source.path),
         &result,
     )?;
+    if matches!(result.outcome, Outcome::Passed) {
+        compiled.extend(blocks.iter().map(|block| block.id.clone()));
+    }
     if matches!(result.outcome, Outcome::BuildFailed) && blocks.len() > 1 {
         let (left, right) = blocks.split_at(blocks.len() / 2);
-        probe_blocks(host, index, source, left, selector)?;
-        probe_blocks(host, index, source, right, selector)?;
+        probe_blocks(host, index, source, left, selector, compiled)?;
+        probe_blocks(host, index, source, right, selector, compiled)?;
     }
     Ok(())
+}
+
+fn apply_block_filter(
+    mutations: &[discovery::Mutation<'_>],
+    results: &mut [MutantResult],
+    compiled: &HashSet<String>,
+    uncertain: &HashSet<String>,
+) {
+    // All witnesses come from the same raw snapshot, including nested blocks
+    // that may themselves be ignored by this pass.
+    let witnesses: Vec<_> = mutations
+        .iter()
+        .zip(results.iter())
+        .filter(|(mutation, result)| {
+            !uncertain.contains(&mutation.id)
+                && matches!(result.result.outcome, Outcome::Killed | Outcome::Survived)
+        })
+        .map(|(mutation, _)| mutation)
+        .collect();
+    for (mutation, result) in mutations.iter().zip(results) {
+        if compiled.contains(&mutation.id)
+            && !uncertain.contains(&mutation.id)
+            && witnesses.iter().any(|witness| mutation.contains(witness))
+        {
+            result.raw_outcome = Some(result.result.outcome);
+            result.result.outcome = Outcome::Ignored;
+        }
+    }
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
@@ -221,13 +260,16 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
+        let mut compiled = HashSet::new();
+        let mut uncertain = HashSet::new();
+        let first = report.mutants.len();
         if let Some(selector) = &sources.block_probe_selector {
             let blocks: Vec<_> = file
                 .mutations
                 .iter()
                 .filter(|mutation| mutation.is_block())
                 .collect();
-            probe_blocks(host, index, source, &blocks, selector)?;
+            probe_blocks(host, index, source, &blocks, selector, &mut compiled)?;
             for (block, pattern, combined, isolated) in
                 discovery::instrument_pattern_groups(&source.content, &file.mutations, selector)
             {
@@ -240,6 +282,10 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     &format!("Mixed block probe {} [{block} {pattern}]", source.path),
                     &result,
                 )?;
+                if !matches!(result.outcome, Outcome::Passed) {
+                    uncertain.extend(block.split_whitespace().map(str::to_owned));
+                    uncertain.insert(pattern.to_owned());
+                }
                 if matches!(result.outcome, Outcome::BuildFailed) {
                     let result = host.call(Request::CompileBlockProbe {
                         index,
@@ -253,7 +299,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 }
             }
         }
-        for mutant in file.mutations {
+        for mutant in &file.mutations {
             let switched_result = if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {
                     id: mutant.id.clone(),
@@ -282,14 +328,23 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 &result,
             )?;
             report.mutants.push(MutantResult {
-                id: mutant.id,
+                id: mutant.id.clone(),
                 path: source.path.clone(),
                 line: mutant.line,
                 original: mutant.original.to_owned(),
-                replacement: mutant.replacement.into_owned(),
+                replacement: mutant.replacement.to_string(),
                 offset: mutant.offset,
+                raw_outcome: None,
                 result,
             });
+        }
+        if sources.ignore_blocks {
+            apply_block_filter(
+                &file.mutations,
+                &mut report.mutants[first..],
+                &compiled,
+                &uncertain,
+            );
         }
     }
     let killed = report
@@ -319,4 +374,49 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let report = run(&mut host)?;
     host.send(Request::Finish { report: &report })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod block_filter_tests {
+    use super::*;
+
+    #[test]
+    fn block_filter_requires_a_compiled_block_and_a_certain_completed_child() {
+        let source = "class C { void M() { Call(); } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discovery::discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        assert_eq!(edits.len(), 2);
+        let mut results: Vec<_> = edits
+            .iter()
+            .map(|edit| MutantResult {
+                id: edit.id.clone(),
+                path: "C.cs".to_owned(),
+                line: edit.line,
+                original: edit.original.to_owned(),
+                replacement: edit.replacement.to_string(),
+                offset: edit.offset,
+                raw_outcome: None,
+                result: RunResult {
+                    outcome: Outcome::Killed,
+                    details: None,
+                },
+            })
+            .collect();
+
+        let compiled = HashSet::from([edits[0].id.clone()]);
+        let uncertain = HashSet::from([edits[1].id.clone()]);
+        apply_block_filter(&edits, &mut results, &compiled, &uncertain);
+        assert!(matches!(results[0].result.outcome, Outcome::Killed));
+        apply_block_filter(&edits, &mut results, &HashSet::new(), &HashSet::new());
+        assert!(matches!(results[0].result.outcome, Outcome::Killed));
+        apply_block_filter(&edits, &mut results, &compiled, &HashSet::new());
+        assert!(matches!(results[0].result.outcome, Outcome::Ignored));
+        assert!(matches!(results[0].raw_outcome, Some(Outcome::Killed)));
+        assert!(matches!(results[1].result.outcome, Outcome::Killed));
+    }
 }

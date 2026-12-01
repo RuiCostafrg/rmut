@@ -44,7 +44,7 @@ def collect(pair_dir):
         witness = next((child for child in raw
                         if child["id"] != block["id"] and child["path"] == path
                         and child["id"] not in uncertain
-                        and child["outcome"] in {"killed", "survived"}
+                        and child.get("rawOutcome", child["outcome"]) in {"killed", "survived"}
                         and start <= child["offset"]
                         and child["offset"] + utf16_length(child["original"]) <= end), None)
         if witness:
@@ -63,8 +63,13 @@ def collect(pair_dir):
          "rmut_edit": evidence[tuple(row["identity"])]}
         for row in pair["differential"]["outcome_mismatches"]
     ]
+    reported_ignores = {m["id"] for m in raw if m["outcome"] == "ignored" and m.get("rawOutcome")}
+    remaining = [row for row in differences if not (
+        row["rmut_edit"]["id"] in reported_ignores and row["stryker"]["outcome"] == "ignored"
+    )]
     return {"raw_mutants": len(raw), "diagnostic_block_candidates": candidate,
-            "outcome_differences": differences}
+            "outcome_differences": differences, "remaining_outcome_differences": remaining,
+            "reported_ignores": sorted(reported_ignores)}
 
 
 if __name__ == "__main__":
