@@ -21,6 +21,7 @@ The figures below are median paired Rmut/Stryker.NET 5.1.0 ratios. Each hosted L
 | [Clean five-mutant xUnit fixture, guarded direct baseline](https://github.com/RuiCostafrg/rmut/actions/runs/46510266007) | 0.478 | 0.547 | 0.609 | All five pairs met all three gates. |
 | [Clean fixture replication at the same revision](https://github.com/RuiCostafrg/rmut/actions/runs/46592902187) | 0.420 | 0.545 | 0.620 | All five pairs met all three gates. Elapsed ratios ranged from 0.389 to 0.491. |
 | [Incremental fixture, two matched workers](https://github.com/RuiCostafrg/rmut/actions/runs/46432104555) | 0.707 | 0.717 | 0.649 | All five pairs exceeded the elapsed target. CPU and memory passed. |
+| [Incremental production edit, guarded direct baseline](https://github.com/RuiCostafrg/rmut/actions/runs/46594269470) | 0.612 | 0.695 | 0.668 | All outcomes matched. Elapsed ratios ranged from 0.526 to 0.689. |
 
 The clean fixture exercises an opt-in execution path. A release claim still requires matched clean and incremental evidence on representative upstream code. On SmartEnum, compare each mutant with Stryker after verifying switched execution against isolated fresh execution. On FluentValidation, track failures to compile the upstream comparator separately from performance measurements.
 
