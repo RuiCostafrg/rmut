@@ -25,8 +25,9 @@ def child():
     started = time.time()
     output = Path(os.environ["RMUT_PROFILE_OUTPUT"])
     environment = {**os.environ, "DOTNET_HOST_PATH": command[0]}
+    roslyn_log = output / f"{started:.6f}-roslyn-{os.getpid()}.log"
     if traced and verb == "build":
-        environment["RoslynCommandLineLogFile"] = str(output / f"{started:.6f}-roslyn-{os.getpid()}.log")
+        environment["RoslynCommandLineLogFile"] = str(roslyn_log)
     result = subprocess.run(command, capture_output=True, env=environment)
     finished = time.time()
     log = output / f"{started:.6f}-{verb}-{os.getpid()}.log"
@@ -49,9 +50,19 @@ def child():
         if summary != result.stdout:
             calls = re.findall(rb"^\s*\d+ ms\s+Csc\s+(\d+) calls?\s*$", summary, re.M)
             compiler_calls = sum(map(int, calls))
+    compiler_server = None
+    if roslyn_log.exists():
+        trace_text = roslyn_log.read_text(errors="replace")
+        compiler_server = {
+            "processed": trace_text.count("CompilerServer: server - server processed compilation"),
+            "standalone": trace_text.count("CompilerServer: tool - "),
+            "start_attempts": sum("Attempting to create process" in line and "VBCSCompiler" in line
+                                  for line in trace_text.splitlines()),
+        }
     with (output / "children.jsonl").open("a") as stream:
         print(json.dumps(dict(verb=verb, arguments=arguments, cwd=os.getcwd(), started=started, finished=finished,
-                              exit_code=result.returncode, tests=tests, compiler_calls=compiler_calls)), file=stream)
+                              exit_code=result.returncode, tests=tests, compiler_calls=compiler_calls,
+                              compiler_server=compiler_server)), file=stream)
     return result.returncode
 
 

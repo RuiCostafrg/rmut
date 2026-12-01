@@ -32,6 +32,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? baselineBuildSnapshot;
     private FreshBuildSnapshot? freshBuildSnapshot;
     private bool initializeFreshBuild;
+    private readonly bool useFreshCompilerServer;
+    private CompilerServer? freshCompilerServer;
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly List<string> originals = [];
     private readonly string? selector;
@@ -67,6 +69,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         initializeFreshBuild = options.ReuseFreshBuild;
+        useFreshCompilerServer = options.UseFreshCompilerServer;
         useCompilerServer = options.UseCompilerServer;
         replayCompiler = options.ReplayCompiler;
         baselineBuild = options.BaselineBuild;
@@ -238,8 +241,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (!File.Exists(testProductionAssembly))
                 return null;
 
+            var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
+            var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
-            var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly);
+            var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
+                dependencies, packageFiles);
+            freshCompilerServer = useFreshCompilerServer ? sdk : null;
             workspace = null;
             FreshBuildDiagnostic = null;
             return result;
@@ -261,6 +268,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         try
         {
+            var workspace = snapshot.Workspace;
+            var privateProject = workspace.Map(project);
+            var privateTest = workspace.Map(testProject);
+            var compiler = freshCompilerServer;
             if (!snapshot.Reset(root, cancellation))
             {
                 FreshBuildDiagnostic = "Fresh incremental build skipped: authored inputs changed.";
@@ -269,10 +280,30 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
 
-            var workspace = snapshot.Workspace;
+            if (!snapshot.PackageFilesMatch())
+            {
+                FreshBuildDiagnostic = "Fresh incremental build skipped: resolved package files changed.";
+                freshBuildSnapshot = null;
+                snapshot.Dispose();
+                return null;
+            }
+            if (FreshBuildSnapshot.UnsupportedInputs(workspace.Root, privateProject, privateTest) is not null
+                || compiler?.HasSdkCommonTargetsHook() == true || compiler?.FindSdkEnvironmentOverride() is not null)
+            {
+                FreshBuildDiagnostic = "Fresh incremental build skipped: build hooks or SDK paths changed.";
+                freshBuildSnapshot = null;
+                snapshot.Dispose();
+                return null;
+            }
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            var privateTest = workspace.Map(testProject);
-            var build = await BuildAsync(privateTest, cancellation);
+            var build = await BuildAsync(privateTest, cancellation, server: compiler);
+            if (build.Outcome == Outcome.Passed && (!snapshot.DependenciesMatch() || !snapshot.PackageFilesMatch()))
+            {
+                FreshBuildDiagnostic = "Fresh incremental build retried clean: restored dependency inputs changed.";
+                freshBuildSnapshot = null;
+                snapshot.Dispose();
+                return null;
+            }
             // The forced production compile must reach the assembly in the test output.
             if (build.Outcome == Outcome.Passed && File.Exists(snapshot.IntermediateAssembly)
                 && File.Exists(snapshot.TestProductionAssembly) && File.ReadAllBytes(snapshot.TestProductionAssembly).AsSpan()
@@ -452,6 +483,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;
         using var fresh = freshBuildSnapshot;
+        await using var freshCompiler = freshCompilerServer;
         try
         {
             await StopCompilerServerAsync();

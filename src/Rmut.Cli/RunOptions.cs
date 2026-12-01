@@ -7,7 +7,7 @@ internal enum BaselineBuildMode { Default, SeparateRestore }
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
     BaselineBuildMode BaselineBuild = BaselineBuildMode.Default, bool ReplayCompiler = false,
-    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false)
+    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -68,12 +68,12 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var freshBuild = paths.GetValueOrDefault("--fresh-build", "clean");
-        if (freshBuild is not ("clean" or "incremental"))
+        if (freshBuild is not ("clean" or "incremental" or "incremental-private-server"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,
             execution == "switched-incremental", workers == "2" ? 2 : 1, compiler != "standalone", baselineBuild.Value, compiler == "private-server-replay",
-            discovery == "stryker", blockProbes == "compile", freshBuild == "incremental");
+            discovery == "stryker", blockProbes == "compile", freshBuild != "clean", freshBuild == "incremental-private-server");
         return true;
     }
 }

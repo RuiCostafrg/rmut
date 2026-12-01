@@ -51,7 +51,7 @@ def main():
     # Read every report only after all execution completes.
     runs = {}
     for name, tool, options in (
-        ("optimized", "rmut", {**smart, "rmut_args": [*smart["rmut_args"], *optimized, "--fresh-build", "incremental"]}),
+        ("optimized", "rmut", {**smart, "rmut_args": [*smart["rmut_args"], *optimized, "--fresh-build", "incremental-private-server"]}),
         ("fresh", "rmut", smart),
         ("rmut-default", "rmut", {**smart, "rmut_args": []}),
         ("stryker-diagnostic", "stryker", smart),
@@ -145,6 +145,8 @@ def main():
         except (OSError, ValueError, KeyError) as error:
             row["report_error"] = str(error)
 
+    reuse_compiler_server = Counter()
+    accepted_server_builds = 0
     if "optimized" in records:
         log = (args.output / "optimized/tool.log").read_text()
         switched = re.findall(r"^Switched execution ([0-9A-F]{64})$", log, re.M)
@@ -157,6 +159,7 @@ def main():
         reuse_paths = re.findall(r"^Fresh incremental build used: (.+)$", log, re.M)
         reuse_workdirs = set(reuse_paths)
         reuse_compiler_calls = Counter()
+        reuse_build_traces = []
         reuse_build_seconds = []
         clean_build_seconds = []
         clean_compiler_calls = Counter()
@@ -172,6 +175,9 @@ def main():
                     phase += " selected mutant"
                 elif "-warnaserror:CS0436" in arguments:
                     phase += " switched preparation or block probe"
+                if phase == "build" and child["cwd"] in reuse_workdirs:
+                    reuse_build_traces.append(child)
+                    reuse_compiler_server.update(child.get("compiler_server") or {})
                 if phase == "build" and child["cwd"] in reuse_workdirs and child["exit_code"] == 0:
                     calls = child.get("compiler_calls")
                     reuse_compiler_calls[str(calls) if calls is not None else "unreported"] += 1
@@ -179,6 +185,15 @@ def main():
                         reuse_build_seconds.append(child["finished"] - child["started"])
                 phase_counts[phase] += 1
                 phase_child_seconds[phase] += child["finished"] - child["started"]
+        # The first build seeds the snapshot. The serial IPC loop reports
+        # each attempted mutant after its SDK build and test finish.
+        reuse_results = re.findall(r"^Fresh incremental (?:build|test) (used|retried clean):", log, re.M)
+        if len(reuse_build_traces) == len(reuse_results) + 1:
+            accepted_server_builds = sum(
+                result == "used" and (build.get("compiler_server") or {}).get("processed", 0) > 0
+                for build, result in zip(reuse_build_traces[1:], reuse_results)
+            )
+
         fresh_children = phases["fresh"] / "children.jsonl"
         if fresh_children.exists():
             for line in fresh_children.read_text().splitlines():
@@ -207,6 +222,8 @@ def main():
                 for mutant in mutants
             ),
             "fresh_incremental_accepted": len(reuse_paths),
+            "fresh_snapshot_roslyn": reuse_compiler_server,
+            "accepted_snapshot_builds_using_roslyn_server": accepted_server_builds,
             "fresh_incremental_retry_reasons": Counter(
                 line for line in log.splitlines() if line.startswith("Fresh incremental ") and "retried clean:" in line
             ),
@@ -262,6 +279,7 @@ def main():
             or not summary.get("execution", {}).get("switched_statement_removals")
             or not summary.get("execution", {}).get("switched_block_removals")
             or not summary.get("execution", {}).get("fresh_incremental_accepted")
+            or not 0 < reuse_compiler_server["start_attempts"] < accepted_server_builds
             or not summary.get("execution", {}).get("successful_snapshot_builds_by_csc_calls_including_seed", {}).get("1")
             or not summary.get("execution", {}).get("successful_clean_builds_by_csc_calls_including_baseline", {}).get("2")
             or any(not row["source_unchanged"] or not row.get("complete") for row in summary["runs"].values())):

@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
 internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot, byte[] inputHash,
-    string intermediateAssembly, string testProductionAssembly) : IDisposable
+    string intermediateAssembly, string testProductionAssembly,
+    IReadOnlyList<FreshBuildSnapshot.DependencyInput> dependencies,
+    IReadOnlyList<FreshBuildSnapshot.PackageFile> packageFiles) : IDisposable
 {
     private static readonly HashSet<string> SupportedProperties = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,6 +25,66 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
     public Workspace Workspace => workspace;
     public string IntermediateAssembly => intermediateAssembly;
     public string TestProductionAssembly => testProductionAssembly;
+
+    internal sealed record DependencyInput(string Path, byte[] Hash);
+
+    public static DependencyInput[] CaptureDependencies(string project, string testProject)
+    {
+        return new[] { project, testProject }.SelectMany(path =>
+        {
+            var directory = Path.Combine(Path.GetDirectoryName(path)!, "obj");
+            var name = Path.GetFileName(path);
+            return new[] { Path.Combine(directory, "project.assets.json"),
+                Path.Combine(directory, name + ".nuget.g.props"), Path.Combine(directory, name + ".nuget.g.targets") };
+        }).Select(path => new DependencyInput(path, SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+    }
+
+    internal sealed record PackageFile(string Path, long Size, DateTime WriteTime)
+    {
+        public bool Matches()
+        {
+            var file = new FileInfo(Path);
+            return file.Exists && file.Length == Size && file.LastWriteTimeUtc == WriteTime;
+        }
+    }
+
+    public static PackageFile[] CapturePackageFiles(IEnumerable<DependencyInput> dependencies)
+    {
+        var paths = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var input in dependencies.Where(input => Path.GetFileName(input.Path) == "project.assets.json"))
+        {
+            using var document = JsonDocument.Parse(File.ReadAllBytes(input.Path));
+            var roots = document.RootElement.GetProperty("packageFolders").EnumerateObject()
+                .Select(folder => folder.Name).ToArray();
+            foreach (var library in document.RootElement.GetProperty("libraries").EnumerateObject())
+            {
+                if (library.Value.GetProperty("type").GetString() != "package")
+                    continue;
+                var relative = library.Value.GetProperty("path").GetString()!;
+                var directory = roots.Select(root => Path.GetFullPath(relative, root))
+                    .FirstOrDefault(candidate => Directory.Exists(candidate))
+                    ?? throw new IOException("A resolved package directory is missing.");
+                foreach (var file in library.Value.GetProperty("files").EnumerateArray())
+                {
+                    var path = Path.GetFullPath(file.GetString()!, directory);
+                    if (!Workspace.Contains(directory, path))
+                        throw new IOException("A resolved package input leaves its package directory.");
+                    paths.Add(path);
+                }
+            }
+        }
+
+        return paths.Select(path =>
+        {
+            var file = new FileInfo(path);
+            return new PackageFile(path, file.Length, file.LastWriteTimeUtc);
+        }).ToArray();
+    }
+
+    public bool PackageFilesMatch() => packageFiles.All(file => file.Matches());
+
+    public bool DependenciesMatch() => dependencies.All(input => File.Exists(input.Path)
+        && input.Hash.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(input.Path))));
 
     public bool Reset(string root, CancellationToken cancellation)
     {

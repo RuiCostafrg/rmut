@@ -257,7 +257,7 @@ public sealed class MutationRunnerTests
         var reused = 0;
         try
         {
-            var incremental = await fixture.RunNativeAsync(reuseFreshBuild: true, log: line =>
+            var incremental = await fixture.RunNativeAsync(reuseFreshBuild: true, useFreshCompilerServer: true, log: line =>
             {
                 log.Add(line);
                 if (line.StartsWith("Fresh incremental build used:", StringComparison.Ordinal) && ++reused == 2)
@@ -389,10 +389,13 @@ public sealed class MutationRunnerTests
               </Target>
             </Project>
             """);
-        var report = await fixture.RunNativeAsync(switched: true,
-            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, useCompilerServer: true);
+        var log = new List<string>();
+        var report = await fixture.RunNativeAsync(switched: true, log: log.Add,
+            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", reuseBaselineBuild: true, useCompilerServer: true,
+            reuseFreshBuild: true, useFreshCompilerServer: true);
 
         Assert.True(File.Exists(attempted));
+        Assert.Contains("Fresh incremental build skipped: Unsupported build input Directory.Build.targets.", log);
         Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
         Assert.Equal(Outcome.Killed, Assert.Single(report.Mutants).Outcome);
         fixture.AssertInputsUnchanged();
@@ -715,11 +718,12 @@ public sealed class MutationRunnerTests
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
             bool reuseBaselineBuild = false, int switchedWorkers = 1, bool useCompilerServer = false,
-            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false, bool strykerDiscovery = false, bool reuseFreshBuild = false) =>
+            BaselineBuildMode baselineBuild = BaselineBuildMode.Default, bool replayCompiler = false, bool strykerDiscovery = false, bool reuseFreshBuild = false,
+            bool useFreshCompilerServer = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = switched, SwitchedTestAssembly = switchedTestAssembly, ReuseBaselineBuild = reuseBaselineBuild,
-                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler, StrykerDiscovery = strykerDiscovery, ReuseFreshBuild = reuseFreshBuild
+                SwitchedWorkers = switchedWorkers, UseCompilerServer = useCompilerServer, BaselineBuild = baselineBuild, ReplayCompiler = replayCompiler, StrykerDiscovery = strykerDiscovery, ReuseFreshBuild = reuseFreshBuild, UseFreshCompilerServer = useFreshCompilerServer
             },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
