@@ -81,10 +81,10 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def execute(command, cwd, log, timeout, parent=None, *, environment=ENV):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(command, cwd=cwd, env=environment, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -99,7 +99,7 @@ def execute(command, cwd, log, timeout, parent=None):
         ]
         start = time.monotonic()
         deadline = start + timeout
-        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
+        with subprocess.Popen(launcher, cwd=cwd, env=environment, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
                 code = process.wait(timeout=timeout)
@@ -207,8 +207,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
+        environment = ENV
+        if tool == "rmut" and not seed and ENV.get("RMUT_DIAG_ORIGINAL_VSTEST") == "1":
+            environment = {**ENV, "RMUT_ORIGINAL_VSTEST_DIAG": str(directory / "original-vstest.log")}
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed else None))
+                              args.cgroup if args.measure and not seed else None, environment=environment))
         if tool == "stryker":
             report = workspace.parent / "reports" / "mutation-report.json"
             if not report.is_file():
@@ -221,8 +224,40 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
             if spec.get("require_switched") and not seed:
-                switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
-                                          (directory / "tool.log").read_text(), re.M)
+                log = (directory / "tool.log").read_text()
+                switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$", log, re.M)
+                if spec.get("require_incremental"):
+                    result["incremental_build"] = "Incremental switched build ready." in log.splitlines()
+                    if not result["incremental_build"]:
+                        raise ValueError("Rmut did not use the incremental switched build")
+                if spec.get("require_direct_vstest"):
+                    result["direct_vstest"] = "Direct VSTest console ready." in log.splitlines()
+                    if not result["direct_vstest"]:
+                        raise ValueError("Rmut did not use the direct VSTest console")
+                if expected_batches := spec.get("require_parallel_batches"):
+                    result["parallel_batches"] = log.splitlines().count("Switched batch completed with 2 workers.")
+                    if result["parallel_batches"] != expected_batches:
+                        raise ValueError("Rmut did not complete the expected two-worker batches")
+                if spec.get("require_parallel_control"):
+                    result["parallel_control"] = "Switched control completed with a speculative mutant." in log.splitlines()
+                    if not result["parallel_control"]:
+                        raise ValueError("Rmut did not complete the switched control alongside a mutant")
+                if spec.get("require_direct_baseline_test"):
+                    result["direct_baseline_test"] = "Original baseline used the guarded VSTest assembly launch." in log.splitlines()
+                    if not result["direct_baseline_test"]:
+                        raise ValueError("Rmut did not use the guarded original baseline assembly launch")
+                if baseline_mode := spec.get("require_baseline_build"):
+                    result["baseline_build"] = f"Baseline build mode: {baseline_mode}" in log.splitlines()
+                    if not result["baseline_build"]:
+                        raise ValueError("Rmut did not use the requested baseline build mode")
+                if spec.get("require_compiler_replay"):
+                    result["compiler_replay"] = "Incremental compiler replay ready." in log.splitlines()
+                    if not result["compiler_replay"]:
+                        raise ValueError("Rmut did not use the captured compiler arguments")
+                if spec.get("require_captured_discovery"):
+                    result["captured_discovery"] = "Production sources read from the original build." in log.splitlines()
+                    if not result["captured_discovery"]:
+                        raise ValueError("Rmut did not use production sources captured by the original build")
                 expected_ids = [mutant["id"] for mutant in data["mutants"]]
                 result["switched_mutants"] = len(switched_ids)
                 if sorted(switched_ids) != sorted(expected_ids):
