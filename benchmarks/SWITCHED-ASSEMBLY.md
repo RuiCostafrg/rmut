@@ -561,3 +561,15 @@ also ran 0.706 s faster in pair 06. Use `diag_original_vstest=true`
 with phase tracing to investigate the delay inside VSTest. Diagnostic
 logging can change timings, so use those logs to locate waits and
 keep gate evidence from the non-diagnostic run.
+
+Two VSTest diagnostic runs followed. On
+[EPYC 9V74](https://github.com/RuiCostafrg/rmut/actions/runs/46510266007/artifacts/15422187546),
+the measured original child stayed between 0.796 and 0.807 s. On
+[EPYC 9V45](https://github.com/RuiCostafrg/rmut/actions/runs/46592902187/artifacts/15460906250),
+the same delay reproduced outside Xeon. Pair 04 took 1.382 s in
+the original child versus 0.597 s in pair 05. The xUnit testhost
+spent 0.771 s between Discovery Start and Discovery Complete in
+pair 04 versus 0.022 s in pair 05. The console observed the same
+gap while waiting for the host's discovery message. This localizes
+the outlier to discovery inside testhost. The available trace has
+no finer-grained xUnit events in that interval.
