@@ -32,6 +32,8 @@ The [second clean regex-validator run](https://github.com/RuiCostafrg/rmut/actio
 
 ## Next implementation tasks
 
+The [incremental RegexValidator benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/46798633895) matched three kills after a production edit in each of five measured pairs with Stryker's normal execution optimizations. Median paired ratios were 0.595 elapsed, 0.498 CPU seconds and 0.633 peak memory. On unchanged inputs and a test-only edit, Stryker loaded its disk baseline and reported the three edits as ignored by its since filter. Its independent fresh runs killed all three, as did Rmut in both scenarios. Keep those two scenarios out of matched timing results until the reported outcomes agree.
+
 1. Build a Rust vertical slice that discovers mutations and drives the existing fixture through the installed NuGet tool. Check per-mutant outcomes against the managed reference and ship the native executable for each validated runtime.
 2. Build the Stryker.NET feature inventory, differential fixtures and reproducible process-tree benchmark harness. Establish baseline data before optimizing.
 3. Close repository CI and release gaps against typescript-crap, including dependency audits, workflow lint, platform checks, coverage, mutation checks, release provenance and verification of the published package. Keep GitHub protections active throughout.
