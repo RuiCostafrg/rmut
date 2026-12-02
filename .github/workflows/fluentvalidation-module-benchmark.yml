@@ -24,7 +24,6 @@ jobs:
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROFILE: ${{ matrix.profile }}
-      DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -34,6 +33,8 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Install tools and fetch pinned upstream source
         run: |
           test "$(dotnet --version)" = 10.0.404
