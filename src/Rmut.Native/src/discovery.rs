@@ -730,6 +730,15 @@ fn can_skip_branch_block(node: Node<'_>) -> bool {
         ])
 }
 
+fn string_member<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
+    let receiver = node.child_by_field_name("expression")?;
+    if receiver.kind() != "predefined_type" || &source[receiver.byte_range()] != "string" {
+        return None;
+    }
+    let name = node.child_by_field_name("name")?;
+    Some(source[name.byte_range()].trim_start_matches('@'))
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement: Cow<'a, str>| {
@@ -784,14 +793,46 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             return;
         }
         "member_access_expression" | "member_binding_expression" => {
-            if node.child_by_field_name("expression")
-                .is_some_and(|receiver| receiver.kind() == "predefined_type" && text(receiver) == "string")
-                && node.child_by_field_name("name").is_some_and(|name| text(name).trim_start_matches('@') == "Empty")
-            {
+            if string_member(node, source) == Some("Empty") {
                 add(node.byte_range(), Cow::Borrowed("\"Stryker was here!\""));
             }
             if let Some((range, replacement)) = linq_edit(node, source) {
                 add(range, Cow::Borrowed(replacement));
+            }
+            return;
+        }
+        "invocation_expression" => {
+            let Some(name @ ("IsNullOrEmpty" | "IsNullOrWhiteSpace")) = node
+                .child_by_field_name("function")
+                .and_then(|function| string_member(function, source))
+            else {
+                return;
+            };
+            let Some(argument) = node
+                .child_by_field_name("arguments")
+                .and_then(first_syntax_child)
+                .and_then(|argument| {
+                    let name = argument.child_by_field_name("name");
+                    argument.named_children(&mut argument.walk())
+                        .find(|child| !child.is_extra() && Some(*child) != name)
+                })
+            else {
+                return;
+            };
+            // The replacement is re-parsed on fresh builds. Keep compound
+            // operands grouped when attaching a comparison or member access.
+            let operand = match argument.kind() {
+                "identifier" | "member_access_expression" | "invocation_expression"
+                | "element_access_expression" | "parenthesized_expression"
+                | "string_literal" | "verbatim_string_literal" | "raw_string_literal" =>
+                    Cow::Borrowed(text(argument)),
+                _ => Cow::Owned(format!("({})", text(argument))),
+            };
+            for right in ["null", "\"\""] {
+                add(node.byte_range(), Cow::Owned(format!("({operand}!={right})")));
+            }
+            if name == "IsNullOrWhiteSpace" {
+                add(node.byte_range(), Cow::Owned(format!("({operand}.Trim()!=\"\")")));
             }
             return;
         }
@@ -923,6 +964,28 @@ mod tests {
             ("value ?? []", "value"),
         ]);
         assert!(discover(&mut parser, "C.cs", source, false).unwrap().mutations.is_empty());
+    }
+
+    #[test]
+    fn expanded_discovery_mutates_predefined_string_checks() {
+        let source = r#"class C {
+            bool F(string s) => string.IsNullOrEmpty(value: s);
+            bool G(string s) => string.IsNullOrWhiteSpace(s);
+            bool H(string s) => String.IsNullOrEmpty(s);
+        }"#;
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let edits: Vec<_> = discovery.mutations.iter()
+            .map(|mutant| (mutant.original, mutant.replacement.as_ref()))
+            .collect();
+        assert_eq!(edits, [
+            ("string.IsNullOrEmpty(value: s)", "(s!=null)"),
+            ("string.IsNullOrEmpty(value: s)", "(s!=\"\")"),
+            ("string.IsNullOrWhiteSpace(s)", "(s!=null)"),
+            ("string.IsNullOrWhiteSpace(s)", "(s!=\"\")"),
+            ("string.IsNullOrWhiteSpace(s)", "(s.Trim()!=\"\")"),
+        ]);
     }
 
     #[test]
