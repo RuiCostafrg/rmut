@@ -32,6 +32,7 @@ impl Mutation<'_> {
     }
 }
 
+#[derive(Clone)]
 struct SwitchRange {
     expression: Range<usize>,
     boolean_context: bool,
@@ -277,7 +278,12 @@ pub fn allows_selector(parser: &mut Parser, source: &str) -> bool {
     }
 }
 
-pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Result<Discovery<'a>> {
+pub fn discover<'a>(
+    parser: &mut Parser,
+    path: &str,
+    source: &'a str,
+    include_relational_reversals: bool,
+) -> io::Result<Discovery<'a>> {
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| io::Error::other("C# parsing failed"))?;
@@ -324,31 +330,38 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
     let mut offset = 0;
     let mut line = 1;
     let mut previous = 0;
-    let mutations = operators
-        .into_iter()
-        .filter_map(|(range, switch)| {
-            let original = &source[range.clone()];
-            let replacement = replacement(original)?;
-            let prefix = &source[previous..range.start];
-            offset += prefix.encode_utf16().count();
-            line += prefix
-                .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-                .count()
-                - prefix.matches("\r\n").count();
-            previous = range.start;
+    let mut mutations = Vec::new();
+    for (range, switch) in operators {
+        let original = &source[range.clone()];
+        let Some(boundary) = replacement(original) else {
+            continue;
+        };
+        let prefix = &source[previous..range.start];
+        offset += prefix.encode_utf16().count();
+        line += prefix
+            .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+            .count()
+            - prefix.matches("\r\n").count();
+        previous = range.start;
+        let reversal = match original {
+            "<" | "<=" if include_relational_reversals => Some(">"),
+            ">" | ">=" if include_relational_reversals => Some("<"),
+            _ => None,
+        };
+        for replacement in [Some(boundary), reversal].into_iter().flatten() {
             let identity = format!("{offset}:{original}:{replacement}:{path}");
             let id = format!("{:X}", Sha256::digest(identity.as_bytes()));
-            Some(Mutation {
+            mutations.push(Mutation {
                 id,
                 line,
                 original,
                 replacement,
                 start: range.start,
                 end: range.end,
-                switch,
-            })
-        })
-        .collect();
+                switch: switch.clone(),
+            });
+        }
+    }
     Ok(Discovery {
         mutations,
         can_instrument,
@@ -374,7 +387,7 @@ class Validator {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let found = discover(&mut parser, "Validator.cs", source).unwrap();
+        let found = discover(&mut parser, "Validator.cs", source, false).unwrap();
         assert_eq!(found.mutations.len(), 3);
         assert!(found.mutations.iter().all(Mutation::can_switch));
         let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
@@ -392,9 +405,28 @@ class Validator {
             .unwrap();
         let source =
             "class C { bool M(object x) { if (x is int n && n == 1) return true; return false; } }";
-        let found = discover(&mut parser, "C.cs", source).unwrap();
+        let found = discover(&mut parser, "C.cs", source, false).unwrap();
         assert_eq!(found.mutations.len(), 2);
         assert!(found.mutations.iter().all(|mutant| !mutant.can_switch()));
+    }
+
+    #[test]
+    fn orders_boundary_and_reversal_as_distinct_mutations() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let source = "class C { bool M(int x, int y) => x < y; }";
+        let found = discover(&mut parser, "C.cs", source, true).unwrap();
+        let [boundary, reversal] = found.mutations.as_slice() else {
+            panic!("Expected two mutations")
+        };
+        assert!(boundary.apply(source).contains("x <= y"));
+        assert!(reversal.apply(source).contains("x > y"));
+        assert_ne!(boundary.id, reversal.id);
+        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        assert!(switched.contains("x <= y"));
+        assert!(switched.contains("x > y"));
     }
 
     #[test]

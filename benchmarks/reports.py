@@ -67,7 +67,7 @@ def relative_path(path, root, project):
     return (Path(project).parent / path).as_posix()
 
 
-def stryker_records(report, root, project, *, configured_exclusions=()):
+def stryker_records(report, root, project, *, configured_exclusions=(), excluded_compile_errors=()):
     records = {}
     for filename, file in report["files"].items():
         path = relative_path(filename, root, project)
@@ -79,6 +79,8 @@ def stryker_records(report, root, project, *, configured_exclusions=()):
             raise ValueError(f"Stryker report source differs from the workspace: {path}")
         for mutant in mutants:
             if mutant["status"] == "Ignored" and mutant.get("statusReason") in configured_exclusions:
+                continue
+            if mutant["status"] == "CompileError" and (path, mutant["id"]) in excluded_compile_errors:
                 continue
             start = source_offset(source, mutant["location"]["start"])
             end = source_offset(source, mutant["location"]["end"])
@@ -110,6 +112,9 @@ def audit_stryker_scope(report, root, spec):
                 scope = "outside file"
             elif (status == "Ignored" and mutant.get("statusReason") == "Removed by mutation type filter"
                   and name in excluded_names):
+                scope = "excluded operator"
+            elif (status == "CompileError" and mutant.get("statusReason") == "Mutant caused compile errors"
+                  and name in spec.get("excluded_compile_error_mutators", ())):
                 scope = "excluded operator"
             entries.append({"path": path, "scope": scope, "id": mutant["id"],
                             "name": name, "status": status, "reason": mutant.get("statusReason")})

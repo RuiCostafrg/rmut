@@ -314,14 +314,18 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             exclusions = ()
+            excluded_compile_errors = set()
             if "mutation_file" in spec:
                 audit = audit_stryker_scope(data, workspace, spec)
                 write_json(directory / "scope-audit.json", audit)
+                excluded_compile_errors = {(row["path"], row["id"]) for row in audit
+                                           if row["scope"] == "excluded operator" and row["status"] == "CompileError"}
                 exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
                 if any(row["scope"] == "included" and row["status"] == "Ignored" and
                        row["reason"] in exclusions for row in audit):
                     raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
-            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
+            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions,
+                                     excluded_compile_errors=excluded_compile_errors)
             log = (directory / "tool.log").read_text()
             if "mutation_file" in spec and "max of 1 parallel testsessions" not in log:
                 raise ValueError("Stryker did not confirm the one-worker budget")

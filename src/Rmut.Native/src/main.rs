@@ -46,6 +46,8 @@ struct Sources {
     switched_workers: usize,
     #[serde(default)]
     selector_guard_sources: Option<Vec<String>>,
+    #[serde(default)]
+    include_relational_reversals: bool,
 }
 
 #[derive(Serialize)]
@@ -165,7 +167,12 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
     let mut candidates = Vec::new();
     for source in &sources.paths {
-        match discovery::discover(&mut parser, &source.path, &source.content) {
+        match discovery::discover(
+            &mut parser,
+            &source.path,
+            &source.content,
+            sources.include_relational_reversals,
+        ) {
             Ok(discovery) => candidates.push(discovery),
             Err(error) => {
                 let result = RunResult {

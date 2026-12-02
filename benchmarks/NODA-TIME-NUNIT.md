@@ -10,4 +10,6 @@ The production edit preallocates four entries in the lexer's token list. It chan
 
 The comparison uses the common operator set, one mutation worker per tool, Stryker.NET 5.1.0 with its normal coverage analysis, bail, and mixing settings, and an installed Rmut package from this branch. Before interpreting timing, require equivalent per-mutant identities and terminal outcomes, retain all surviving mutants, and verify that the edited runs match fresh controls. The hosted measurement uses five alternating pairs and one warmup, with cgroup CPU usage and peak memory. A difference smaller than the spread or a difference without an identified limiter is inconclusive.
 
+For parity with Stryker, Rmut opts into relational reversals in addition to its default boundary changes. The lexer has one relational site, so both tools execute its `<` to `>` and `<` to `<=` mutants. The raw Stryker audit also retains its out-of-scope LINQ candidates that fail compilation before the operator filter.
+
 Rmut uses its project-based VSTest path so NUnit and the upstream MSBuild test hooks remain active. Compiler replay and the guarded direct launcher support a narrower project graph. The run log records which mutants used switched execution.

@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null, bool IncludeRelationalReversals = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -20,6 +20,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? mutateFile;
     private readonly string? projectFramework;
     private readonly string? testFramework;
+    private readonly bool includeRelationalReversals;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -88,6 +89,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         testFramework = options.TestFramework;
         if (projectFramework is not null || testFramework is not null)
             execution += $":frameworks:{projectFramework}:{testFramework}";
+        includeRelationalReversals = options.IncludeRelationalReversals;
+        if (includeRelationalReversals)
+            execution += ":relational-reversals";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -350,7 +354,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources, includeRelationalReversals);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)

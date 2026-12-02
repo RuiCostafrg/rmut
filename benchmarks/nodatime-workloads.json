@@ -16,7 +16,8 @@
       "Assignment statement mutation",
       "Update expression mutation",
       "Bitwise operator mutation",
-      "Conditional expression mutation"
+      "Conditional expression mutation",
+      "PostIncrementExpression to PostDecrementExpression mutation"
     ],
     "rmut_args": [
       "--project-framework",
@@ -28,7 +29,9 @@
       "--execution",
       "switched",
       "--switched-workers",
-      "1"
+      "1",
+      "--relational-operators",
+      "boundary-and-reversal"
     ],
     "stryker_config": {
       "mutate": [
@@ -38,7 +41,11 @@
       "concurrency": 1
     },
     "require_terminal_outcomes": true,
-    "verify_fresh_control": true
+    "verify_fresh_control": true,
+    "excluded_compile_error_mutators": [
+      "Linq method mutation (Append() to Prepend())",
+      "Linq method mutation (Count() to Sum())"
+    ]
   },
   "incremental-nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
@@ -57,7 +64,8 @@
       "Assignment statement mutation",
       "Update expression mutation",
       "Bitwise operator mutation",
-      "Conditional expression mutation"
+      "Conditional expression mutation",
+      "PostIncrementExpression to PostDecrementExpression mutation"
     ],
     "rmut_args": [
       "--project-framework",
@@ -73,7 +81,9 @@
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+      "{workspace}/cache-inputs.json",
+      "--relational-operators",
+      "boundary-and-reversal"
     ],
     "stryker_config": {
       "mutate": [
@@ -113,7 +123,9 @@
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+      "{workspace}/cache-inputs.json",
+      "--relational-operators",
+      "boundary-and-reversal"
     ],
     "stryker_seed_config": {
       "mutate": [
@@ -142,6 +154,10 @@
     "cache_inputs": {
       "complete": true,
       "externalInputs": []
-    }
+    },
+    "excluded_compile_error_mutators": [
+      "Linq method mutation (Append() to Prepend())",
+      "Linq method mutation (Count() to Sum())"
+    ]
   }
 }
