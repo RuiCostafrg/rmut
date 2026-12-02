@@ -1,6 +1,8 @@
 # Noda Time NUnit workload
 
-The workload is pinned to [Noda Time 3.3.0](https://github.com/nodatime/nodatime/tree/0c28177ce692febbbc864ad843746e3207ede104). It mutates the full `Tokens.cs` lexer in the TZDB compiler and uses the complete upstream `NodaTime.TzdbCompiler.Test` NUnit project at net10.0. The lexer handles empty input, quoted words, whitespace and token boundaries. Its dedicated tests and the parser integration tests exercise the production lexer. Both tools build the original project graph, including upstream build imports, signing, resources and dependencies.
+The workload is pinned to [Noda Time’s SharpCompress removal commit](https://github.com/nodatime/nodatime/tree/769ee7b1a2895b693245263f7824b1048edb768d). It mutates the full `Tokens.cs` lexer in the TZDB compiler and uses the complete upstream `NodaTime.TzdbCompiler.Test` NUnit project at net10.0. The lexer handles empty input, quoted words, whitespace and token boundaries. Its dedicated tests and the parser integration tests exercise the production lexer. Both tools build the original project graph, including upstream build imports, signing, resources and dependencies.
+
+The 3.3.0 tag makes NuGet audit warnings fatal for the compiler’s SharpCompress dependency. The selected upstream commit removes that dependency while leaving the lexer and its test project intact.
 
 Two candidates were evaluated before timing. `ZoneYearOffset` required 43 individual builds with Rmut's safe execution rules. The `Transition` preflight found that stock Stryker's filtered VSTest run did not complete its baseline after unfiltered discovery. Rmut also reported a stack overflow from a recursively mutated operator and a compiler error from a mutation that invalidated pattern-variable assignment. The smaller upstream compiler test project needs no filter.
 

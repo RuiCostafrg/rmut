@@ -1,7 +1,7 @@
 {
   "nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
-    "revision": "0c28177ce692febbbc864ad843746e3207ede104",
+    "revision": "769ee7b1a2895b693245263f7824b1048edb768d",
     "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
     "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
     "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
@@ -42,7 +42,7 @@
   },
   "incremental-nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
-    "revision": "0c28177ce692febbbc864ad843746e3207ede104",
+    "revision": "769ee7b1a2895b693245263f7824b1048edb768d",
     "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
     "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
     "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
