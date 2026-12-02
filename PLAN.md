@@ -32,6 +32,8 @@ The [second clean regex-validator run](https://github.com/RuiCostafrg/rmut/actio
 
 ## Next implementation tasks
 
+The [compile-once benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/46833772474) passed all three gates against Stryker with its normal execution optimizations for RegexValidator's three selected edits. Across five equivalent clean pairs, median paired ratios were 0.355 elapsed, 0.297 CPU seconds and 0.597 peak memory. Across five production-edit pairs they were 0.423, 0.347 and 0.632 respectively. Every measured production edit executed all three mutants with zero reused outcomes. The [full discovery inventory](https://github.com/RuiCostafrg/rmut/actions/runs/46833858868) matched all 5,315 edits. The all-operator RegexValidator comparison still had five differing outcomes.
+
 The [incremental RegexValidator benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/46798633895) matched three kills after a production edit in each of five measured pairs with Stryker's normal execution optimizations. Median paired ratios were 0.595 elapsed, 0.498 CPU seconds and 0.633 peak memory. On unchanged inputs and a test-only edit, Stryker loaded its disk baseline and reported the three edits as ignored by its since filter. Its independent fresh runs killed all three, as did Rmut in both scenarios. Keep those two scenarios out of matched timing results until the reported outcomes agree.
 
 1. Build a Rust vertical slice that discovers mutations and drives the existing fixture through the installed NuGet tool. Check per-mutant outcomes against the managed reference and ship the native executable for each validated runtime.
