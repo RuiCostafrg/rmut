@@ -792,7 +792,6 @@
     },
     "require_terminal_outcomes": true,
     "verify_outcome_reuse": true,
-    "require_fresh_parity": true,
     "production_patch": "incremental/fluentvalidation-regex-production.patch",
     "cache_inputs": {
       "complete": true,

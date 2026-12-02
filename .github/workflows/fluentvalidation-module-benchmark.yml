@@ -79,8 +79,45 @@ jobs:
               if [[ "$edit" == test-only ]]; then
                 patch=(--incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch)
               fi
+              compare_status=0
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
-                "${common[@]}" --scenario incremental "${patch[@]}" --output "$report/$edit" || status=1
+                "${common[@]}" --scenario incremental "${patch[@]}" --output "$report/$edit" || compare_status=$?
+              python3 - "$report/$edit" "$edit" "$compare_status" <<'PY' || status=1
+          import json
+          from pathlib import Path
+          import sys
+
+          output, edit, status = sys.argv[1:]
+          directory = Path(output)
+          pair = json.loads((directory / "pair-01/pair.json").read_text())
+          scope = json.loads((directory / "environment.json").read_text())["spec"]["mutation_file"]
+          stryker, rmut = pair["stryker"], pair["rmut"]
+          for tool in (stryker, rmut):
+              assert all(stage.get("exit_code") == 0 and "error" not in stage
+                         for stage in (tool, tool["seed"], tool["fresh"])), tool
+
+          def outcomes(sample):
+              return {tuple(row["identity"]): row["outcome"] for row in sample["mutants"]
+                      if row["identity"][0] == scope}
+
+          assert outcomes(stryker["seed"]) == outcomes(rmut["seed"])
+          assert outcomes(stryker["fresh"]) == outcomes(rmut["fresh"]) == outcomes(rmut["seed"])
+          assert not any(rmut["fresh_differential"].values())
+          assert rmut["reused_outcomes"] == (len(outcomes(rmut)) if edit == "unchanged" else 0)
+          assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
+          assert stryker["git_changed_files"] == (0 if edit == "unchanged" else 1)
+
+          diff = pair["differential"]
+          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"], diff
+          assert len(diff["outcome_mismatches"]) == len(outcomes(rmut)), diff
+          for row in diff["outcome_mismatches"]:
+              assert row["stryker"]["outcome"] == "ignored" and row["stryker"]["reason"] in {
+                  "Mutant not changed compared to target commit", "Removed by since filter",
+              }, diff
+          assert status == "1", status
+          print(f"{edit}: Rmut matched fresh with {rmut['reused_outcomes']} cache hits. "
+                f"Stryker loaded its baseline and skipped {len(diff['outcome_mismatches'])} mutants.")
+          PY
             done
             production=(--scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-production.patch)
           fi

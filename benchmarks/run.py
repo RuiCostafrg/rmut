@@ -268,7 +268,7 @@ def run_tool(tool, args, spec, run_dir):
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
-            if (tool == "rmut" or spec.get("require_fresh_parity")) and any(result["fresh_differential"].values()):
+            if tool == "rmut" and any(result["fresh_differential"].values()):
                 raise ValueError(f"{tool} incremental outcomes differ from fresh execution")
             if tool == "rmut" and spec.get("verify_outcome_reuse"):
                 if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
@@ -455,7 +455,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             records = {key: row for key, row in records.items() if key[0] == mutation_file}
             if not records:
                 raise ValueError("No comparable mutants in the scoped file")
-        if spec.get("require_terminal_outcomes") and any(
+        # Stock Stryker can skip unchanged mutants after loading a baseline.
+        if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()
         ):
             raise ValueError("Scoped workload requires a killed or survived outcome for every comparable mutant")
