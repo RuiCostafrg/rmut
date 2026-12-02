@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
-internal sealed record ExecutedTest(Guid Id, string? FilterName);
+internal sealed record ExecutedTest(Guid Id, string DisplayName, string? FilterName);
 
 internal static class AttributedCoverage
 {
@@ -69,7 +69,7 @@ internal static class AttributedCoverage
         }
         """;
 
-    internal static bool ReadTests(XElement run, int executed, HashSet<ExecutedTest> tests)
+    internal static string? ReadTests(XElement run, int executed, List<ExecutedTest> tests)
     {
         var ns = run.Name.Namespace;
         var results = run.Element(ns + "Results")?.Elements().ToArray() ?? [];
@@ -82,28 +82,37 @@ internal static class AttributedCoverage
             if (outcome == "NotExecuted")
                 continue;
             var rawId = (string?)result.Attribute("testId");
+            var display = (string?)result.Attribute("testName");
             if (result.Name != ns + "UnitTestResult" || outcome is not ("Passed" or "Failed") ||
-                !Guid.TryParse(rawId, out var id) || id == Guid.Empty)
-                return false;
+                string.IsNullOrEmpty(display) || !Guid.TryParse(rawId, out var id) || id == Guid.Empty)
+                return $"Unsupported TRX result ({result.Name.LocalName}, {outcome}).";
 
-            string? filterName = null;
-            if (definitions?[rawId].ToArray() is [var definition] &&
-                definition.Element(ns + "TestMethod") is { } method &&
-                ((string?)method.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                var name = $"{(string?)method.Attribute("className")}.{(string?)method.Attribute("name")}";
-                if (name.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
-                    filterName = name;
-            }
-            if (!tests.Add(new ExecutedTest(id, filterName)))
-                return false;
+            var names = definitions?[rawId].Select(definition => FilterName(definition.Element(ns + "TestMethod")))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            // The old xUnit adapter can report repeated IDs or theory rows.
+            // Retain every row and only filter when its definitions agree.
+            tests.Add(new ExecutedTest(id, display, names is [var name] ? name : null));
             counted++;
         }
-        return counted == executed;
+        return counted == executed ? null : $"TRX result count {counted} does not match executed count {executed}.";
     }
 
-    internal static bool SameTests(IReadOnlyCollection<ExecutedTest> observed, IReadOnlyCollection<ExecutedTest> expected) =>
-        observed.Count == expected.Count && observed.ToHashSet().SetEquals(expected);
+    private static string? FilterName(XElement? method)
+    {
+        if (((string?)method?.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) != true)
+            return null;
+        var name = $"{(string?)method.Attribute("className")}.{(string?)method.Attribute("name")}";
+        return name.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            ? name : null;
+    }
+
+    internal static bool SameTests(IReadOnlyCollection<ExecutedTest> observed, IReadOnlyCollection<ExecutedTest> expected)
+    {
+        static IEnumerable<ExecutedTest> Ordered(IEnumerable<ExecutedTest> tests) => tests.OrderBy(test => test.Id)
+            .ThenBy(test => test.DisplayName, StringComparer.Ordinal).ThenBy(test => test.FilterName, StringComparer.Ordinal);
+
+        return observed.Count == expected.Count && Ordered(observed).SequenceEqual(Ordered(expected));
+    }
 
     internal static string Filter(IEnumerable<ExecutedTest> tests) => string.Join('|',
         tests.Select(test => test.FilterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)

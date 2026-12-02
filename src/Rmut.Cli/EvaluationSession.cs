@@ -761,7 +761,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             var total = 0;
             var failed = 0;
-            var observedTests = executedTests is null ? null : new HashSet<ExecutedTest>();
+            var observedTests = executedTests is null ? null : new List<ExecutedTest>();
             var complete = true;
             foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
             {
@@ -779,8 +779,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
                 var executed = (int)counters.Attribute("executed")!;
                 total += executed;
-                if (observedTests is not null)
-                    complete &= AttributedCoverage.ReadTests(run!, executed, observedTests);
+                if (observedTests is not null && AttributedCoverage.ReadTests(run!, executed, observedTests) is { } rejection)
+                {
+                    complete = false;
+                    log?.Invoke($"Test attribution rejected: {rejection}");
+                }
                 failed += (int)counters.Attribute("failed")!;
             }
 
