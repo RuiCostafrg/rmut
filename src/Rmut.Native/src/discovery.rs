@@ -425,8 +425,8 @@ class Validator {
         assert!(reversal.apply(source).contains("x > y"));
         assert_ne!(boundary.id, reversal.id);
         let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
-        assert!(switched.contains("x <= y"));
-        assert!(switched.contains("x > y"));
+        assert!(switched.contains("x  <=  y"));
+        assert!(switched.contains("x  >  y"));
     }
 
     #[test]
