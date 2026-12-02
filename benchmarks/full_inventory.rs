@@ -12,8 +12,8 @@ struct Source {
     active_content: Option<String>,
 }
 
-fn request(input: &mut impl BufRead, command: &str) -> Value {
-    println!("{}", json!({ "command": command }));
+fn request(input: &mut impl BufRead, request: Value) -> Value {
+    println!("{request}");
     io::stdout().flush().unwrap();
     let mut line = String::new();
     input.read_line(&mut line).unwrap();
@@ -22,15 +22,17 @@ fn request(input: &mut impl BufRead, command: &str) -> Value {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut input = io::stdin().lock();
-    let baseline = request(&mut input, "baseline");
+    let baseline = request(&mut input, json!({"command": "baseline"}));
     assert_eq!(baseline["outcome"], "passed", "{baseline}");
-    let sources = request(&mut input, "sources");
+    let sources = request(&mut input, json!({"command": "sources"}));
     assert_eq!(sources["result"]["outcome"], "passed", "{sources}");
     let sources: Vec<Source> = serde_json::from_value(sources["paths"].clone())?;
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
+    let output = std::env::var_os("RMUT_DISCOVERY_INVENTORY");
     let mut inventory = Vec::new();
-    for source in &sources {
+    let mut outcomes = Vec::new();
+    for (index, source) in sources.iter().enumerate() {
         let discovery = discovery::discover(
             &mut parser,
             &source.path,
@@ -39,17 +41,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             true,
         ).map_err(|error| io::Error::other(format!("{}: {error}", source.path)))?;
         for mutant in discovery.mutations {
-            inventory.push(json!({
-                "path": source.path, "offset": mutant.offset,
+            if output.is_some() {
+                inventory.push(json!({
+                    "path": source.path, "offset": mutant.offset,
+                    "original": mutant.original, "replacement": mutant.replacement,
+                }));
+                continue;
+            }
+
+            let result = request(&mut input, json!({
+                "command": "evaluate", "index": index,
+                "mutatedSource": mutant.apply(&source.content),
+            }));
+            let outcome = match result["outcome"].as_str() {
+                Some("passed") => "survived",
+                Some("testFailed") => "killed",
+                Some(outcome) => outcome,
+                None => return Err(io::Error::other("Invalid mutation evaluation response").into()),
+            };
+            outcomes.push(json!({
+                "id": mutant.id, "path": source.path, "line": mutant.line,
                 "original": mutant.original, "replacement": mutant.replacement,
+                "outcome": outcome, "details": result["details"],
             }));
         }
     }
-    let output = std::env::var("RMUT_DISCOVERY_INVENTORY")?;
-    serde_json::to_writer(std::fs::File::create(output)?, &inventory)?;
+    if let Some(output) = output {
+        serde_json::to_writer(std::fs::File::create(output)?, &inventory)?;
+    }
     println!("{}", json!({
         "command": "finish",
-        "report": { "baseline": baseline, "mutants": [] },
+        "report": { "baseline": baseline, "mutants": outcomes },
     }));
     Ok(())
 }
