@@ -49,7 +49,16 @@ fn token_separator(left: &str, right: &str) -> &'static str {
 
 struct SwitchRange {
     expression: Range<usize>,
-    boolean_context: bool,
+    kind: SwitchKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SwitchKind {
+    Expression,
+    Condition,
+    Constructor,
+    ReturnDefault,
+    Statement,
 }
 
 fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
@@ -72,7 +81,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
     if parent.kind() == "if_statement" && parent.child_by_field_name("condition") == Some(node) {
         return is_supported_guard(node, source).then(|| SwitchRange {
             expression: node.byte_range(),
-            boolean_context: true,
+            kind: SwitchKind::Condition,
         });
     }
 
@@ -129,7 +138,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
     };
     eligible.then(|| SwitchRange {
         expression: node.byte_range(),
-        boolean_context: false,
+        kind: SwitchKind::Expression,
     })
 }
 
@@ -179,7 +188,7 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         if let Some(switch) = &mutant.switch {
             let range = &switch.expression;
             expressions
-                .entry((range.start, range.end, switch.boolean_context))
+                .entry((range.start, range.end, switch.kind))
                 .or_default()
                 .push(mutant);
         }
@@ -190,7 +199,45 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
     let mut result = String::new();
     let mut cursor = 0;
-    for ((start, end, boolean_context), mutants) in expressions {
+    for ((start, end, kind), mutants) in expressions {
+        if start < cursor {
+            return None;
+        }
+        let boolean_context = kind == SwitchKind::Condition;
+        if matches!(
+            kind,
+            SwitchKind::Constructor | SwitchKind::ReturnDefault | SwitchKind::Statement
+        ) {
+            let [mutant] = mutants.as_slice() else {
+                return None;
+            };
+            result.push_str(&source[cursor..start]);
+            let selected = format!(
+                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\"",
+                mutant.id
+            );
+            match kind {
+                SwitchKind::Constructor | SwitchKind::ReturnDefault => {
+                    let exit = if kind == SwitchKind::Constructor {
+                        "return;"
+                    } else {
+                        "return default;"
+                    };
+                    write!(result, "{{ if ({selected}) {{ {exit} }}")
+                        .expect("writing to String cannot fail");
+                    result.push_str(&source[start + 1..end]);
+                }
+                SwitchKind::Statement => {
+                    write!(result, "{{ if (!({selected})) {{ ")
+                        .expect("writing to String cannot fail");
+                    result.push_str(&source[start..end]);
+                    result.push_str(" } }");
+                }
+                _ => unreachable!(),
+            }
+            cursor = end;
+            continue;
+        }
         // Each branch remains in a C# boolean context, including dynamic or
         // user-defined truth operators, just as in the original if condition.
         let boolean_conversion = if boolean_context {

@@ -1,5 +1,6 @@
 // Stryker-compatible discovery rules from the verified FluentValidation
 // inventory parser at 0ff246c5d2b2348b92eb5c0d80e16ae3ee67e541.
+use super::{SwitchKind, SwitchRange};
 use std::borrow::Cow;
 use std::ops::Range;
 use tree_sitter::Node;
@@ -374,6 +375,43 @@ fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
         .is_some_and(|node| node.kind() == "return_statement" && return_has_value(node))
 }
 
+fn statement_switch(node: Node<'_>, source: &str, replacement: &str) -> Option<SwitchRange> {
+    let kind = match (node.kind(), node.parent()?.kind(), replacement) {
+        ("block", "constructor_declaration", "{}") => SwitchKind::Constructor,
+        ("block", "method_declaration", "{}")
+            if needs_block_epilogue(node, source)
+                && node
+                    .named_children(&mut node.walk())
+                    .filter(|child| !child.is_extra())
+                    .count()
+                    == 1 =>
+        {
+            SwitchKind::ReturnDefault
+        }
+        ("expression_statement", "block", ";")
+            if first_syntax_child(node)
+                .is_some_and(|expression| expression.kind() == "invocation_expression")
+                && !contains_syntax(
+                    node,
+                    &[
+                        "lambda_expression",
+                        "anonymous_method_expression",
+                        "declaration_pattern",
+                        "declaration_expression",
+                        "out",
+                    ],
+                ) =>
+        {
+            SwitchKind::Statement
+        }
+        _ => return None,
+    };
+    Some(SwitchRange {
+        expression: node.byte_range(),
+        kind,
+    })
+}
+
 fn string_member<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
     let receiver = node.child_by_field_name("expression")?;
     if receiver.kind() != "predefined_type" || &source[receiver.byte_range()] != "string" {
@@ -397,7 +435,7 @@ pub(super) fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec
                 }) {
             Some(super::SwitchRange {
                 expression: node.byte_range(),
-                boolean_context: false,
+                kind: SwitchKind::Expression,
             })
         } else {
             let outer = if node.kind() == "prefix_unary_expression" {
@@ -415,7 +453,7 @@ pub(super) fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec
                 .and_then(|condition| super::switch_range(condition, source))
         };
         edits.push(Edit {
-            switch,
+            switch: switch.or_else(|| statement_switch(node, source, &replacement)),
             block: node.kind() == "block",
             block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
             range,

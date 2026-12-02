@@ -461,7 +461,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not fresh:
                     log = (directory / "tool.log").read_text().splitlines()
                     result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
-                    if len(hits) < 19 and (result["switched_mutants"] < 3 or log.count("Switched build ready.") != 1):
+                    if not hits and (result["switched_mutants"] != 18 or log.count("Switched build ready.") != 1):
                         raise ValueError("Expected a shared switched build for eligible all-operator edits")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
