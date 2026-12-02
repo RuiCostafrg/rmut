@@ -33,13 +33,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut inventory = Vec::new();
     let mut outcomes = Vec::new();
     for (index, source) in sources.iter().enumerate() {
-        let discovery = discovery::discover(
+        let mut discovery = discovery::discover(
             &mut parser,
             &source.path,
             &source.content,
             source.active_content.as_deref().unwrap_or(&source.content),
             true,
         ).map_err(|error| io::Error::other(format!("{}: {error}", source.path)))?;
+        if output.is_none() {
+            // Complete enclosed edits before considering the block that covers
+            // them. Only an observed test result proves the edit compiled.
+            discovery.mutations.sort_by_key(|mutant| (mutant.is_block(), mutant.original.len()));
+        }
+        let mut executed = Vec::new();
         for mutant in discovery.mutations {
             if output.is_some() {
                 inventory.push(json!({
@@ -49,16 +55,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 continue;
             }
 
-            let result = request(&mut input, json!({
-                "command": "evaluate", "index": index,
-                "mutatedSource": mutant.apply(&source.content),
-            }));
+            let end = mutant.offset + mutant.original.encode_utf16().count();
+            let covered_by = mutant.is_block().then(|| {
+                executed.iter().find(|(start, stop, _)| mutant.offset <= *start && *stop <= end)
+            }).flatten();
+            let result = if let Some((_, _, witness)) = covered_by {
+                json!({"outcome": "ignored", "details": format!("Enclosed executable mutant: {witness}")})
+            } else {
+                request(&mut input, json!({
+                    "command": "evaluate", "index": index,
+                    "mutatedSource": mutant.apply(&source.content),
+                }))
+            };
             let outcome = match result["outcome"].as_str() {
                 Some("passed") => "survived",
                 Some("testFailed") => "killed",
                 Some(outcome) => outcome,
                 None => return Err(io::Error::other("Invalid mutation evaluation response").into()),
             };
+            if matches!(outcome, "survived" | "killed") {
+                executed.push((mutant.offset, end, mutant.id.clone()));
+            }
             outcomes.push(json!({
                 "id": mutant.id, "path": source.path, "line": mutant.line,
                 "original": mutant.original, "replacement": mutant.replacement,

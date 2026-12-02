@@ -12,7 +12,7 @@ permissions:
 jobs:
   full-inventory:
     runs-on: ubuntu-24.04
-    timeout-minutes: 28
+    timeout-minutes: 48
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -26,12 +26,12 @@ jobs:
         run: |
           git init -q "$RUNNER_TEMP/upstream"
           git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/FluentValidation/FluentValidation.git ffdfb3f9ff86a3ea75134fef01c17e195de29795
-          git fetch --depth=1 origin ef1a11fbaf81ea9a1866db9a4880af5f22e9072d
+          git fetch --depth=1 origin 0ff246c5d2b2348b92eb5c0d80e16ae3ee67e541
       - name: Install stock Stryker and diagnostic Rmut
         run: |
           dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
           # Combine the evaluated compiler inputs with the expanded SmartEnum parser.
-          git show ef1a11f:src/Rmut.Native/src/discovery.rs > src/Rmut.Native/src/discovery.rs
+          git show 0ff246c:src/Rmut.Native/src/discovery.rs > src/Rmut.Native/src/discovery.rs
           python3 - <<'PY'
           from pathlib import Path
 
@@ -60,6 +60,18 @@ jobs:
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
             --timeout 900 || status=$?
           test "$status" -le 1
+      - name: Extend the unfiltered module comparison to the full upstream test suite
+        run: |
+          if ! python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["equivalent"]' "$RUNNER_TEMP/unfiltered-outcomes/summary.json"; then
+            echo "::warning::The 15-test comparison did not establish parity."
+            exit 0
+          fi
+          status=0
+          python3 -B benchmarks/run.py compare fluent-validation-11.12.0-regex-all-operators-full-tests \
+            --checkout "$RUNNER_TEMP/upstream" --output "$RUNNER_TEMP/full-test-outcomes" \
+            --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
+            --timeout 1200 || status=$?
+          test "$status" -le 1
       - name: Save inventories and diagnostic logs
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -80,3 +92,15 @@ jobs:
             ${{ runner.temp }}/unfiltered-outcomes/pair-*/*/*.json
             ${{ runner.temp }}/unfiltered-outcomes/pair-*/*/*.log
             ${{ runner.temp }}/unfiltered-outcomes/pair-*/stryker/reports/*.json
+      - name: Save full-test outcome evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: fluent-validation-11.12.0-regex-all-operators-full-tests
+          if-no-files-found: ignore
+          path: |
+            ${{ runner.temp }}/full-test-outcomes/*.json
+            ${{ runner.temp }}/full-test-outcomes/pair-*/*.json
+            ${{ runner.temp }}/full-test-outcomes/pair-*/*/*.json
+            ${{ runner.temp }}/full-test-outcomes/pair-*/*/*.log
+            ${{ runner.temp }}/full-test-outcomes/pair-*/stryker/reports/*.json

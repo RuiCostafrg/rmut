@@ -171,3 +171,13 @@ The clean measurement applies only to this module and these 15 tests.
 Incremental performance still requires an Rmut build with verified cache
 reuse for the scoped workload. The installed package on this branch does
 not provide that feature.
+
+The [full inventory and unfiltered validator run](https://github.com/RuiCostafrg/rmut/actions/runs/46833858868)
+matched all 5,315 discovery records. In the 22-edit validator slice, 17
+outcomes matched. Three block deletions were redundant under Stryker's
+block filter, and two value-returning method blocks failed Rmut's fresh
+build without a default return. The original reports retain all five
+disagreements. The follow-up run only suppresses a block when it can cite an
+enclosed edit that was built and tested, and it records that edit's ID in
+the report. Once the 15-test run agrees, the same mutation scope runs against
+the full upstream test project before any expanded performance claim.
