@@ -81,10 +81,10 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def execute(command, cwd, log, timeout, parent=None, *, env=ENV):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(command, cwd=cwd, env=env, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -99,7 +99,7 @@ def execute(command, cwd, log, timeout, parent=None):
         ]
         start = time.monotonic()
         deadline = start + timeout
-        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
+        with subprocess.Popen(launcher, cwd=cwd, env=env, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
                 code = process.wait(timeout=timeout)

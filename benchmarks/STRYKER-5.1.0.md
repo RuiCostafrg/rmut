@@ -181,3 +181,28 @@ disagreements. The follow-up run only suppresses a block when it can cite an
 enclosed edit that was built and tested, and it records that edit's ID in
 the report. Once the 15-test run agrees, the same mutation scope runs against
 the full upstream test project before any expanded performance claim.
+
+### Whole-project FluentValidation outcome verification
+
+The 22-edit validator matched for both the linked test assembly and the
+full upstream suite in [run 46881476789](https://github.com/RuiCostafrg/rmut/actions/runs/46881476789).
+That same run verified the 5,315 identities used in the full outcome jobs.
+
+The Stryker reference uses stock 5.1.0 with four test hosts, coverage
+analysis off, and the original full 11.12.0 test project. It performs one
+whole-project compilation and rollback. Its final report must contain the
+verified inventory. The workflow retains raw reports, logs and exit
+status, including when a run cannot complete.
+
+Rmut evaluates 12 file batches with the full upstream test project. The
+verified inventory balances them at 442–444 edits each. Keeping a file
+together preserves the evidence used to skip redundant blocks. Each batch
+writes an append-only outcome journal and can resume matching inputs from
+the preceding GitHub attempt. Failed infrastructure runs and timeouts are
+retained as evidence and retried on resume.
+
+To compare downloaded batch artifacts with the complete Stryker reference,
+pass the original checkout and each batch directory to
+`benchmarks/compare_full_outcomes.py` using repeated `--batch` arguments.
+The comparison retains missing and unfinished edits. The module performance
+results remain separate from this full-project outcome verification.
