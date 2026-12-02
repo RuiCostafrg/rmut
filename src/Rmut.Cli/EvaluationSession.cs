@@ -18,6 +18,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string testProject;
     private readonly string root;
     private readonly string? mutateFile;
+    private readonly string? projectFramework;
+    private readonly string? testFramework;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -82,6 +84,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":direct-baseline";
         if (mutateFile is not null)
             execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
+        projectFramework = options.ProjectFramework;
+        testFramework = options.TestFramework;
+        if (projectFramework is not null || testFramework is not null)
+            execution += $":frameworks:{projectFramework}:{testFramework}";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -549,8 +555,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         string project, string workspace, CancellationToken cancellation)
     {
         var propertiesToQuery = cache is null ? "TargetFrameworks" : "TargetFrameworks,TargetPath";
-        var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
-            "msbuild", project, "-nologo", $"-getProperty:{propertiesToQuery}", "-getItem:Compile");
+        string[] arguments = ["msbuild", project, "-nologo", $"-getProperty:{propertiesToQuery}", "-getItem:Compile"];
+        if (projectFramework is not null)
+            arguments = [.. arguments, $"-property:TargetFramework={projectFramework}"];
+        var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation, arguments);
         if (process.TimedOut)
             return (new RunResult(Outcome.TimedOut, "Production source discovery timed out."), [], null);
         if (process.ExitCode != 0)
@@ -561,8 +569,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var document = JsonDocument.Parse(process.Output);
             var properties = document.RootElement.GetProperty("Properties");
             var frameworks = properties.GetProperty("TargetFrameworks").GetString();
-            if (!string.IsNullOrWhiteSpace(frameworks))
-                return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), [], null);
+            if (projectFramework is null && !string.IsNullOrWhiteSpace(frameworks))
+                return (new RunResult(Outcome.RunnerError, "Use --project-framework to select a production target."), [], null);
+            if (projectFramework is not null && !string.IsNullOrWhiteSpace(frameworks) &&
+                !frameworks.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Contains(projectFramework, StringComparer.OrdinalIgnoreCase))
+                return (new RunResult(Outcome.RunnerError, $"Production project does not target {projectFramework}."), [], null);
 
             var paths = document.RootElement.GetProperty("Items").GetProperty("Compile").EnumerateArray()
                 .Select(item => item.GetProperty("FullPath").GetString()!)
@@ -595,6 +607,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
             : ["build", testProject, "--nologo", .. server.BuildArguments];
+        if (testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
         var environment = server is null ? null : new Dictionary<string, string>
@@ -671,6 +685,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (assembly is null && testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (baseline is { } plan)
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",

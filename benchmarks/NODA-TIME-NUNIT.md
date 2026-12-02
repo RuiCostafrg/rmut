@@ -1,0 +1,7 @@
+# Noda Time NUnit workload
+
+The workload is pinned to [Noda Time 3.3.0](https://github.com/nodatime/nodatime/tree/0c28177ce692febbbc864ad843746e3207ede104). The mutation scope is the full `ZoneYearOffset.cs` file. It implements the calendar rules for recurring time-zone transitions and includes date arithmetic, ordering and boundary checks, equality, and serialization. Upstream's corresponding NUnit fixtures cover forward and backward weekday adjustment, negative days of the month, leap years, and the representable date limits. The benchmark builds the upstream project graph and runs the full upstream NUnit suite at its existing Linux-compatible target.
+
+The production edit replaces the non-leap February fallback's hard-coded last day with a calendar query. It changes executable production code while preserving the calendar rule and leaves the upstream tests, project files, signing, resources, and package dependencies intact.
+
+The comparison uses the common operator set, one mutation worker per tool, Stryker.NET 5.1.0 with its normal coverage analysis, bail, and mixing settings, and an installed Rmut package from this branch. Before interpreting timing, require equivalent per-mutant identities and terminal outcomes, retain all surviving mutants, and verify that the edited runs match fresh controls. The hosted measurement uses five alternating pairs and one warmup, with cgroup CPU usage and peak memory. A difference smaller than the spread or a difference without an identified limiter is inconclusive. The results apply to this module and suite.

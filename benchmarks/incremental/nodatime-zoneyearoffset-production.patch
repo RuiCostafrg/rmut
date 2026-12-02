@@ -1,0 +1,11 @@
+--- a/src/NodaTime/TimeZones/ZoneYearOffset.cs
++++ b/src/NodaTime/TimeZones/ZoneYearOffset.cs
+@@ -188,7 +188,7 @@
+                     // We rely on genuine rules being well-written - and before releasing an nzd file we always
+                     // check that it's in line with zic anyway. Ignoring the brokenness is simpler than fixing
+                     // rules that are only in force for a single year.
+-                    actualDayOfMonth = 28; // We'll now look backwards for the right day-of-week.
++                    actualDayOfMonth = CalendarSystem.Iso.GetDaysInMonth(year, monthOfYear); // We'll now look backwards for the right day-of-week.
+                 }
+                 LocalDate date = new LocalDate(year, monthOfYear, actualDayOfMonth);
+                 if (dayOfWeek != 0)
