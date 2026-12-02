@@ -731,7 +731,11 @@
       "--mutate-file",
       "src/FluentValidation/Validators/RegularExpressionValidator.cs",
       "--execution",
-      "fresh"
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1"
     ],
     "stryker_config": {
       "mutate": [
@@ -762,7 +766,11 @@
       "--mutate-file",
       "src/FluentValidation/Validators/RegularExpressionValidator.cs",
       "--execution",
-      "fresh",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -791,6 +799,7 @@
       }
     },
     "require_terminal_outcomes": true,
+    "require_switched": true,
     "verify_outcome_reuse": true,
     "production_patch": "incremental/fluentvalidation-regex-production.patch",
     "cache_inputs": {
@@ -823,7 +832,11 @@
       "--mutate-file",
       "src/FluentValidation/Validators/RegularExpressionValidator.cs",
       "--execution",
-      "fresh",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",

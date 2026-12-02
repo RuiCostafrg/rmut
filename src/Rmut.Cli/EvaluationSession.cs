@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -311,27 +311,40 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
         var files = new List<SourceFile>();
+        var selectorGuardSources = new List<string>();
         originals.Clear();
         foreach (var source in paths)
         {
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (mutateFile is not null && !string.Equals(mutateFile, originalPath,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                continue;
-            if (!File.Exists(InputPath(originalPath)))
+            var inputPath = InputPath(originalPath);
+            if (!File.Exists(inputPath))
                 continue;
 
+            if (mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            {
+                if (selector is not null)
+                {
+                    var guardSource = await File.ReadAllTextAsync(inputPath, cancellation);
+                    if (guardSource.Contains("Environment", StringComparison.Ordinal) ||
+                        guardSource.Contains(@"\u", StringComparison.Ordinal) ||
+                        guardSource.Contains(@"\U", StringComparison.Ordinal))
+                        selectorGuardSources.Add(guardSource);
+                }
+                continue;
+            }
+
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
-            var content = await File.ReadAllTextAsync(InputPath(originalPath), cancellation);
+            var content = await File.ReadAllTextAsync(inputPath, cancellation);
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)

@@ -12,7 +12,7 @@ pub struct Mutation<'a> {
     pub replacement: &'static str,
     start: usize,
     end: usize,
-    switch: Option<Range<usize>>,
+    switch: Option<SwitchRange>,
 }
 
 impl Mutation<'_> {
@@ -32,20 +32,18 @@ impl Mutation<'_> {
     }
 }
 
-// Switch only complete expression-bodied methods with known primitive operands.
-fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
+struct SwitchRange {
+    expression: Range<usize>,
+    boolean_context: bool,
+}
+
+fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
     while let Some(parent) = node
         .parent()
         .filter(|parent| parent.kind() == "binary_expression")
     {
         node = parent;
     }
-    let arrow = node
-        .parent()
-        .filter(|parent| parent.kind() == "arrow_expression_clause")?;
-    let method = arrow
-        .parent()
-        .filter(|parent| parent.kind() == "method_declaration")?;
     let text = |node: Node<'_>| &source[node.byte_range()];
     let expression = text(node);
     if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
@@ -55,6 +53,19 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
         return None;
     }
 
+    let parent = node.parent()?;
+    if parent.kind() == "if_statement" && parent.child_by_field_name("condition") == Some(node) {
+        return is_supported_guard(node, source).then(|| SwitchRange {
+            expression: node.byte_range(),
+            boolean_context: true,
+        });
+    }
+
+    // Expression-bodied methods still require known primitive operands.
+    let arrow = (parent.kind() == "arrow_expression_clause").then_some(parent)?;
+    let method = arrow
+        .parent()
+        .filter(|parent| parent.kind() == "method_declaration")?;
     let parameters = method.child_by_field_name("parameters")?;
     let mut cursor = parameters.walk();
     let primitives: Vec<_> = parameters
@@ -101,15 +112,59 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
         }),
         _ => false,
     };
-    eligible.then(|| node.byte_range())
+    eligible.then(|| SwitchRange {
+        expression: node.byte_range(),
+        boolean_context: false,
+    })
+}
+
+// Keep the full condition together so null checks continue to short-circuit
+// the call. Avoid conditions that bind variables or contain other expressions.
+fn is_supported_guard(node: Node<'_>, source: &str) -> bool {
+    let text = |node: Node<'_>| &source[node.byte_range()];
+    let null_check = |node: Node<'_>, expected| {
+        let operator = node.child_by_field_name("operator")?;
+        let left = node.child_by_field_name("left")?;
+        let right = node.child_by_field_name("right")?;
+        (text(operator) == expected
+            && left.kind() == "identifier"
+            && right.kind() == "null_literal")
+            .then(|| text(left))
+    };
+
+    let guard = || {
+        let operator = node.child_by_field_name("operator")?;
+        let receiver = null_check(node.child_by_field_name("left")?, "!=")?;
+        let negation = node.child_by_field_name("right")?;
+        let call = negation.named_child(0)?;
+        let member = call.child_by_field_name("function")?;
+        let target = member.child_by_field_name("expression")?;
+        let args = call.child_by_field_name("arguments")?;
+        let argument = args.named_child(0)?;
+        Some(
+            text(operator) == "&&"
+                && negation.kind() == "prefix_unary_expression"
+                && text(negation).starts_with('!')
+                && call.kind() == "invocation_expression"
+                && member.kind() == "member_access_expression"
+                && target.kind() == "identifier"
+                && text(target) == receiver
+                && args.named_child_count() == 1
+                && argument.named_child(0).is_some_and(|value| {
+                    value.kind() == "identifier" && text(value) == text(argument)
+                }),
+        )
+    };
+    null_check(node, "==").is_some() || guard() == Some(true)
 }
 
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
     let mut expressions = BTreeMap::<_, Vec<_>>::new();
     for mutant in mutations {
-        if let Some(range) = &mutant.switch {
+        if let Some(switch) = &mutant.switch {
+            let range = &switch.expression;
             expressions
-                .entry((range.start, range.end))
+                .entry((range.start, range.end, switch.boolean_context))
                 .or_default()
                 .push(mutant);
         }
@@ -120,18 +175,28 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
     let mut result = String::new();
     let mut cursor = 0;
-    for ((start, end), mutants) in expressions {
+    for ((start, end, boolean_context), mutants) in expressions {
+        // Each branch remains in a C# boolean context, including dynamic or
+        // user-defined truth operators, just as in the original if condition.
+        let boolean_conversion = if boolean_context {
+            " ? true : false"
+        } else {
+            ""
+        };
         result.push_str(&source[cursor..start]);
         result.push('(');
         for mutant in mutants {
             let left = &source[start..mutant.start];
             let right = &source[mutant.end..end];
+            let spacing = if boolean_context { "" } else { " " };
             write!(result,
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? ({left} {} {right}) : ",
+                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? (({left}{spacing}{}{spacing}{right}){boolean_conversion}) : ",
                 mutant.id, mutant.replacement).expect("writing to String cannot fail");
         }
-        result.push('(');
+        result.push_str("((");
         result.push_str(&source[start..end]);
+        result.push(')');
+        result.push_str(boolean_conversion);
         result.push_str("))");
         cursor = end;
     }
@@ -169,6 +234,49 @@ pub struct Discovery<'a> {
     pub can_instrument: bool,
 }
 
+fn shadows_selector(node: Node<'_>, source: &str) -> bool {
+    matches!(
+        node.kind(),
+        "class_declaration"
+            | "struct_declaration"
+            | "record_declaration"
+            | "interface_declaration"
+            | "enum_declaration"
+            | "delegate_declaration"
+    ) && node.child_by_field_name("name").is_some_and(|name| {
+        let name = &source[name.byte_range()];
+        name.trim_start_matches('@') == "Environment" || name.contains('\\')
+    })
+}
+
+// Scoped mutation still has to look for selector shadowing in other compiler
+// inputs. Inspect declarations without discovering any mutations in them.
+pub fn allows_selector(parser: &mut Parser, source: &str) -> bool {
+    let Some(tree) = parser.parse(source, None) else {
+        return false;
+    };
+    if tree.root_node().has_error() {
+        return false;
+    }
+    let mut cursor = tree.walk();
+    'walk: loop {
+        if shadows_selector(cursor.node(), source) {
+            return false;
+        }
+        if cursor.goto_first_child() {
+            continue;
+        }
+        loop {
+            if cursor.goto_next_sibling() {
+                continue 'walk;
+            }
+            if !cursor.goto_parent() {
+                return true;
+            }
+        }
+    }
+}
+
 pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Result<Discovery<'a>> {
     let tree = parser
         .parse(source, None)
@@ -188,18 +296,7 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         }
         // A project-local type can shadow the framework selector even when
         // the compiler's type-conflict warning has been suppressed.
-        if matches!(
-            node.kind(),
-            "class_declaration"
-                | "struct_declaration"
-                | "record_declaration"
-                | "interface_declaration"
-                | "enum_declaration"
-                | "delegate_declaration"
-        ) && node.child_by_field_name("name").is_some_and(|name| {
-            let name = &source[name.byte_range()];
-            name.trim_start_matches('@') == "Environment" || name.contains('\\')
-        }) {
+        if shadows_selector(node, source) {
             can_instrument = false;
         }
         if node.kind() == "binary_expression" {
@@ -256,4 +353,63 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         mutations,
         can_instrument,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn instruments_null_guards_as_complete_boolean_conditions() {
+        let source = r#"
+class Validator {
+    bool IsValid(Regex regex, string value) {
+        if (value == null) return true;
+        if (regex != null && !regex.IsMatch(value)) return false;
+        return true;
+    }
+}
+"#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let found = discover(&mut parser, "Validator.cs", source).unwrap();
+        assert_eq!(found.mutations.len(), 3);
+        assert!(found.mutations.iter().all(Mutation::can_switch));
+        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        assert!(switched.contains("(value != null) ? true : false"));
+        assert!(switched.contains("(regex == null && !regex.IsMatch(value)) ? true : false"));
+        assert!(switched.contains("(regex != null || !regex.IsMatch(value)) ? true : false"));
+        assert!(switched.contains("(regex != null && !regex.IsMatch(value)) ? true : false"));
+    }
+
+    #[test]
+    fn keeps_conditions_that_bind_variables_on_fresh_execution() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let source =
+            "class C { bool M(object x) { if (x is int n && n == 1) return true; return false; } }";
+        let found = discover(&mut parser, "C.cs", source).unwrap();
+        assert_eq!(found.mutations.len(), 2);
+        assert!(found.mutations.iter().all(|mutant| !mutant.can_switch()));
+    }
+
+    #[test]
+    fn detects_selector_shadowing_in_inactive_sources() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        assert!(!allows_selector(
+            &mut parser,
+            "#if X\nnamespace System { class Environment {} }\n#endif"
+        ));
+        assert!(allows_selector(
+            &mut parser,
+            "class C { string M() => System.Environment.NewLine; }"
+        ));
+    }
 }

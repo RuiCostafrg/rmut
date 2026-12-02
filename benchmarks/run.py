@@ -184,7 +184,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
-            if spec.get("verify_outcome_reuse"):
+            if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
                 excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
@@ -254,7 +254,9 @@ def run_tool(tool, args, spec, run_dir):
                 subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=workspace, check=True)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
-        if args.scenario == "incremental":
+        incremental = args.scenario == "incremental"
+        scoped_switched = tool == "rmut" and spec.get("require_switched") and "mutation_file" in spec
+        if incremental or scoped_switched:
             fresh_dir = run_dir / "fresh"
             fresh_dir.mkdir()
             # Recreate the source to exclude build outputs from either incremental stage.
@@ -264,12 +266,13 @@ def run_tool(tool, args, spec, run_dir):
                 subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=fresh_workspace, check=True)
             fresh_sample, fresh_records = invoke(tool, args, spec, fresh_workspace, fresh_dir, fresh=True)
             result["fresh"] = fresh_sample
-            result["seed_differential"] = differential(seed[1], records)
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
             if tool == "rmut" and any(result["fresh_differential"].values()):
-                raise ValueError(f"{tool} incremental outcomes differ from fresh execution")
+                raise ValueError(f"{tool} outcomes differ from fresh execution")
+        if incremental:
+            result["seed_differential"] = differential(seed[1], records)
             if tool == "rmut" and spec.get("verify_outcome_reuse"):
                 if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between cached and fresh execution")
@@ -440,6 +443,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 reused_ids = hits if args.scenario == "incremental" else []
                 if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
+                if "mutation_file" in spec and log.count("Switched build ready.") != int(bool(switched_ids)):
+                    raise ValueError("Expected one shared mutant build for scoped switched execution")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")

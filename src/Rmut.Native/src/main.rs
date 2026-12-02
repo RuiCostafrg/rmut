@@ -44,6 +44,8 @@ struct Sources {
     switched_cache: bool,
     #[serde(default)]
     switched_workers: usize,
+    #[serde(default)]
+    selector_guard_sources: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -187,10 +189,16 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     let mut switched = false;
-    if let Some(selector) = sources
-        .selector
-        .filter(|_| reused.is_none() && candidates.iter().all(|file| file.can_instrument))
-    {
+    if let Some(selector) = sources.selector.filter(|_| {
+        reused.is_none()
+            && candidates.iter().all(|file| file.can_instrument)
+            && sources
+                .selector_guard_sources
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .all(|source| discovery::allows_selector(&mut parser, source))
+    }) {
         let files: Vec<_> = sources
             .paths
             .iter()
