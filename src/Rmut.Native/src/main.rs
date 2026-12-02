@@ -223,6 +223,52 @@ fn explicit_host_crash(result: &RunResult, stryker_compatibility: bool) -> Optio
     })
 }
 
+fn unassigned_local(details: &str) -> Option<&str> {
+    let mut errors = details
+        .lines()
+        .filter_map(|line| line.split_once(": error "));
+    let first = errors
+        .next()?
+        .1
+        .split_once("CS0165: Use of unassigned local variable '")?
+        .1;
+    let (name, _) = first.split_once('\'')?;
+    errors
+        .all(|(_, error)| error.starts_with("CS0165:") && error.contains(&format!("'{name}'")))
+        .then_some(name)
+}
+
+fn both_report_same_unassigned_local(group: &RunResult, isolated: &RunResult) -> bool {
+    if !matches!(isolated.outcome, Outcome::BuildFailed) {
+        return false;
+    }
+    match (
+        group.details.as_deref().and_then(unassigned_local),
+        isolated.details.as_deref().and_then(unassigned_local),
+    ) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+fn mixed_operator_rollback(details: &str) -> bool {
+    let mut operator = false;
+    let mut conditional = false;
+    for (_, error) in details
+        .lines()
+        .filter_map(|line| line.split_once(": error "))
+    {
+        if error.starts_with("CS0019:") && error.contains("target-typed conditional expression") {
+            operator = true;
+        } else if error.starts_with("CS0173:") && error.contains("method group") {
+            conditional = true;
+        } else {
+            return false;
+        }
+    }
+    operator && conditional
+}
+
 fn only_missing_return(details: &str) -> bool {
     let mut codes = details
         .lines()
@@ -315,20 +361,47 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     &format!("Mixed block probe {} [{block} {pattern}]", source.path),
                     &result,
                 )?;
-                if !matches!(result.outcome, Outcome::Passed) {
-                    uncertain.extend(block.split_whitespace().map(str::to_owned));
-                    uncertain.insert(pattern.to_owned());
-                }
+                let mut retained = Vec::new();
                 if matches!(result.outcome, Outcome::BuildFailed) {
-                    let result = host.call(Request::CompileBlockProbe {
+                    let isolated: RunResult = host.call(Request::CompileBlockProbe {
                         index,
                         content: isolated,
                     })?;
                     log_result(
                         host,
                         &format!("Isolated pattern probe {} [{pattern}]", source.path),
-                        &result,
+                        &isolated,
                     )?;
+                    if sources.stryker_compatibility
+                        && both_report_same_unassigned_local(&result, &isolated)
+                    {
+                        retained.extend(
+                            file.mutations
+                                .iter()
+                                .filter(|mutation| {
+                                    mutation.preserves_assignment_on_removal
+                                        && block.split_whitespace().any(|id| id == mutation.id)
+                                        && compiled.contains(&mutation.id)
+                                })
+                                .map(|mutation| mutation.id.as_str()),
+                        );
+                        if !retained.is_empty() {
+                            host.send(Request::Log {
+                                text: format!("Retained mixed blocks [{}]", retained.join(" ")),
+                            })?;
+                        }
+                    }
+                }
+                if !matches!(result.outcome, Outcome::Passed) {
+                    let excluded: Vec<_> = block
+                        .split_whitespace()
+                        .filter(|id| !retained.contains(id))
+                        .chain(std::iter::once(pattern))
+                        .collect();
+                    uncertain.extend(excluded.iter().map(|id| (*id).to_owned()));
+                    host.send(Request::Log {
+                        text: format!("Mixed group exclusions [{}]", excluded.join(" ")),
+                    })?;
                 }
             }
         }
@@ -400,6 +473,47 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 raw_details,
                 result,
             });
+        }
+        if sources.stryker_compatibility {
+            if let Some(selector) = sources.block_probe_selector.as_deref() {
+                let results = &mut report.mutants[first..];
+                for (outer, child, content) in discovery::mixed_binary_probes(
+                    &mut parser,
+                    &source.content,
+                    &file.mutations,
+                    selector,
+                ) {
+                    if !matches!(results[child].result.outcome, Outcome::BuildFailed)
+                        || !matches!(
+                            results[outer].result.outcome,
+                            Outcome::Killed | Outcome::Survived
+                        )
+                    {
+                        continue;
+                    }
+                    let mixed: RunResult =
+                        host.call(Request::CompileBlockProbe { index, content })?;
+                    log_result(
+                        host,
+                        &format!(
+                            "Mixed binary probe {} [{} {}]",
+                            source.path, results[outer].id, results[child].id
+                        ),
+                        &mixed,
+                    )?;
+                    if matches!(mixed.outcome, Outcome::BuildFailed)
+                        && mixed
+                            .details
+                            .as_deref()
+                            .is_some_and(mixed_operator_rollback)
+                    {
+                        let outer = &mut results[outer];
+                        outer.raw_outcome = Some(outer.result.outcome);
+                        outer.raw_details = outer.result.details.take();
+                        outer.result = mixed;
+                    }
+                }
+            }
         }
         if sources.ignore_blocks {
             apply_block_filter(

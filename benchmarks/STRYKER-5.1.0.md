@@ -292,3 +292,18 @@ comparison expression ill-typed. Its rollback log names both alternatives
 in each group. Rmut's single-edit builds do not encounter that interaction.
 The compatibility mode leaves these results and the uncertain loop result
 as observed until independent rollback attribution is available.
+
+The pinned Stryker rollback fixture emits CS0019 over the binary expression
+and CS0173 over the inner LINQ conditional. It rolls back the LINQ selector
+and the first operator selector, leaving the second relational alternative.
+Compatibility mode tests that same grouping when a direct member edit
+fails alone and its enclosing operator edit completes. It reports the
+operator rollback only if the independent mixed compiler probe emits
+both diagnostics. The original outcome and details remain available.
+
+For a declaration-pattern group, a previously compiled loop block can
+remain eligible if removing it cannot erase an explicit assignment or
+control-flow exit, and the isolated pattern probe repeats the same CS0165
+for the same local. The enclosing callable is still withheld. Hosted
+conformance requires all 93 ignore identities, all 396 reported outcomes,
+and zero unfinished compatibility outcomes.

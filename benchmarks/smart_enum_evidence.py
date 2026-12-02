@@ -23,6 +23,10 @@ def collect(pair_dir):
         if kind == "Mixed block probe" and outcome != "Passed":
             uncertain.update(ids.split())
 
+    exclusions = re.findall(r"^Mixed group exclusions \[([^\]]+)\]$", log, re.M)
+    if exclusions:
+        uncertain = set(" ".join(exclusions).split())
+
     sources, upstream = {}, {}
     for filename, file in reference["files"].items():
         if not file["mutants"]:

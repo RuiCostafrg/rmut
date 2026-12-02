@@ -15,6 +15,7 @@ pub struct Mutation<'a> {
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
     terminal_throw: bool,
+    pub preserves_assignment_on_removal: bool,
     start: usize,
     end: usize,
     switch: Option<Range<usize>>,
@@ -270,6 +271,7 @@ pub fn discover<'a>(
                             block_epilogue: String::new(),
                             pattern_statement: None,
                             terminal_throw: false,
+                            preserves_assignment_on_removal: false,
                             range: operator.byte_range(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
@@ -306,6 +308,7 @@ pub fn discover<'a>(
                  block_epilogue,
                  pattern_statement,
                  terminal_throw,
+                 preserves_assignment_on_removal,
                  range,
                  replacement,
                  switch,
@@ -329,6 +332,7 @@ pub fn discover<'a>(
                     block_epilogue,
                     pattern_statement,
                     terminal_throw,
+                    preserves_assignment_on_removal,
                     start: range.start,
                     end: range.end,
                     switch,
@@ -347,6 +351,7 @@ struct Edit<'a> {
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
     terminal_throw: bool,
+    pub preserves_assignment_on_removal: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
     switch: Option<Range<usize>>,
@@ -677,6 +682,83 @@ fn block_epilogue(block: Node<'_>, source: &str) -> String {
     output
 }
 
+pub fn mixed_binary_probes(
+    parser: &mut Parser,
+    source: &str,
+    mutations: &[Mutation<'_>],
+    selector: &str,
+) -> Vec<(usize, usize, String)> {
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let mut groups = Vec::new();
+    for (child_index, child) in mutations.iter().enumerate() {
+        if linq_replacement(child.original) != Some(child.replacement.as_ref()) {
+            continue;
+        }
+        let Some(member) = tree
+            .root_node()
+            .descendant_for_byte_range(child.start, child.end)
+            .and_then(|name| name.parent())
+            .filter(|node| node.kind() == "member_access_expression")
+        else {
+            continue;
+        };
+        let Some(binary) = member
+            .parent()
+            .filter(|node| node.kind() == "binary_expression")
+        else {
+            continue;
+        };
+        let Some(operator) = binary.child_by_field_name("operator") else {
+            continue;
+        };
+        let Some((outer_index, outer)) = mutations.iter().enumerate().find(|(_, edit)| {
+            edit.start == operator.start_byte() && edit.end == operator.end_byte()
+        }) else {
+            continue;
+        };
+        // The first operator selector wraps the original expression with its
+        // nested operand mutations. Later alternatives wrap that selector.
+        let original = &source[binary.byte_range()];
+        let alternate = format!(
+            "{}{}{}",
+            &source[binary.start_byte()..outer.start],
+            outer.replacement,
+            &source[outer.end..binary.end_byte()]
+        );
+        let original_member = &source[member.byte_range()];
+        let alternate_member = format!(
+            "{}{}",
+            &source[member.start_byte()..child.start],
+            child.replacement
+        );
+        let guard = |id: &str| {
+            format!("global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{id}\"")
+        };
+        let operand = format!(
+            "({} ? {alternate_member} : {original_member})",
+            guard(&child.id)
+        );
+        let base = format!(
+            "{}{operand}{}",
+            &original[..member.start_byte() - binary.start_byte()],
+            &source[member.end_byte()..binary.end_byte()]
+        );
+        groups.push((
+            outer_index,
+            child_index,
+            format!(
+                "{}({} ? {alternate} : {base}){}",
+                &source[..binary.start_byte()],
+                guard(&outer.id),
+                &source[binary.end_byte()..]
+            ),
+        ));
+    }
+    groups
+}
+
 fn pattern_statement(node: Node<'_>) -> Option<(Range<usize>, Range<usize>)> {
     let pattern = node.child_by_field_name("pattern")?;
     if node.kind() != "is_pattern_expression" || !contains_syntax(pattern, &["declaration_pattern"])
@@ -724,7 +806,7 @@ pub fn instrument_pattern_groups<'a>(
         let adjusted: Vec<_> = blocks.iter().map(|block| Mutation {
             id: block.id.clone(), line: block.line, original: block.original,
             replacement: Cow::Borrowed("{}"), offset: block.offset, block: true,
-            block_epilogue: block.block_epilogue.clone(), pattern_statement: None, terminal_throw: false,
+            block_epilogue: block.block_epilogue.clone(), pattern_statement: None, terminal_throw: false, preserves_assignment_on_removal: false,
             start: block.start + if block.start >= statement.end { growth } else { 0 },
             end: block.end + if block.end > statement.start { growth } else { 0 },
             switch: None,
@@ -746,6 +828,28 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
                 String::new()
             },
             pattern_statement: pattern_statement(node),
+            preserves_assignment_on_removal: node.kind() == "block"
+                && node.parent().is_some_and(|parent| {
+                    matches!(
+                        parent.kind(),
+                        "foreach_statement" | "for_statement" | "while_statement"
+                    )
+                })
+                && !contains_syntax(
+                    node,
+                    &[
+                        "return_statement",
+                        "throw_statement",
+                        "assignment_expression",
+                        "out",
+                        "goto_statement",
+                        "break_statement",
+                        "continue_statement",
+                        "yield_statement",
+                        "prefix_unary_expression",
+                        "postfix_unary_expression",
+                    ],
+                ),
             terminal_throw: node.kind() == "throw_statement"
                 && node.parent().is_some_and(|body| {
                     body.kind() == "block"
@@ -1107,5 +1211,42 @@ mod tests {
         assert!(!repairs
             .iter()
             .any(|text| text.contains("void Void() { return default; }")));
+    }
+    #[test]
+    fn mixed_operator_uses_the_innermost_relational_alternative() {
+        let source = "class C { bool M(C values) => values.Count > 1; }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let groups = mixed_binary_probes(&mut parser, source, &edits, "SELECTOR");
+        assert_eq!(groups.len(), 1);
+        let (outer, child, text) = &groups[0];
+        assert_eq!(edits[*outer].replacement, "<");
+        assert_eq!(edits[*child].replacement, "Sum");
+        assert!(text.contains("? values.Count < 1 :"));
+        assert!(text.contains("? values.Sum : values.Count) > 1"));
+        assert!(!parser.parse(text, None).unwrap().root_node().has_error());
+    }
+
+    #[test]
+    fn loop_rollback_exemption_requires_no_control_flow_or_assignment() {
+        let source = "class C { void M(int[] xs) { foreach (var x in xs) { Call(x); } foreach (var x in xs) { xs[0] = x; } } }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let exempt: Vec<_> = edits
+            .iter()
+            .filter(|edit| edit.preserves_assignment_on_removal)
+            .collect();
+        assert_eq!(exempt.len(), 1);
+        assert!(exempt[0].original.contains("Call(x);"));
     }
 }
