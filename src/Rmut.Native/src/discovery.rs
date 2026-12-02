@@ -278,6 +278,10 @@ pub fn discover<'a>(
                     match token {
                         "&" => &["|"][..],
                         "|" => &["&"][..],
+                        "^" => &["=="][..],
+                        "<<" => &[">>", ">>>"][..],
+                        ">>" => &["<<", ">>>"][..],
+                        ">>>" => &["<<", ">>"][..],
                         "+" if ["left", "right"]
                             .into_iter()
                             .any(|side| node.child_by_field_name(side).is_some_and(is_string)) =>
@@ -373,7 +377,7 @@ struct Edit<'a> {
 
 fn skip_stryker_subtree(node: Node<'_>, source: &str) -> bool {
     match node.kind() {
-        "attribute_list" | "parameter_list" | "enum_member_declaration" | "using_directive" => true,
+        "attribute_list" | "global_attribute" | "parameter_list" | "enum_member_declaration" | "using_directive" => true,
         "field_declaration" | "local_declaration_statement" => {
             let mut cursor = node.walk();
             let is_const = node
@@ -482,6 +486,13 @@ fn removable_block(node: Node<'_>, source: &str) -> bool {
     true
 }
 
+fn bare_type_test(node: Node<'_>) -> bool {
+    node.child_by_field_name("pattern")
+        .filter(|pattern| pattern.kind() == "constant_pattern")
+        .and_then(first_syntax_child)
+        .is_some_and(|name| matches!(name.kind(), "identifier" | "member_access_expression"))
+}
+
 fn negatable_condition(mut node: Node<'_>) -> bool {
     if !node.parent().is_some_and(|parent| {
         matches!(parent.kind(), "if_statement" | "while_statement")
@@ -490,6 +501,9 @@ fn negatable_condition(mut node: Node<'_>) -> bool {
         return false;
     }
     if node.kind() == "is_pattern_expression" {
+        if bare_type_test(node) {
+            return true;
+        }
         // The grammar can absorb the remainder of a condition into a
         // constant pattern, e.g. "x is null && flag". Roslyn treats that
         // as a binary condition. Parenthesized pattern expressions stop
@@ -637,9 +651,12 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
                 1
             }
     });
+    let after_colon = &source[colon.end_byte()..alternative.start_byte()];
+    let alternative_start = after_colon.rfind(['\n', '\r'])
+        .map_or(alternative.start_byte(), |index| colon.end_byte() + index + 1);
     Some((
         &source[consequence.start_byte()..consequence.end_byte() + trailing_end],
-        &source[alternative.byte_range()],
+        &source[alternative_start..alternative.end_byte()],
     ))
 }
 
@@ -781,6 +798,53 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             }
             return;
         }
+        "assignment_expression" => {
+            let Some(operator) = node.child_by_field_name("operator") else {
+                return;
+            };
+            let alternatives: &[&str] = match operator.kind() {
+                "+=" if ["left", "right"].iter()
+                    .any(|side| node.child_by_field_name(side).is_some_and(is_string)) => &[],
+                "+=" => &["-="],
+                "-=" => &["+="],
+                "*=" => &["/="],
+                "/=" | "%=" => &["*="],
+                "&=" => &["|=", "^="],
+                "|=" => &["&=", "^="],
+                "^=" => &["|=", "&="],
+                "<<=" => &[">>=", ">>>="],
+                ">>=" => &["<<=", ">>>="],
+                ">>>=" => &["<<=", ">>="],
+                "??=" => &["="],
+                _ => &[],
+            };
+            for &replacement in alternatives {
+                add(operator.byte_range(), Cow::Borrowed(replacement));
+            }
+            return;
+        }
+        "binary_expression"
+            if node.child_by_field_name("operator").is_some_and(|op| op.kind() == "^") =>
+        {
+            add(node.byte_range(), Cow::Owned(format!("~({})", text(node))));
+            return;
+        }
+        "relational_pattern" => {
+            if let Some(operator) = node.child(0) {
+                for &replacement in replacements(operator.kind()) {
+                    add(operator.byte_range(), Cow::Borrowed(replacement));
+                }
+            }
+            return;
+        }
+        "array_creation_expression" | "stackalloc_expression" => {
+            if let Some(initializer) = node.named_children(&mut node.walk())
+                .find(|child| child.kind() == "initializer_expression" && first_syntax_child(*child).is_some())
+            {
+                add(initializer.byte_range(), Cow::Borrowed("{}"));
+            }
+            return;
+        }
         "conditional_expression" => {
             if let Some((consequence, alternative)) = conditional_branches(node, source) {
                 for value in ["true", "false"] {
@@ -882,6 +946,7 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             }
         }
         "interpolated_string_expression" if node.child_count() > 3 => "$\"\"",
+        "is_pattern_expression" if bare_type_test(node) => return,
         "is_pattern_expression" => {
             let Some(pattern) = node.child_by_field_name("pattern") else {
                 return;
@@ -940,6 +1005,44 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_discovery_covers_assignments_shifts_patterns_and_array_initializers() {
+        let source = r#"
+          [assembly: Example("unchanged", true)]
+          class C {
+            void F(string s, int n, int? k, object x) {
+              n += 1;
+              n /= 2;
+              k ??= 3;
+              n |= 4;
+              s += "text";
+              int shifted = n >> 1;
+              int xor = n ^ 1;
+              if (x is C) {}
+              bool typed = x is C;
+              bool matched = x is { Length: > 0 };
+              int[] array = new int[] { 1 };
+            }
+          }
+        "#;
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let edits: Vec<_> = discovery.mutations.iter()
+            .map(|mutant| (mutant.original, mutant.replacement.as_ref()))
+            .collect();
+        for edit in [
+            ("+=", "-="), ("/=", "*="), ("??=", "="), ("|=", "&="), ("|=", "^="),
+            (">>", "<<"), (">>", ">>>"), ("^", "=="), ("n ^ 1", "~(n ^ 1)"),
+            ("x is C", "!(x is C)"), (">", "<"), (">", ">="), ("{ 1 }", "{}"),
+        ] {
+            assert!(edits.contains(&edit), "missing {edit:?}: {edits:?}");
+        }
+        assert_eq!(edits.iter().filter(|(old, _)| *old == "+=").count(), 1);
+        assert_eq!(edits.iter().filter(|(old, _)| *old == "x is C").count(), 1);
+        assert!(!edits.iter().any(|(old, _)| *old == "true" || old.contains("unchanged")));
+    }
 
     #[test]
     fn expanded_discovery_mutates_coalescing_and_keyword_string_empty() {
