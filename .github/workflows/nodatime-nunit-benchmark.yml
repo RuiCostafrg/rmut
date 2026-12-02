@@ -48,7 +48,7 @@ jobs:
           import sys
 
           with open("benchmarks/nodatime-workloads.json") as stream:
-              spec = json.load(stream)["nodatime-zoneyearoffset"]
+              spec = json.load(stream)["nodatime-transition"]
           path = sys.argv[1]
           subprocess.run(["git", "init", "--quiet", path], check=True)
           subprocess.run(["git", "-C", path, "fetch", "--depth=1", spec["repository"], spec["revision"]], check=True)
@@ -63,13 +63,13 @@ jobs:
           git rev-parse HEAD
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           common=(--manifest benchmarks/nodatime-workloads.json --checkout "$RUNNER_TEMP/upstream"
-            --timeout 360 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
+            --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
             --rmut "$RUNNER_TEMP/rmut/rmut")
-          workload=nodatime-zoneyearoffset
+          workload=nodatime-transition
           edit=()
           if [[ "$SCENARIO" == incremental ]]; then
-            workload=incremental-nodatime-zoneyearoffset
-            edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-zoneyearoffset-production.patch)
+            workload=incremental-nodatime-transition
+            edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-transition-production.patch)
           fi
           taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
             "${common[@]}" "${edit[@]}" --output "$report/parity"
@@ -88,7 +88,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: nodatime-zoneyearoffset-${{ matrix.scenario }}
+          name: nodatime-transition-${{ matrix.scenario }}
           path: |
             ${{ runner.temp }}/nodatime-evidence/**/*.json
             ${{ runner.temp }}/nodatime-evidence/**/*.log

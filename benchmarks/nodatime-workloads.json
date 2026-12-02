@@ -1,10 +1,10 @@
 {
-  "nodatime-zoneyearoffset": {
+  "nodatime-transition": {
     "repository": "https://github.com/nodatime/nodatime.git",
     "revision": "0c28177ce692febbbc864ad843746e3207ede104",
     "project": "src/NodaTime/NodaTime.csproj",
     "test_project": "src/NodaTime.Test/NodaTime.Test.csproj",
-    "mutation_file": "src/NodaTime/TimeZones/ZoneYearOffset.cs",
+    "mutation_file": "src/NodaTime/TimeZones/Transition.cs",
     "shared_operators": true,
     "excluded_mutator_names": [
       "Block removal mutation",
@@ -24,31 +24,31 @@
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/ZoneYearOffset.cs",
+      "src/NodaTime/TimeZones/Transition.cs",
       "--execution",
       "switched",
       "--switched-workers",
       "1",
       "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     ],
     "stryker_config": {
       "mutate": [
-        "**/ZoneYearOffset.cs"
+        "**/Transition.cs"
       ],
       "target-framework": "net10.0",
       "concurrency": 1,
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true
   },
-  "incremental-nodatime-zoneyearoffset": {
+  "incremental-nodatime-transition": {
     "repository": "https://github.com/nodatime/nodatime.git",
     "revision": "0c28177ce692febbbc864ad843746e3207ede104",
     "project": "src/NodaTime/NodaTime.csproj",
     "test_project": "src/NodaTime.Test/NodaTime.Test.csproj",
-    "mutation_file": "src/NodaTime/TimeZones/ZoneYearOffset.cs",
+    "mutation_file": "src/NodaTime/TimeZones/Transition.cs",
     "shared_operators": true,
     "excluded_mutator_names": [
       "Block removal mutation",
@@ -68,7 +68,7 @@
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/ZoneYearOffset.cs",
+      "src/NodaTime/TimeZones/Transition.cs",
       "--execution",
       "switched",
       "--switched-workers",
@@ -78,11 +78,11 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     ],
     "stryker_config": {
       "mutate": [
-        "**/ZoneYearOffset.cs"
+        "**/Transition.cs"
       ],
       "target-framework": "net10.0",
       "concurrency": 1,
@@ -101,7 +101,7 @@
         "enabled": true,
         "provider": "Disk"
       },
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true,
@@ -111,7 +111,7 @@
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/ZoneYearOffset.cs",
+      "src/NodaTime/TimeZones/Transition.cs",
       "--execution",
       "switched",
       "--switched-workers",
@@ -121,11 +121,11 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     ],
     "stryker_seed_config": {
       "mutate": [
-        "**/ZoneYearOffset.cs"
+        "**/Transition.cs"
       ],
       "target-framework": "net10.0",
       "concurrency": 1,
@@ -144,9 +144,9 @@
         "enabled": true,
         "provider": "Disk"
       },
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
     },
-    "production_patch": "incremental/nodatime-zoneyearoffset-production.patch",
+    "production_patch": "incremental/nodatime-transition-production.patch",
     "verify_outcome_reuse": true,
     "cache_inputs": {
       "complete": true,
