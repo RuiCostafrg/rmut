@@ -533,7 +533,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
