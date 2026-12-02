@@ -1,7 +1,8 @@
 name: FluentValidation Rmut outcome batches
 
 on:
-  pull_request:
+  push:
+    branches: [bench/fluentvalidation-11-12]
     paths:
       - '.github/workflows/fluentvalidation-rmut-batches.yml'
       - 'benchmarks/outcome_batches.py'

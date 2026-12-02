@@ -1,7 +1,8 @@
 name: FluentValidation whole-project outcomes
 
 on:
-  pull_request:
+  push:
+    branches: [bench/fluentvalidation-11-12]
     paths:
       - '.github/workflows/fluentvalidation-full-outcomes.yml'
       - 'benchmarks/full_outcomes.py'
