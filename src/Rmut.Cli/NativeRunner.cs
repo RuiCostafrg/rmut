@@ -69,7 +69,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, AttributeCoverage = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -141,6 +141,13 @@ internal static class NativeRunner
                         await ReplyAsync(results);
                         break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
+                        if (session.TryReuse(evaluation.Id, out var reusedSwitched))
+                        {
+                            log($"Reused outcome {evaluation.Id}");
+                            session.Remember(evaluation.Id, reusedSwitched, switched: true);
+                            await ReplyAsync(reusedSwitched);
+                            break;
+                        }
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
                         RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);

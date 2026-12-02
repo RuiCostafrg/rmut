@@ -145,7 +145,9 @@ def rmut_records(report, root):
             lines = source.splitlines(keepends=True)
             start = sum(map(len, lines[:line]))
             candidates = []
-            for match in re.finditer(f"(?={re.escape(original)})", lines[line]):
+            for match in re.finditer(f"(?={re.escape(original)})", source[start:]):
+                if match.start() >= len(lines[line]):
+                    break
                 position = start + match.start()
                 value = f"{utf16_length(source[:position])}:{original}:{replacement}:{path}"
                 if hashlib.sha256(value.encode()).hexdigest().lower() == mutant["id"].lower():

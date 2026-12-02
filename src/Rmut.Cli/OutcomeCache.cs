@@ -230,7 +230,7 @@ internal sealed class OutcomeCache
     public void Save(RunReport report, CancellationToken cancellation)
     {
         if (fingerprint is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null ||
-            report.Mutants.Count == 0 || report.Mutants.Count != recorded.Count)
+            recorded.Count == 0 || report.Mutants.Count(mutant => mutant.Outcome != Outcome.Ignored) != recorded.Count)
             return;
 
         try

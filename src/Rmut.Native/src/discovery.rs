@@ -1,4 +1,7 @@
+mod stryker;
+
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
@@ -9,7 +12,10 @@ pub struct Mutation<'a> {
     pub id: String,
     pub line: usize,
     pub original: &'a str,
-    pub replacement: &'static str,
+    pub replacement: Cow<'a, str>,
+    pub offset: usize,
+    pub block: bool,
+    block_epilogue: bool,
     start: usize,
     end: usize,
     switch: Option<SwitchRange>,
@@ -17,35 +23,55 @@ pub struct Mutation<'a> {
 
 impl Mutation<'_> {
     pub fn apply(&self, source: &str) -> String {
-        let rest = &source[self.end..];
-        let needs_space = match self.replacement {
-            "+" | "-" => rest.starts_with(self.replacement),
-            "/" => rest.starts_with(['/', '*']),
-            _ => false,
+        let left = &source[..self.start];
+        let right = &source[self.end..];
+        let replacement = if self.block_epilogue {
+            "{ return default; }"
+        } else {
+            self.replacement.as_ref()
         };
-        let space = if needs_space { " " } else { "" };
-        format!(
-            "{}{replacement}{space}{rest}",
-            &source[..self.start],
-            replacement = self.replacement
-        )
+        let before = token_separator(left, replacement);
+        let after = token_separator(replacement, right);
+        format!("{left}{before}{replacement}{after}{right}")
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum SwitchContext {
-    Expression,
-    Condition,
-    Getter { start: usize, end: usize },
+fn token_separator(left: &str, right: &str) -> &'static str {
+    match (left.as_bytes().last(), right.as_bytes().first()) {
+        (Some(b'+'), Some(b'+'))
+        | (Some(b'-'), Some(b'-'))
+        | (Some(b'/'), Some(b'/' | b'*'))
+        | (Some(b'&'), Some(b'&'))
+        | (Some(b'|'), Some(b'|')) => " ",
+        _ => "",
+    }
 }
 
 #[derive(Clone)]
 struct SwitchRange {
     expression: Range<usize>,
-    context: SwitchContext,
+    kind: SwitchKind,
 }
 
-fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SwitchKind {
+    Expression,
+    Condition,
+    Constructor,
+    ReturnDefault,
+    Statement,
+    Getter { start: usize, end: usize },
+}
+
+fn switch_range(node: Node<'_>, source: &str) -> Option<SwitchRange> {
+    switch_range_with_project_shapes(node, source, false)
+}
+
+fn switch_range_with_project_shapes(
+    mut node: Node<'_>,
+    source: &str,
+    allow_project_shapes: bool,
+) -> Option<SwitchRange> {
     while let Some(parent) = node
         .parent()
         .filter(|parent| parent.kind() == "binary_expression")
@@ -63,18 +89,18 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
 
     let parent = node.parent()?;
     if parent.kind() == "if_statement" && parent.child_by_field_name("condition") == Some(node) {
-        return (is_supported_guard(node, source) || is_simple_condition(node)).then(|| {
-            SwitchRange {
-                expression: node.byte_range(),
-                context: SwitchContext::Condition,
-            }
+        return (is_supported_guard(node, source)
+            || (allow_project_shapes && is_simple_condition(node)))
+        .then(|| SwitchRange {
+            expression: node.byte_range(),
+            kind: SwitchKind::Condition,
         });
     }
 
     // Expression-bodied methods still require known primitive operands.
     let arrow = (parent.kind() == "arrow_expression_clause").then_some(parent)?;
     let owner = arrow.parent()?;
-    if owner.kind() == "property_declaration" {
+    if allow_project_shapes && owner.kind() == "property_declaration" {
         let semicolon = arrow.next_sibling().filter(|token| token.kind() == ";")?;
         let is_bool = owner
             .child_by_field_name("type")
@@ -96,7 +122,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
                 .is_empty())
         .then(|| SwitchRange {
             expression: node.byte_range(),
-            context: SwitchContext::Getter {
+            kind: SwitchKind::Getter {
                 start: arrow.start_byte(),
                 end: semicolon.end_byte(),
             },
@@ -151,7 +177,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
     };
     eligible.then(|| SwitchRange {
         expression: node.byte_range(),
-        context: SwitchContext::Expression,
+        kind: SwitchKind::Expression,
     })
 }
 
@@ -248,13 +274,25 @@ fn is_simple_condition(node: Node<'_>) -> bool {
         .all(|side| node.child_by_field_name(side).is_some_and(allowed_operand))
 }
 
-pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
+pub fn instrument(
+    source: &str,
+    mutations: &[Mutation<'_>],
+    selector: &str,
+    attribute_coverage: bool,
+) -> Option<String> {
+    let select = |id: &str| {
+        if attribute_coverage {
+            format!("{selector}_Probe.Select(\"{id}\")")
+        } else {
+            format!("global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{id}\"")
+        }
+    };
     let mut expressions = BTreeMap::<_, Vec<_>>::new();
     for mutant in mutations {
         if let Some(switch) = &mutant.switch {
             let range = &switch.expression;
             expressions
-                .entry((range.start, range.end, switch.context))
+                .entry((range.start, range.end, switch.kind))
                 .or_default()
                 .push(mutant);
         }
@@ -265,11 +303,14 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
     let mut result = String::new();
     let mut cursor = 0;
-    for ((start, end, context), mutants) in expressions {
-        if let SwitchContext::Getter {
+    for ((start, end, kind), mutants) in expressions {
+        if start < cursor {
+            return None;
+        }
+        if let SwitchKind::Getter {
             start: arrow,
             end: semicolon,
-        } = context
+        } = kind
         {
             // Each return retains the original property's target conversion.
             result.push_str(&source[cursor..arrow]);
@@ -277,16 +318,51 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             for mutant in mutants {
                 let left = &source[start..mutant.start];
                 let right = &source[mutant.end..end];
-                write!(result,
-                    "if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") return {left} {} {right}; ",
-                    mutant.id, mutant.replacement).expect("writing to String cannot fail");
+                let selected = select(&mutant.id);
+                write!(
+                    result,
+                    "if ({selected}) return {left} {} {right}; ",
+                    mutant.replacement
+                )
+                .expect("writing to String cannot fail");
             }
             write!(result, "return {}; }} }}", &source[start..end])
                 .expect("writing to String cannot fail");
             cursor = semicolon;
             continue;
         }
-        let boolean_context = context == SwitchContext::Condition;
+        let boolean_context = kind == SwitchKind::Condition;
+        if matches!(
+            kind,
+            SwitchKind::Constructor | SwitchKind::ReturnDefault | SwitchKind::Statement
+        ) {
+            let [mutant] = mutants.as_slice() else {
+                return None;
+            };
+            result.push_str(&source[cursor..start]);
+            let selected = select(&mutant.id);
+            match kind {
+                SwitchKind::Constructor | SwitchKind::ReturnDefault => {
+                    let exit = if kind == SwitchKind::Constructor {
+                        "return;"
+                    } else {
+                        "return default;"
+                    };
+                    write!(result, "{{ if ({selected}) {{ {exit} }}")
+                        .expect("writing to String cannot fail");
+                    result.push_str(&source[start + 1..end]);
+                }
+                SwitchKind::Statement => {
+                    write!(result, "{{ if (!({selected})) {{ ")
+                        .expect("writing to String cannot fail");
+                    result.push_str(&source[start..end]);
+                    result.push_str(" } }");
+                }
+                _ => unreachable!(),
+            }
+            cursor = end;
+            continue;
+        }
         // Each branch remains in a C# boolean context, including dynamic or
         // user-defined truth operators, just as in the original if condition.
         let boolean_conversion = if boolean_context {
@@ -300,9 +376,13 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             let left = &source[start..mutant.start];
             let right = &source[mutant.end..end];
             let spacing = if boolean_context { "" } else { " " };
-            write!(result,
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? (({left}{spacing}{}{spacing}{right}){boolean_conversion}) : ",
-                mutant.id, mutant.replacement).expect("writing to String cannot fail");
+            write!(
+                result,
+                "{} ? (({left}{spacing}{}{spacing}{right}){boolean_conversion}) : ",
+                select(&mutant.id),
+                mutant.replacement
+            )
+            .expect("writing to String cannot fail");
         }
         result.push_str("((");
         result.push_str(&source[start..end]);
@@ -392,6 +472,7 @@ pub fn discover<'a>(
     parser: &mut Parser,
     path: &str,
     source: &'a str,
+    all_operators: bool,
     include_relational_reversals: bool,
 ) -> io::Result<Discovery<'a>> {
     let tree = parser
@@ -403,7 +484,8 @@ pub fn discover<'a>(
         ));
     }
     let mut cursor = tree.walk();
-    let mut operators = Vec::new();
+    let mut edits = Vec::new();
+    let mut excluded_end = 0;
     let mut can_instrument = true;
     'walk: loop {
         let node = cursor.node();
@@ -415,13 +497,59 @@ pub fn discover<'a>(
         if shadows_selector(node, source) {
             can_instrument = false;
         }
-        if node.kind() == "binary_expression" {
+        if all_operators
+            && node.start_byte() >= excluded_end
+            && stryker::skip_stryker_subtree(node, source)
+        {
+            excluded_end = node.end_byte();
+        }
+        let included = node.start_byte() >= excluded_end;
+        if included && node.kind() == "binary_expression" {
             if let Some(operator) = node
                 .child_by_field_name("operator")
                 .filter(|op| !op.is_missing())
             {
-                operators.push((operator.byte_range(), switch_range(node, source)));
+                let token = &source[operator.byte_range()];
+                let baseline = replacement(token);
+                let alternatives = if all_operators {
+                    match token {
+                        "&" => &["|"][..],
+                        "|" => &["&"][..],
+                        "^" => &["=="][..],
+                        "<<" => &[">>", ">>>"][..],
+                        ">>" => &["<<", ">>>"][..],
+                        ">>>" => &["<<", ">>"][..],
+                        "+" if ["left", "right"].into_iter().any(|side| {
+                            node.child_by_field_name(side)
+                                .is_some_and(stryker::is_string)
+                        }) =>
+                        {
+                            &[]
+                        }
+                        _ => stryker::replacements(token),
+                    }
+                } else if include_relational_reversals {
+                    match token {
+                        "<" => &["<=", ">"],
+                        "<=" => &["<", ">"],
+                        ">" => &[">=", "<"],
+                        ">=" => &[">", "<"],
+                        _ => baseline.as_slice(),
+                    }
+                } else {
+                    baseline.as_slice()
+                };
+                edits.extend(alternatives.iter().map(|&replacement| stryker::Edit {
+                    switch: switch_range_with_project_shapes(node, source, !all_operators),
+                    block: false,
+                    block_epilogue: false,
+                    range: operator.byte_range(),
+                    replacement: Cow::Borrowed(replacement),
+                }));
             }
+        }
+        if all_operators && included {
+            stryker::stryker_edits(node, source, &mut edits);
         }
         if cursor.goto_first_child() {
             continue;
@@ -436,42 +564,45 @@ pub fn discover<'a>(
         }
     }
 
-    operators.sort_unstable_by_key(|(range, _)| range.start);
+    edits.sort_by_key(|edit| edit.range.start);
     let mut offset = 0;
     let mut line = 1;
     let mut previous = 0;
-    let mut mutations = Vec::new();
-    for (range, switch) in operators {
-        let original = &source[range.clone()];
-        let Some(boundary) = replacement(original) else {
-            continue;
-        };
-        let prefix = &source[previous..range.start];
-        offset += prefix.encode_utf16().count();
-        line += prefix
-            .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-            .count()
-            - prefix.matches("\r\n").count();
-        previous = range.start;
-        let reversal = match original {
-            "<" | "<=" if include_relational_reversals => Some(">"),
-            ">" | ">=" if include_relational_reversals => Some("<"),
-            _ => None,
-        };
-        for replacement in [Some(boundary), reversal].into_iter().flatten() {
-            let identity = format!("{offset}:{original}:{replacement}:{path}");
-            let id = format!("{:X}", Sha256::digest(identity.as_bytes()));
-            mutations.push(Mutation {
-                id,
-                line,
-                original,
-                replacement,
-                start: range.start,
-                end: range.end,
-                switch: switch.clone(),
-            });
-        }
-    }
+    let mutations = edits
+        .into_iter()
+        .map(
+            |stryker::Edit {
+                 range,
+                 replacement,
+                 block,
+                 block_epilogue,
+                 switch,
+             }| {
+                let original = &source[range.clone()];
+                let prefix = &source[previous..range.start];
+                offset += prefix.encode_utf16().count();
+                line += prefix
+                    .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+                    .count()
+                    - prefix.matches("\r\n").count();
+                previous = range.start;
+                let identity = format!("{offset}:{original}:{replacement}:{path}");
+                let id = format!("{:X}", Sha256::digest(identity.as_bytes()));
+                Mutation {
+                    id,
+                    line,
+                    original,
+                    replacement,
+                    start: range.start,
+                    end: range.end,
+                    switch,
+                    offset,
+                    block,
+                    block_epilogue,
+                }
+            },
+        )
+        .collect();
     Ok(Discovery {
         mutations,
         can_instrument,
@@ -497,10 +628,10 @@ class Validator {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let found = discover(&mut parser, "Validator.cs", source, false).unwrap();
+        let found = discover(&mut parser, "Validator.cs", source, false, false).unwrap();
         assert_eq!(found.mutations.len(), 3);
         assert!(found.mutations.iter().all(Mutation::can_switch));
-        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        let switched = instrument(source, &found.mutations, "SELECTOR", false).unwrap();
         assert!(switched.contains("(value != null) ? true : false"));
         assert!(switched.contains("(regex == null && !regex.IsMatch(value)) ? true : false"));
         assert!(switched.contains("(regex != null || !regex.IsMatch(value)) ? true : false"));
@@ -515,7 +646,7 @@ class Validator {
             .unwrap();
         let source =
             "class C { bool M(object x) { if (x is int n && n == 1) return true; return false; } }";
-        let found = discover(&mut parser, "C.cs", source, false).unwrap();
+        let found = discover(&mut parser, "C.cs", source, false, false).unwrap();
         assert_eq!(found.mutations.len(), 2);
         assert!(found.mutations.iter().all(|mutant| !mutant.can_switch()));
     }
@@ -527,14 +658,14 @@ class Validator {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
         let source = "class C { bool M(int x, int y) => x < y; }";
-        let found = discover(&mut parser, "C.cs", source, true).unwrap();
+        let found = discover(&mut parser, "C.cs", source, false, true).unwrap();
         let [boundary, reversal] = found.mutations.as_slice() else {
             panic!("Expected two mutations")
         };
         assert!(boundary.apply(source).contains("x <= y"));
         assert!(reversal.apply(source).contains("x > y"));
         assert_ne!(boundary.id, reversal.id);
-        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        let switched = instrument(source, &found.mutations, "SELECTOR", false).unwrap();
         assert!(switched.contains("x  <=  y"));
         assert!(switched.contains("x  >  y"));
     }
@@ -556,10 +687,10 @@ class Lexer {
     }
 }
 "#;
-        let found = discover(&mut parser, "Lexer.cs", source, true).unwrap();
+        let found = discover(&mut parser, "Lexer.cs", source, false, true).unwrap();
         assert_eq!(found.mutations.len(), 5);
         assert!(found.mutations.iter().all(Mutation::can_switch));
-        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        let switched = instrument(source, &found.mutations, "SELECTOR", false).unwrap();
         assert!(switched.contains("bool HasNext { get {"));
         assert!(switched.contains("return index  <=  words.Count;"));
         assert!(switched.contains("return index  >  words.Count;"));

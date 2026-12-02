@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null, bool IncludeRelationalReversals = false);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null, bool AllOperators = false, bool AttributeCoverage = false, bool IncludeRelationalReversals = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -22,6 +22,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? testFramework;
     private readonly bool includeRelationalReversals;
     private readonly bool profilePhases = Environment.GetEnvironmentVariable("RMUT_PROFILE_PHASES") == "1";
+    private readonly bool allOperators;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -30,6 +31,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly List<string> originals = [];
     private readonly string? selector;
     private Workspace? switchedWorkspace;
+    private readonly string? coveragePath;
+    private readonly List<ExecutedTest> baselineTests = [];
+    private Dictionary<string, IReadOnlyList<ExecutedTest>>? coveringTests;
+    private readonly Dictionary<string, bool> validatedFilters = new(StringComparer.Ordinal);
     private readonly bool replayCompiler;
     private readonly bool captureCacheAttribution;
     private CacheAttribution? cachedAttribution;
@@ -62,6 +67,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
+        allOperators = options.AllOperators;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
@@ -93,6 +99,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         includeRelationalReversals = options.IncludeRelationalReversals;
         if (includeRelationalReversals)
             execution += ":relational-reversals";
+        if (allOperators)
+            execution += ":all-operators";
+        if (options.AttributeCoverage)
+            execution += ":attributed-coverage";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -109,6 +119,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         LogProfilePhase("Baseline workspace", workspaceStarted);
         this.timeout = timeout;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
+        if (options.AttributeCoverage)
+            coveragePath = Path.Combine(baselineWorkspace.Root, $".rmut-coverage-{Guid.NewGuid():N}");
     }
 
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
@@ -117,7 +129,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!replayCompiler || switchedTestAssembly is null)
         {
             var started = Stopwatch.GetTimestamp();
-            var result = await EvaluateAsync(privateProject, cancellation);
+            var result = await EvaluateAsync(privateProject, cancellation, coveragePath is null ? null : baselineTests);
             LogProfilePhase("Baseline total", started);
             return result;
         }
@@ -217,7 +229,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
     {
-        result = selector is null ? cache?.Find(key) : null;
+        result = selector is null || allOperators ? cache?.Find(key) : null;
         return result is not null;
     }
 
@@ -226,7 +238,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public void Remember(string key, RunResult result, bool switched = false)
     {
-        if (switched == (selector is not null) && (!replayCompiler || UsedCompilerReplay))
+        if ((allOperators || switched == (selector is not null)) && (!replayCompiler || UsedCompilerReplay))
             cache?.Remember(key, result);
     }
 
@@ -362,7 +374,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources, includeRelationalReversals);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources, allOperators, coveragePath is not null, includeRelationalReversals);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
@@ -467,9 +479,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
 
             foreach (var file in files)
-                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), file.Content, cancellation);
+            {
+                var content = file.Content;
+                if (coveragePath is not null)
+                    content += AttributedCoverage.ProbeSource(selector, coveragePath, Path.GetFileNameWithoutExtension(switchedTestAssembly!));
+                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), content, cancellation);
+            }
 
+            var buildStarted = Stopwatch.GetTimestamp();
             var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true);
+            if (coveragePath is not null)
+                log?.Invoke(FormattableString.Invariant($"Switched build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
             if (build.Outcome != Outcome.Passed)
                 return false;
 
@@ -478,7 +498,27 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
-            var result = await TestSwitchedAsync(template, control, cancellation);
+            var observed = coveragePath is null ? null : new List<ExecutedTest>();
+            var result = await TestSwitchedAsync(template, control, cancellation, executedTests: observed);
+            if (coveragePath is not null)
+            {
+                if (result.Outcome == Outcome.Passed && observed is not null && baselineTests.Count > 0 &&
+                    AttributedCoverage.SameTests(observed, baselineTests))
+                {
+                    try { coveringTests = AttributedCoverage.ReadMarkers(coveragePath, baselineTests); }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        log?.Invoke($"Coverage attribution unavailable: {ex.Message}");
+                    }
+                }
+
+                if (result.Outcome != Outcome.Passed)
+                {
+                    using var fallback = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                    result = await TestSwitchedAsync(template, fallback, cancellation, new(selector, "off"));
+                }
+                log?.Invoke($"Attributed coverage: {coveringTests?.Count ?? 0} mutants, {baselineTests.Count} baseline tests.");
+            }
             if (result.Outcome != Outcome.Passed)
                 return false;
 
@@ -505,6 +545,34 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            if (coveringTests?.GetValueOrDefault(id) is { } covered)
+            {
+                var filter = AttributedCoverage.Filter(covered);
+                if (!validatedFilters.TryGetValue(filter, out var validated))
+                {
+                    using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                    var controlTests = new List<ExecutedTest>();
+                    var controlResult = await TestSwitchedAsync(template, control, cancellation, new(selector, "off"),
+                        executedTests: controlTests, filter: filter);
+                    validated = controlResult.Outcome == Outcome.Passed && AttributedCoverage.SameTests(controlTests, covered);
+                    validatedFilters.Add(filter, validated);
+                }
+                if (validated)
+                {
+                    using var filteredWorkspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                    var observed = new List<ExecutedTest>();
+                    var filtered = await TestSwitchedAsync(template, filteredWorkspace, cancellation, new(selector, id),
+                        executedTests: observed, filter: filter);
+                    // Confirm a survivor with the full suite. An incomplete or
+                    // ambiguous filtered run cannot establish a mutation outcome.
+                    if (filtered.Outcome == Outcome.TestFailed && AttributedCoverage.SameTests(observed, covered))
+                    {
+                        log?.Invoke($"Selected {covered.Count} of {baselineTests.Count} tests for {id}");
+                        return filtered;
+                    }
+                }
+            }
+
             var workspaceStarted = Stopwatch.GetTimestamp();
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched mutant workspace", workspaceStarted);
@@ -615,10 +683,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
+    private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation, List<ExecutedTest>? executedTests = null)
     {
         var build = await BuildAsync(testProject, cancellation);
-        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, executedTests: executedTests) : build;
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
@@ -679,7 +747,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false)
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false, List<ExecutedTest>? executedTests = null, string? filter = null)
     {
         var privateProject = workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)));
         var privateAssembly = switchedTestAssembly is null ? null :
@@ -696,7 +764,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct);
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests, filter);
         var stage = selection is null ? "control" : "mutant";
         log?.Invoke(FormattableString.Invariant(
             $"Switched {stage} test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
@@ -704,7 +772,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
+        List<ExecutedTest>? executedTests = null, string? filter = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -722,6 +791,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
                 : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
+        if (filter is not null)
+            arguments = [.. arguments, "--filter", filter];
         var started = Stopwatch.GetTimestamp();
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
         LogProfilePhase("VSTest command", started);
@@ -735,9 +806,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             var total = 0;
             var failed = 0;
+            var observedTests = executedTests is null ? null : new HashSet<ExecutedTest>();
+            var complete = true;
             foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
             {
-                var summary = XDocument.Load(path).Root?.Elements()
+                var run = XDocument.Load(path).Root;
+                var summary = run?.Elements()
                     .SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
                 var counters = summary?.Elements().SingleOrDefault(element => element.Name.LocalName == "Counters");
                 if (counters is null || (string?)summary?.Attribute("outcome") is not ("Completed" or "Failed" or "Passed") ||
@@ -748,9 +822,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         (int)attribute != 0))
                     return new RunResult(Outcome.RunnerError, test.Diagnostics);
 
-                total += (int)counters.Attribute("executed")!;
+                var executed = (int)counters.Attribute("executed")!;
+                total += executed;
+                if (observedTests is not null)
+                    complete &= AttributedCoverage.ReadTests(run!, executed, observedTests);
                 failed += (int)counters.Attribute("failed")!;
             }
+
+            if (observedTests is not null && complete && observedTests.Count == total)
+                executedTests!.AddRange(observedTests);
+            if (coveragePath is not null)
+                log?.Invoke($"Test cases executed: {total} ({(filter is null ? "full" : "attributed")}).");
 
             if (profilePhases)
                 log?.Invoke($"VSTest executed {total} tests, {failed} failed.");

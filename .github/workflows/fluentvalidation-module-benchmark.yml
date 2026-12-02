@@ -2,12 +2,6 @@ name: FluentValidation RegexValidator benchmark
 
 on:
   workflow_dispatch:
-  push:
-    branches: [bench/fluentvalidation-incremental-module]
-    paths:
-      - '.github/workflows/fluentvalidation-module-benchmark.yml'
-      - 'benchmarks/**'
-      - 'src/**'
 
 permissions:
   contents: read

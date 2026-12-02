@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -185,7 +186,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -222,6 +223,17 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     )
 
 
+def require_validator_inventory(tool, records, spec, *, allow_no_coverage):
+    counts = Counter(row["outcome"] for row in records.values())
+    if counts == {"killed": 18, "survived": 1, "ignored": 3}:
+        return
+    if tool == "stryker" and allow_no_coverage and counts == {"killed": 18, "noCoverage": 1, "ignored": 3}:
+        survivor = (spec["mutation_file"], 1848, "\r\n\t\t_regexFunc = x => CreateRegex(expression(x), options);\r\n\t", "")
+        if records.get(survivor, {}).get("outcome") == "noCoverage":
+            return
+    raise ValueError(f"{tool} did not match the verified 22-edit validator inventory: {dict(counts)}")
+
+
 def run_tool(tool, args, spec, run_dir):
     workspace = run_dir / "source"
     run_dir.mkdir()
@@ -256,7 +268,7 @@ def run_tool(tool, args, spec, run_dir):
         result.update(sample)
         incremental = args.scenario == "incremental"
         scoped_switched = tool == "rmut" and spec.get("require_switched") and "mutation_file" in spec
-        if incremental or scoped_switched or spec.get("verify_fresh_control"):
+        if incremental or scoped_switched or spec.get("verify_fresh_control") or (tool == "rmut" and spec.get("verify_all_operators")):
             fresh_dir = run_dir / "fresh"
             fresh_dir.mkdir()
             # Recreate the source to exclude build outputs from either incremental stage.
@@ -276,16 +288,19 @@ def run_tool(tool, args, spec, run_dir):
             if tool == "rmut" and spec.get("verify_outcome_reuse"):
                 if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between cached and fresh execution")
-                expected = 0 if args.incremental_patch is not None else len(records)
+                expected = 0 if args.incremental_patch is not None else sum(
+                    row["outcome"] != "ignored" for row in records.values()
+                )
                 if seed[0]["reused_outcomes"] != 0 or sample["reused_outcomes"] != expected:
                     raise ValueError(f"Expected {expected} Rmut cache hits after an independent seed")
             if args.measure:
-                if any(result["fresh_differential"].values()) or any(
+                if any(result["fresh_differential"].values()) or (not spec.get("verify_all_operators") and any(
                     row["outcome"] not in {"killed", "survived"} for row in records.values()
-                ) or sample["reused_outcomes"] != 0:
+                )) or sample["reused_outcomes"] != 0:
                     raise ValueError("Production benchmark requires fresh parity and execution of every mutant")
                 if tool == "stryker" and (sample.get("git_changed_files") != 1 or any(
                     row["reason"] != "Mutant changed compared to target commit" for row in records.values()
+                    if row["outcome"] not in {"ignored", "noCoverage"}
                 )):
                     raise ValueError("Stryker did not execute every mutant because of the production edit")
             if tool == "stryker" and spec.get("verify_outcome_reuse"):
@@ -439,6 +454,32 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
+            if spec.get("verify_coverage_attribution") and not fresh:
+                selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
+                result["attributed_test_selection"] = [
+                    {"selected": int(count), "baseline": int(total), "mutant_id": mutant_id}
+                    for count, total, mutant_id in selected
+                ]
+                test_counts = re.findall(r"^Test cases executed: (\d+) \((full|attributed)\)\.$", "\n".join(log), re.M)
+                result["test_cases_executed"] = {
+                    scope: sum(int(count) for count, phase in test_counts if phase == scope)
+                    for scope in ("full", "attributed")
+                }
+                if not hits and not selected:
+                    raise ValueError("Coverage attribution did not select tests for any mutant")
+            if spec.get("verify_all_operators"):
+                by_id = {mutant["id"]: mutant for mutant in data["mutants"]}
+                for mutant in data["mutants"]:
+                    if mutant["outcome"] != "ignored":
+                        continue
+                    witness = (mutant.get("details") or "").removeprefix("Enclosed executable mutant: ")
+                    if by_id.get(witness, {}).get("outcome") not in {"killed", "survived"}:
+                        raise ValueError("An ignored block has no executable witness")
+                if not fresh:
+                    log = (directory / "tool.log").read_text().splitlines()
+                    result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
+                    if not hits and (result["switched_mutants"] != 18 or log.count("Switched build ready.") != 1):
+                        raise ValueError("Expected a shared switched build for eligible all-operator edits")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
@@ -468,6 +509,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             records = {key: row for key, row in records.items() if key[0] == mutation_file}
             if not records:
                 raise ValueError("No comparable mutants in the scoped file")
+        if spec.get("verify_all_operators"):
+            require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()
@@ -579,7 +622,7 @@ def main():
     if args.scenario == "incremental":
         production_patch = (args.manifest.resolve().parent / spec["production_patch"]
                             if "production_patch" in spec else ROOT / "benchmarks/incremental/production.patch")
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex", "incremental-nodatime-tokens"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex", "incremental-fluentvalidation-regex-all-scoped", "incremental-fluentvalidation-regex-all-full", "incremental-nodatime-tokens"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
@@ -650,9 +693,18 @@ def main():
             {key: row["outcome"] for key, row in records[tool].items()} == reference[tool]
             for tool in TOOLS
         )
-        same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
+        coverage_gap = []
+        if spec.get("verify_all_operators") and args.stryker_defaults:
+            coverage_gap = [row for row in diff["outcome_mismatches"]
+                            if row["stryker"]["outcome"] == "noCoverage" and row["rmut"]["outcome"] == "survived"]
+        equivalent_edits = not any(value for key, value in diff.items() if key != "outcome_mismatches")
+        same = stable and equivalent_edits and diff["outcome_mismatches"] == coverage_gap and all(
+            "error" not in row for row in samples.values()
+        )
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if coverage_gap:
+            pair["coverage_survivor_difference"] = coverage_gap
         if "mutation_file" in spec:
             raw = {
                 tool: {tuple(row["identity"]): {"outcome": row["outcome"], "reason": row["reason"]}
