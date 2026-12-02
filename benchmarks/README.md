@@ -423,3 +423,14 @@ Complete hits retain the serial checks around original baseline testing.
 The harness records the intersection of the fingerprint and replay
 preparation intervals. The paired run and separate phase diagnostic
 will show whether the overlap moves the end-to-end result.
+
+### Integrated baseline restore
+
+The `incremental-switched-integrated-baseline` workload combines restore
+and build in one MSBuild invocation using the existing integrated mode.
+Its control is `incremental-switched-cache-overlap` with separate restore.
+Both arms use the same installed tools, independently seed, and retain
+the same input checks, build and test hooks, worker budgets, production
+patch, and independent fresh outcome comparison. Compare the candidate's
+baseline build phase with the sum of restore and build in the control.
+The hosted measurements are pending.
