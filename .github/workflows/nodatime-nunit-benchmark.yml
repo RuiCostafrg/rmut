@@ -15,7 +15,7 @@ permissions:
 jobs:
   module:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.scenario == 'incremental' && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
