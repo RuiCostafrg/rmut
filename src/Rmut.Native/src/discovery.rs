@@ -828,14 +828,52 @@ fn can_skip_invocation(node: Node<'_>) -> bool {
             "declaration_pattern", "declaration_expression", "out"])
 }
 
-fn can_skip_branch_block(node: Node<'_>) -> bool {
-    node.kind() == "block"
-        && node.parent().is_some_and(|parent| parent.kind() == "if_statement")
-        // Keep assignments, nonlocal jumps, and iterator bodies on the fresh path.
-        && !contains_syntax(node, &[
-            "assignment_expression", "out", "goto_statement", "labeled_statement",
-            "yield_statement", "local_function_statement",
-        ])
+fn can_skip_statement_block(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "block"
+        || contains_syntax(
+            node,
+            &[
+                "out",
+                "goto_statement",
+                "labeled_statement",
+                "yield_statement",
+                "local_function_statement",
+            ],
+        )
+    {
+        return false;
+    }
+
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let has_assignment = contains_syntax(node, &["assignment_expression"]);
+    match parent.kind() {
+        "if_statement" if has_assignment => {
+            // A terminal return prevents the assignments from establishing
+            // definite assignment on a path that continues past the branch.
+            !contains_syntax(node, &["break_statement", "continue_statement"])
+                && node
+                    .named_children(&mut node.walk())
+                    .filter(|child| !child.is_extra())
+                    .last()
+                    .is_some_and(|child| child.kind() == "return_statement")
+        }
+        "if_statement" | "foreach_statement" => !has_assignment,
+        "method_declaration" => {
+            !has_assignment
+                && parent
+                    .child_by_field_name("returns")
+                    .is_some_and(|returns| &source[returns.byte_range()] == "void")
+                && parent
+                    .child_by_field_name("parameters")
+                    .is_some_and(|parameters| !contains_syntax(parameters, &["out"]))
+                && !parent.named_children(&mut parent.walk()).any(|child| {
+                    child.kind() == "modifier" && &source[child.byte_range()] == "async"
+                })
+        }
+        _ => false,
+    }
 }
 
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
@@ -844,7 +882,7 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
         let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
         {
             Some(Switch::Expression(node.byte_range()))
-        } else if replacement.as_ref() == "{}" && can_skip_branch_block(node) {
+        } else if replacement.as_ref() == "{}" && can_skip_statement_block(node, source) {
             Some(Switch::SkipBlock)
         } else if replacement.as_ref() == ";" && can_skip_invocation(node) {
             Some(Switch::SkipStatement)
@@ -985,6 +1023,65 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_switches_keep_unsafe_assignment_and_jump_paths_fresh() {
+        let source = r#"
+            class C
+            {
+                void Keep(int[] values)
+                {
+                    foreach (var value in values) Use(value);
+                    foreach (var value in values) { Use(value); }
+                }
+
+                bool TryGet(bool flag, out int value)
+                {
+                    if (flag) { value = 1; return true; }
+                    if (!flag) { value = 2; }
+                    value = 0;
+                    return false;
+                }
+
+                void Fill(out int value) { value = 3; }
+                void Use(int value) {}
+            }
+        "#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let switched: Vec<_> = edits
+            .iter()
+            .filter(|edit| matches!(edit.switch, Some(Switch::SkipBlock)))
+            .collect();
+        assert_eq!(switched.len(), 3);
+        assert!(switched
+            .iter()
+            .any(|edit| edit.original == "{ Use(value); }"));
+        assert!(switched
+            .iter()
+            .any(|edit| edit.original == "{ value = 1; return true; }"));
+        assert!(switched.iter().any(|edit| edit.original.starts_with(
+            "{
+                    foreach"
+        )));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "{ value = 2; }" && !edit.can_switch()));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "{ value = 3; }" && !edit.can_switch()));
+        let instrumented = instrument(source, &edits, "MUTANT").unwrap();
+        assert!(!parser
+            .parse(&instrumented, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
 
     #[test]
     fn stryker_profile_discovers_broad_edits_outside_attributes_and_defaults() {

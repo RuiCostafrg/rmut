@@ -38,7 +38,7 @@ def server_activity(tool_log, roslyn_log):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("checkout", "rmut", "output", "cgroup"):
+    for name in ("checkout", "rmut", "reference-rmut", "output", "cgroup"):
         parser.add_argument(f"--{name}", type=lambda value: Path(value).resolve(), required=True)
     args = parser.parse_args()
     args.output.mkdir()
@@ -55,7 +55,7 @@ def main():
     summary = {"revision": spec["revision"], "patched_input_sha256": frozen_hash, "runs": {}}
     outcomes = {}
     groups = {}
-    for mode in ("compile", "compile-private-server", "off"):
+    for mode in ("compile", "compile-private-server", "reference-off", "off"):
         directory = args.output / mode
         workspace = directory / "source"
         shutil.copytree(frozen, workspace, symlinks=True)
@@ -63,16 +63,23 @@ def main():
         report = directory / "rmut.json"
         log = directory / "tool.log"
         roslyn = directory / "roslyn.log"
-        command = [str(args.rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"],
-                   "--json", str(report), "--discovery", "stryker", "--block-probes", mode,
+        reference = mode == "reference-off"
+        executable = args.reference_rmut if reference else args.rmut
+        probe_mode = "off" if reference else mode
+        command = [str(executable), "run", "--project", spec["project"], "--test-project", spec["test_project"],
+                   "--json", str(report), "--discovery", "stryker", "--block-probes", probe_mode,
                    "--fresh-build", "incremental-private-server", *runtime]
         print(f"Running {mode}", flush=True)
-        ENV["RoslynCommandLineLogFile"] = str(roslyn)
+        if probe_mode == "off":
+            ENV.pop("RoslynCommandLineLogFile", None)
+        else:
+            ENV["RoslynCommandLineLogFile"] = str(roslyn)
         row = summary["runs"][mode] = {"command": command}
         try:
             row.update(execute(command, workspace, log, timeout=7200, parent=args.cgroup))
             records = rmut_records(json.loads(report.read_text()), workspace)
             outcomes[mode] = {identity: row["outcome"] for identity, row in records.items()}
+            row["switched"] = len(re.findall(r"^Switched execution [A-F0-9]{64}$", log.read_text(), re.M))
             row["source_unchanged"] = source_hash(workspace) == frozen_hash
             row["outcomes"] = Counter(outcomes[mode].values())
             row["complete"] = (len(records) == 396 and all(
@@ -90,16 +97,17 @@ def main():
             row["error"] = str(error)
 
     matched = (all(summary["runs"][mode].get("complete") and summary["runs"][mode]["source_unchanged"]
-                   for mode in ("compile", "compile-private-server", "off"))
-               and outcomes["compile"] == outcomes["compile-private-server"] == outcomes["off"])
+                   for mode in ("compile", "compile-private-server", "reference-off", "off"))
+               and outcomes["compile"] == outcomes["compile-private-server"] == outcomes["reference-off"] == outcomes["off"])
     probe_match = (groups.get("compile") == groups.get("compile-private-server")
                    and summary["runs"]["compile"].get("probe_edit_ids") == 100
                    and all(outcome in {"Passed", "BuildFailed"} for _, _, outcome in groups["compile"])
-                   and groups.get("off") == [])
+                   and groups.get("reference-off") == groups.get("off") == [])
     activity = summary["runs"]["compile-private-server"].get("probe_compiler_server", {})
-    summary.update(outcomes_match=matched, probe_groups_match=probe_match)
+    avoided = summary["runs"]["off"].get("switched", 0) - summary["runs"]["reference-off"].get("switched", 0)
+    summary.update(outcomes_match=matched, probe_groups_match=probe_match, probes_off_fallbacks_avoided=avoided)
     write_json(args.output / "summary.json", summary)
-    return int(not (matched and probe_match and 0 < activity.get("start_attempts", 0) < activity.get("processed", 0)))
+    return int(not (matched and probe_match and avoided > 0 and 0 < activity.get("start_attempts", 0) < activity.get("processed", 0)))
 
 
 if __name__ == "__main__":

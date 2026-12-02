@@ -282,7 +282,7 @@ def main():
             or not summary.get("execution", {}).get("route_ids_match_report")
             or not summary.get("execution", {}).get("switched_null_conditions")
             or not summary.get("execution", {}).get("switched_statement_removals")
-            or not summary.get("execution", {}).get("switched_block_removals")
+            or summary.get("execution", {}).get("switched_block_removals") != 44
             or summary.get("execution", {}).get("switched_comparison_operators") != 16
             or summary.get("execution", {}).get("block_probe_builds") != 0
             or not summary.get("execution", {}).get("fresh_incremental_accepted")

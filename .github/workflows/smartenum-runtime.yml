@@ -60,6 +60,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
@@ -71,6 +72,10 @@ jobs:
           test "$(dotnet --version)" = 10.0.404
           dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-probeverify --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-probeverify --tool-path "$RUNNER_TEMP/rmut" --source "$RUNNER_TEMP/feed"
+          mkdir "$RUNNER_TEMP/reference"
+          git archive 62315235a4a200bb825164dd596569b23130ece7 | tar -x -C "$RUNNER_TEMP/reference"
+          dotnet pack "$RUNNER_TEMP/reference/src/Rmut.Cli" -c Release -p:PackageVersion=0.0.1-proberef --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-proberef --tool-path "$RUNNER_TEMP/reference-rmut" --source "$RUNNER_TEMP/feed"
           git clone https://github.com/ardalis/SmartEnum.git "$RUNNER_TEMP/smartenum"
       - name: Measure installed Rmut with and without probes
         run: |
@@ -85,6 +90,7 @@ jobs:
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             taskset --cpu-list "$affinity" python3 -B benchmarks/verify_smartenum_probes.py \
               --checkout "$RUNNER_TEMP/smartenum" --rmut "$RUNNER_TEMP/rmut/rmut" \
+              --reference-rmut "$RUNNER_TEMP/reference-rmut/rmut" \
               --cgroup "$parent" --output "$RUNNER_TEMP/probe-cost"
           )
       - name: Save probe comparison

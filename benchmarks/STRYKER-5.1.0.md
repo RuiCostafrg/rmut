@@ -209,6 +209,13 @@ The hosted probe comparison verifies the complete group classifications and all
 raw mutation outcomes before interpreting the wall, CPU, and peak memory
 measurements. The probes-off measurement is a separate workload.
 
+The runtime stack is checked against an independent fresh run on every raw
+outcome. For a future Stryker performance comparison, pin the runtime stack
+and the reported-outcome policy from PR #33 together. Verify the policy against
+the full source-edit inventory and keep raw outcomes in the evidence. Include
+any classification work required by the policy in the measured command, and
+keep optional diagnostic probes outside that measurement.
+
 The probe does not consume Stryker data. Its compilation result is evidence
 for the guard shape being tried, and it does not yet authorize ignoring a
 block. Stryker also changes method epilogues and compiles expression edits
