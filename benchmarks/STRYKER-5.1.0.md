@@ -206,3 +206,44 @@ pass the original checkout and each batch directory to
 `benchmarks/compare_full_outcomes.py` using repeated `--batch` arguments.
 The comparison retains missing and unfinished edits. The module performance
 results remain separate from this full-project outcome verification.
+
+The [whole-project Stryker artifact](https://github.com/RuiCostafrg/rmut/actions/runs/46933700133/artifacts/15646684876)
+contains all 5,315 identities from one invocation. Stryker exited zero
+with 4,187 killed, 471 survived, 138 compile errors, 512 ignored, and
+seven timeouts. The workflow failed its completeness gate because of
+the timeouts.
+
+All 12 [Rmut batch artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46933700119#artifacts)
+also contained their full identity lists. Batches 4, 8, and 9 failed
+the same gate with one, four, and two test timeouts respectively.
+Six timeouts match by edit identity across tools. The other Stryker
+timeout is an `Extensions.cs` break deletion that Rmut classifies as
+a build failure. The other Rmut timeout is the `>=` to `<` change
+in the precision loop in `ScalePrecisionValidator.cs`, which Stryker
+classifies as killed. At zero that changed loop condition stays true
+while dividing by ten.
+
+Running the comparison script over both artifact sets produced
+5,166 equal raw outcomes, including the six shared timeouts, and
+149 differences. The counts below retain the original classifications.
+
+| Stryker | Rmut | Edits |
+| --- | --- | ---: |
+| Killed | Build failed | 58 |
+| Compile error | Ignored | 30 |
+| Survived | Build failed | 28 |
+| Compile error | Killed | 19 |
+| Survived | Killed | 6 |
+| Compile error | Survived | 3 |
+| Ignored | Build failed | 2 |
+| Killed | Survived | 1 |
+| Timeout | Build failed | 1 |
+| Killed | Timeout | 1 |
+
+For example, Stryker killed the edit that empties the first return block
+in `AbstractValidator<T>.CascadeMode.get`. Rmut's direct source edit
+fails with CS0161 because the getter can fall through. Reconciliation
+requires checking the code emitted for the switched branch against the
+direct edit, as well as identifying the edits affected by whole-project
+compiler rollback. The full-project outcomes still fail the equivalence
+gate.
