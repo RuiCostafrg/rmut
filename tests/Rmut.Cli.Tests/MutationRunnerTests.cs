@@ -188,9 +188,12 @@ public sealed class MutationRunnerTests
         Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
         var removedInvocation = Assert.Single(switched.Mutants, mutant => mutant.Original == "receiver()(argument());");
         var removedElse = Assert.Single(switched.Mutants, mutant => mutant.Original == "otherwise();");
+        var removedMethod = Assert.Single(switched.Mutants, mutant =>
+            mutant.Replacement == "{}" && mutant.Original.Contains("receiver()(argument());", StringComparison.Ordinal));
+        Assert.Equal(Outcome.Killed, removedMethod.Outcome);
         Assert.Equal(Outcome.Survived, removedInvocation.Outcome);
         Assert.Equal(Outcome.Killed, removedElse.Outcome);
-        Assert.Equal(new[] { $"Switched execution {removedInvocation.Id}", $"Switched execution {removedElse.Id}" },
+        Assert.Equal(new[] { removedMethod, removedInvocation, removedElse }.Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         Assert.DoesNotContain(switched.Mutants, mutant => mutant.Original.StartsWith("int.TryParse(", StringComparison.Ordinal)
             && mutant.Replacement == ";");
@@ -227,9 +230,8 @@ public sealed class MutationRunnerTests
         Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
         Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
         Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
-        var removals = switched.Mutants.Where(mutant => mutant.Replacement == ";"
-            || (mutant.Replacement == "{}" && !mutant.Original.Contains("if (outer)", StringComparison.Ordinal))).ToArray();
-        Assert.Equal(4, removals.Length);
+        var removals = switched.Mutants.Where(mutant => mutant.Replacement is ";" or "{}").ToArray();
+        Assert.Equal(5, removals.Length);
         Assert.All(removals, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
         Assert.Equal(removals.Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
