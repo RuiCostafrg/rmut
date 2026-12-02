@@ -6,7 +6,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, bool IgnoreBlocks);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, bool IgnoreBlocks, bool StrykerCompatibility);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IDisposable
@@ -22,6 +22,7 @@ internal sealed class EvaluationSession : IDisposable
     private readonly bool strykerDiscovery;
     private readonly string? blockProbeSelector;
     private readonly bool ignoreBlocks;
+    private readonly bool strykerCompatibility;
     private Workspace? switchedWorkspace;
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
@@ -40,6 +41,7 @@ internal sealed class EvaluationSession : IDisposable
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
         ignoreBlocks = options.IgnoreBlocks;
+        strykerCompatibility = options.StrykerCompatibility;
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
@@ -67,7 +69,7 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, ignoreBlocks);
+        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, ignoreBlocks, strykerCompatibility);
     }
 
     public async Task<RunResult> CompileBlockProbeAsync(int index, string content, CancellationToken cancellation)

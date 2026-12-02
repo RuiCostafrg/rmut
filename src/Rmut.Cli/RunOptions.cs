@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 namespace Rmut.Cli;
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
-    string? SwitchedTestAssembly = null, bool StrykerDiscovery = false, bool ProbeBlocks = false, bool IgnoreBlocks = false)
+    string? SwitchedTestAssembly = null, bool StrykerDiscovery = false, bool ProbeBlocks = false, bool IgnoreBlocks = false, bool StrykerCompatibility = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -14,7 +14,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--block-probes") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--block-probes" or "--compatibility") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -41,8 +41,12 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         if (blockProbes is not ("off" or "compile" or "ignore") || (blockProbes != "off" && discovery != "stryker"))
             return false;
 
+        var compatibility = paths.GetValueOrDefault("--compatibility", "off");
+        if (compatibility is not ("off" or "stryker") || (compatibility == "stryker" && discovery != "stryker"))
+            return false;
+
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
-            discovery == "stryker", blockProbes != "off", blockProbes == "ignore");
+            discovery == "stryker", blockProbes != "off", blockProbes == "ignore", compatibility == "stryker");
         return true;
     }
 }

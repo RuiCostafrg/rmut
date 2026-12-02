@@ -176,6 +176,7 @@ jobs:
                           if row["stryker"]["reason"] == "Removed by block already covered filter"}
           assert len(candidates) == 92 and candidates <= corroborated, candidates - corroborated
           assert set(evidence["reported_ignores"]) == candidates
+          assert not evidence["reported_unfinished"], evidence["reported_unfinished"]
           PYCODE
       - name: Save comparison evidence
         if: always()

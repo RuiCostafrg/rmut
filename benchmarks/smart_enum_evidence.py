@@ -74,7 +74,9 @@ def collect(pair_dir):
     ]
     return {"raw_mutants": len(raw), "diagnostic_block_candidates": candidate,
             "outcome_differences": differences, "remaining_outcome_differences": remaining,
-            "reported_ignores": sorted(reported_ignores)}
+            "reported_ignores": sorted(reported_ignores),
+            "reported_unfinished": [edit["id"] for edit in evidence.values()
+                                    if edit["reported_outcome"] in {"runnerError", "hostCrashed"}]}
 
 
 if __name__ == "__main__":

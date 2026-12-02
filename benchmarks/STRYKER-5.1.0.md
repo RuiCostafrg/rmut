@@ -276,3 +276,19 @@ edit in a rejected mixed group is withheld. The original source edit, ID, build 
 remain in the report. The retry supplies the reported outcome only when
 the tests complete. An explicit VSTest host crash is reported separately
 from a deadline timeout, with the original runner outcome retained.
+
+`--discovery stryker --compatibility stryker` reports a confirmed VSTest host
+crash as `timedOut` for comparison with Stryker's incomplete-session outcome.
+The report retains the original `runnerError` in `rawOutcome` and the crash
+diagnostic in `details`. Generic infrastructure failures remain
+`runnerError`. Hosted conformance checks the compatibility outcomes for
+unfinished statuses separately from the preserved raw differential.
+
+The two collateral rollback differences involve integer expressions
+`enumList.Count - 1` and `enumList.Count > 1`. Stryker compiles an intervening
+conditional whose LINQ branch substitutes the method group `enumList.Sum`
+for the integer-valued property, making the enclosing arithmetic or
+comparison expression ill-typed. Its rollback log names both alternatives
+in each group. Rmut's single-edit builds do not encounter that interaction.
+The compatibility mode leaves these results and the uncertain loop result
+as observed until independent rollback attribution is available.

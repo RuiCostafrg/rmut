@@ -43,6 +43,8 @@ struct Sources {
     block_probe_selector: Option<String>,
     #[serde(default)]
     ignore_blocks: bool,
+    #[serde(default)]
+    stryker_compatibility: bool,
 }
 
 #[derive(Serialize)]
@@ -205,6 +207,22 @@ fn apply_block_filter(
     }
 }
 
+fn explicit_host_crash(result: &RunResult, stryker_compatibility: bool) -> Option<Outcome> {
+    let confirmed = matches!(result.outcome, Outcome::RunnerError)
+        && result.details.as_deref().is_some_and(|details| {
+            details.lines().any(|line| {
+                line.starts_with(
+                    "The active test run was aborted. Reason: Test host process crashed",
+                )
+            })
+        });
+    confirmed.then_some(if stryker_compatibility {
+        Outcome::TimedOut
+    } else {
+        Outcome::HostCrashed
+    })
+}
+
 fn only_missing_return(details: &str) -> bool {
     let mut codes = details
         .lines()
@@ -354,17 +372,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     }
                 }
             }
-            if matches!(result.outcome, Outcome::RunnerError)
-                && result.details.as_deref().is_some_and(|details| {
-                    details.lines().any(|line| {
-                        line.starts_with(
-                            "The active test run was aborted. Reason: Test host process crashed",
-                        )
-                    })
-                })
-            {
+            if let Some(reported) = explicit_host_crash(&result, sources.stryker_compatibility) {
                 raw_outcome = Some(result.outcome);
-                result.outcome = Outcome::HostCrashed;
+                result.outcome = reported;
             }
             result.outcome = match result.outcome {
                 Outcome::Passed => Outcome::Survived,
@@ -432,6 +442,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod block_filter_tests {
     use super::*;
+
+    #[test]
+    fn only_confirmed_host_crashes_use_the_compatibility_timeout() {
+        let crash = RunResult {
+            outcome: Outcome::RunnerError,
+            details: Some("The active test run was aborted. Reason: Test host process crashed : Stack overflow.".into()),
+        };
+        assert!(matches!(
+            explicit_host_crash(&crash, true),
+            Some(Outcome::TimedOut)
+        ));
+        assert!(matches!(
+            explicit_host_crash(&crash, false),
+            Some(Outcome::HostCrashed)
+        ));
+        let unknown = RunResult {
+            outcome: Outcome::RunnerError,
+            details: Some("Test Run Aborted.".into()),
+        };
+        assert!(explicit_host_crash(&unknown, true).is_none());
+    }
 
     #[test]
     fn missing_return_retry_requires_a_compiler_error_and_no_other_compiler_error() {
