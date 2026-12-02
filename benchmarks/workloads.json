@@ -744,7 +744,8 @@
       "target-framework": "net8.0",
       "concurrency": 1
     },
-    "require_terminal_outcomes": true
+    "require_terminal_outcomes": true,
+    "require_switched": true
   },
   "incremental-fluentvalidation-regex": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",
