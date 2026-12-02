@@ -17,6 +17,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string project;
     private readonly string testProject;
     private readonly string root;
+    private readonly string? mutateFile;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -57,6 +58,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
+        mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
             var testDirectory = Path.GetDirectoryName(testProject)!;
@@ -78,6 +80,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":direct-all";
         else if (directBaseline)
             execution += ":direct-baseline";
+        if (mutateFile is not null)
+            execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -313,6 +317,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
+            if (mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+                continue;
             if (!File.Exists(InputPath(originalPath)))
                 continue;
 
@@ -322,6 +329,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
+        if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
+            result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers);
     }
 

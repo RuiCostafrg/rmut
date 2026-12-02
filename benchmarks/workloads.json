@@ -710,5 +710,139 @@
         "provider": "Disk"
       }
     }
+  },
+  "fluentvalidation-regex": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "shared_operators": true,
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation"
+    ],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "require_switched": true,
+    "require_terminal_outcomes": true
+  },
+  "incremental-fluentvalidation-regex": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "shared_operators": true,
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation"
+    ],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "require_switched": true,
+    "require_terminal_outcomes": true,
+    "verify_outcome_reuse": true,
+    "require_fresh_parity": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json"
+    ]
   }
 }

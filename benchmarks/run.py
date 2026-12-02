@@ -15,7 +15,7 @@ import sys
 import time
 import uuid
 
-from reports import differential, rmut_records, stryker_records
+from reports import audit_stryker_scope, differential, rmut_records, stryker_records
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -152,7 +152,7 @@ def preflight(parent, output):
         raise ValueError(f"Cgroup probe failed, see {output / 'cgroup-probe.log'}")
 
 
-def extract_source(spec, workspace, checkout):
+def extract_source(spec, workspace, checkout, manifest=None):
     if "source" in spec:
         shutil.copytree(ROOT / spec["source"], workspace, symlinks=True, ignore=shutil.ignore_patterns(
             "bin", "obj", "TestResults", "StrykerOutput", ".git",
@@ -167,6 +167,12 @@ def extract_source(spec, workspace, checkout):
             if archive.wait():
                 raise ValueError(f"Unable to extract pinned revision {spec['revision']}")
 
+
+    if "source_patch" in spec:
+        patch = manifest.resolve().parent / spec["source_patch"]
+        subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+    if "cache_inputs" in spec:
+        write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
 def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     run_dir = directory if fresh else workspace.parent
@@ -200,6 +206,9 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     }
     if spec.get("shared_operators"):
         config["ignore-mutations"] = [*IGNORED_MUTATORS, *spec.get("additional_ignored_mutators", [])]
+    if getattr(args, "stryker_defaults", False):
+        for key in ("coverage-analysis", "disable-mix-mutants", "disable-bail"):
+            del config[key]
     config.update(spec.get("stryker_seed_config" if seed else "stryker_config", {}))
     if fresh:
         config.pop("since", None)
@@ -259,8 +268,8 @@ def run_tool(tool, args, spec, run_dir):
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
-            if tool == "rmut" and any(result["fresh_differential"].values()):
-                raise ValueError("Rmut incremental outcomes differ from fresh execution")
+            if (tool == "rmut" or spec.get("require_fresh_parity")) and any(result["fresh_differential"].values()):
+                raise ValueError(f"{tool} incremental outcomes differ from fresh execution")
             if tool == "rmut" and spec.get("verify_outcome_reuse"):
                 if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between cached and fresh execution")
@@ -301,9 +310,19 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if seed:
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
-            records = stryker_records(data, workspace, spec["project"])
+            exclusions = ()
+            if "mutation_file" in spec:
+                audit = audit_stryker_scope(data, workspace, spec)
+                write_json(directory / "scope-audit.json", audit)
+                exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
+                if any(row["scope"] == "included" and row["status"] == "Ignored" and
+                       row["reason"] in exclusions for row in audit):
+                    raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
+            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
+            log = (directory / "tool.log").read_text()
+            if "mutation_file" in spec and "max of 1 parallel testsessions" not in log:
+                raise ValueError("Stryker did not confirm the one-worker budget")
             if args.scenario == "incremental":
-                log = (directory / "tool.log").read_text()
                 result["baseline_loaded"] = "Found baseline report for current branch" in log
                 if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
                     raise ValueError("Stryker did not confirm the two-worker budget")
@@ -430,6 +449,16 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         result["mutants"] = [
             {"identity": list(key), **record} for key, record in sorted(records.items())
         ]
+        if mutation_file := spec.get("mutation_file"):
+            if tool == "rmut" and any(key[0] != mutation_file for key in records):
+                raise ValueError("Rmut reported mutants outside the scoped file")
+            records = {key: row for key, row in records.items() if key[0] == mutation_file}
+            if not records:
+                raise ValueError("No comparable mutants in the scoped file")
+        if spec.get("require_terminal_outcomes") and any(
+            row["outcome"] not in {"killed", "survived"} for row in records.values()
+        ):
+            raise ValueError("Scoped workload requires a killed or survived outcome for every comparable mutant")
         if result["exit_code"]:
             result["error"] = f"Tool exited with status {result['exit_code']}"
     except (OSError, ValueError, KeyError, IndexError, TypeError, TimeoutError,
@@ -496,6 +525,8 @@ def main():
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
     parser.add_argument("--incremental-patch", type=Path)
+    parser.add_argument("--stryker-defaults", action="store_true",
+                        help="Use Stryker's default coverage, bail and mutant mixing")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
@@ -532,8 +563,9 @@ def main():
     if spec.get("verify_outcome_reuse") and args.scenario != "incremental":
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
-        production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap"} or
+        production_patch = (args.manifest.resolve().parent / spec["production_patch"]
+                            if "production_patch" in spec else ROOT / "benchmarks/incremental/production.patch")
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
@@ -552,9 +584,10 @@ def main():
     candidate_version = re.search(r"^rmut\s+(\S+)\s+rmut\s*$", rmut_version, re.I | re.M)
     if not candidate_version:
         raise ValueError("Install Rmut with --tool-path")
-    extract_source(spec, args.output / "input", args.checkout)
+    extract_source(spec, args.output / "input", args.checkout, args.manifest)
     write_json(args.output / "environment.json", {
         "workload": args.workload, "spec": spec, "scenario": args.scenario,
+        "stryker_defaults": args.stryker_defaults,
         "source_sha256": source_hash(args.output / "input"),
         "incremental_patch_sha256": hashlib.sha256(args.incremental_patch.read_bytes()).hexdigest()
         if args.incremental_patch is not None else None,
@@ -606,6 +639,13 @@ def main():
         same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if "mutation_file" in spec:
+            raw = {
+                tool: {tuple(row["identity"]): {"outcome": row["outcome"], "reason": row["reason"]}
+                       for row in samples[tool].get("mutants", [])}
+                for tool in TOOLS
+            }
+            pair["unscoped_differential"] = differential(raw["stryker"], raw["rmut"])
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:
@@ -625,7 +665,7 @@ def main():
     write_json(args.output / "summary.json", summary)
     print(json.dumps(summary, indent=2))
     passed = equivalent and (
-        not args.measure or args.scenario == "incremental" or all(row["verdict"] == "pass" for row in summary["performance"].values())
+        not args.measure or args.scenario == "incremental" or "mutation_file" in spec or all(row["verdict"] == "pass" for row in summary["performance"].values())
     )
     return 0 if passed else 1
 
