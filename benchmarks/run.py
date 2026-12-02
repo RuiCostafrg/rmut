@@ -449,6 +449,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Rmut did not use switched execution for every mutant")
                 if "mutation_file" in spec and log.count("Switched build ready.") != int(bool(switched_ids)):
                     raise ValueError("Expected one shared mutant build for scoped switched execution")
+                if spec.get("require_msbuild_project_switch") and log.count(
+                    "MSBuild switched project control passed."
+                ) != int(bool(switched_ids)):
+                    raise ValueError("Expected the MSBuild switched project route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")

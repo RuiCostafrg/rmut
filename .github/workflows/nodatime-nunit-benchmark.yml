@@ -71,8 +71,36 @@ jobs:
             workload=incremental-nodatime-tokens
             edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-tokens-production.patch)
           fi
-          taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+          RMUT_PROFILE_PHASES=1 strace -f -ttt -e trace=execve,exit_group -s 512 \
+            -o "$report/processes.log" taskset --cpu-list "$affinity" \
+            python3 -B benchmarks/run.py compare "$workload" \
             "${common[@]}" "${edit[@]}" --output "$report/parity"
+          python3 - "$report" <<'PY'
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          report = Path(sys.argv[1])
+          starts = {}
+          durations = []
+          for line in (report / "processes.log").read_text().splitlines():
+              entry = re.match(r"^(\d+)\s+(\d+\.\d+) (.*)$", line)
+              if not entry:
+                  continue
+              pid, timestamp, event = entry.groups()
+              if event.startswith("execve(") and re.search(r'/testhost(?:\.dll)?"', event):
+                  starts[pid] = float(timestamp)
+              if event.startswith("+++ exited ") and pid in starts:
+                  durations.append({"pid": int(pid), "wall_seconds": float(timestamp) - starts.pop(pid)})
+          if not durations:
+              raise SystemExit("No complete testhost process captured")
+          (report / "testhost-wall.json").write_text(json.dumps(durations, indent=2) + "\n")
+          PY
           parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
           trap 'sudo rmdir "$parent/harness" "$parent"' EXIT

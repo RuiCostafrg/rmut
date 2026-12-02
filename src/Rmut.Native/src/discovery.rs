@@ -32,10 +32,17 @@ impl Mutation<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SwitchContext {
+    Expression,
+    Condition,
+    Getter { start: usize, end: usize },
+}
+
 #[derive(Clone)]
 struct SwitchRange {
     expression: Range<usize>,
-    boolean_context: bool,
+    context: SwitchContext,
 }
 
 fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
@@ -56,17 +63,46 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
 
     let parent = node.parent()?;
     if parent.kind() == "if_statement" && parent.child_by_field_name("condition") == Some(node) {
-        return is_supported_guard(node, source).then(|| SwitchRange {
-            expression: node.byte_range(),
-            boolean_context: true,
+        return (is_supported_guard(node, source) || is_simple_condition(node)).then(|| {
+            SwitchRange {
+                expression: node.byte_range(),
+                context: SwitchContext::Condition,
+            }
         });
     }
 
     // Expression-bodied methods still require known primitive operands.
     let arrow = (parent.kind() == "arrow_expression_clause").then_some(parent)?;
-    let method = arrow
-        .parent()
-        .filter(|parent| parent.kind() == "method_declaration")?;
+    let owner = arrow.parent()?;
+    if owner.kind() == "property_declaration" {
+        let semicolon = arrow.next_sibling().filter(|token| token.kind() == ";")?;
+        let is_bool = owner
+            .child_by_field_name("type")
+            .is_some_and(|ty| text(ty) == "bool");
+        let is_comparison = node
+            .child_by_field_name("operator")
+            .is_some_and(|op| matches!(op.kind(), "<" | "<=" | ">" | ">=" | "==" | "!="));
+        return (is_bool
+            && is_comparison
+            && is_simple_condition(node)
+            && !source[arrow.start_byte()..semicolon.end_byte()]
+                .contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+            && arrow.start_byte() + 2 <= node.start_byte()
+            && source[arrow.start_byte() + 2..node.start_byte()]
+                .trim()
+                .is_empty()
+            && source[node.end_byte()..semicolon.start_byte()]
+                .trim()
+                .is_empty())
+        .then(|| SwitchRange {
+            expression: node.byte_range(),
+            context: SwitchContext::Getter {
+                start: arrow.start_byte(),
+                end: semicolon.end_byte(),
+            },
+        });
+    }
+    let method = (owner.kind() == "method_declaration").then_some(owner)?;
     let parameters = method.child_by_field_name("parameters")?;
     let mut cursor = parameters.walk();
     let primitives: Vec<_> = parameters
@@ -115,7 +151,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<SwitchRange> {
     };
     eligible.then(|| SwitchRange {
         expression: node.byte_range(),
-        boolean_context: false,
+        context: SwitchContext::Expression,
     })
 }
 
@@ -159,13 +195,66 @@ fn is_supported_guard(node: Node<'_>, source: &str) -> bool {
     null_check(node, "==").is_some() || guard() == Some(true)
 }
 
+// Keep each complete condition in its original truth-testing context. This
+// grammar excludes bindings (including out arguments), assignments and patterns
+// whose definite assignment may be used by the body of an if.
+fn is_simple_condition(node: Node<'_>) -> bool {
+    fn atom(node: Node<'_>) -> bool {
+        match node.kind() {
+            "identifier" | "string_literal" | "character_literal" | "integer_literal" => true,
+            "member_access_expression" => {
+                node.child_by_field_name("expression")
+                    .is_some_and(|receiver| receiver.kind() == "predefined_type" || atom(receiver))
+                    && node
+                        .child_by_field_name("name")
+                        .is_some_and(|name| name.kind() == "identifier")
+            }
+            _ => false,
+        }
+    }
+
+    fn logical_operand(node: Node<'_>) -> bool {
+        match node.kind() {
+            "prefix_unary_expression" => {
+                node.child(0).is_some_and(|token| token.kind() == "!")
+                    && node.named_child(0).is_some_and(atom)
+            }
+            "invocation_expression" => {
+                node.child_by_field_name("function").is_some_and(atom)
+                    && node.child_by_field_name("arguments").is_some_and(|args| {
+                        let mut cursor = args.walk();
+                        let simple = args.named_children(&mut cursor).all(|arg| {
+                            arg.kind() == "argument"
+                                && arg.child_count() == 1
+                                && arg.named_child(0).is_some_and(atom)
+                        });
+                        simple
+                    })
+            }
+            _ => atom(node),
+        }
+    }
+
+    let Some(operator) = node.child_by_field_name("operator") else {
+        return false;
+    };
+    let allowed_operand = match operator.kind() {
+        "==" | "!=" | "<" | "<=" | ">" | ">=" => atom,
+        "&&" | "||" => logical_operand,
+        _ => return false,
+    };
+    ["left", "right"]
+        .into_iter()
+        .all(|side| node.child_by_field_name(side).is_some_and(allowed_operand))
+}
+
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
     let mut expressions = BTreeMap::<_, Vec<_>>::new();
     for mutant in mutations {
         if let Some(switch) = &mutant.switch {
             let range = &switch.expression;
             expressions
-                .entry((range.start, range.end, switch.boolean_context))
+                .entry((range.start, range.end, switch.context))
                 .or_default()
                 .push(mutant);
         }
@@ -176,7 +265,28 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
     let mut result = String::new();
     let mut cursor = 0;
-    for ((start, end, boolean_context), mutants) in expressions {
+    for ((start, end, context), mutants) in expressions {
+        if let SwitchContext::Getter {
+            start: arrow,
+            end: semicolon,
+        } = context
+        {
+            // Each return retains the original property's target conversion.
+            result.push_str(&source[cursor..arrow]);
+            result.push_str("{ get { ");
+            for mutant in mutants {
+                let left = &source[start..mutant.start];
+                let right = &source[mutant.end..end];
+                write!(result,
+                    "if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") return {left} {} {right}; ",
+                    mutant.id, mutant.replacement).expect("writing to String cannot fail");
+            }
+            write!(result, "return {}; }} }}", &source[start..end])
+                .expect("writing to String cannot fail");
+            cursor = semicolon;
+            continue;
+        }
+        let boolean_context = context == SwitchContext::Condition;
         // Each branch remains in a C# boolean context, including dynamic or
         // user-defined truth operators, just as in the original if condition.
         let boolean_conversion = if boolean_context {
@@ -427,6 +537,33 @@ class Validator {
         let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
         assert!(switched.contains("x  <=  y"));
         assert!(switched.contains("x  >  y"));
+    }
+
+    #[test]
+    fn switches_getter_and_whole_token_conditions() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let source = r#"
+class Lexer {
+    bool HasNext => index < words.Count;
+    bool Scan(string text, char c, bool inQuotes) {
+        if (text == "") return false;
+        if (c == '"') return true;
+        if (char.IsWhiteSpace(c) && !inQuotes) return false;
+        return true;
+    }
+}
+"#;
+        let found = discover(&mut parser, "Lexer.cs", source, true).unwrap();
+        assert_eq!(found.mutations.len(), 5);
+        assert!(found.mutations.iter().all(Mutation::can_switch));
+        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        assert!(switched.contains("bool HasNext { get {"));
+        assert!(switched.contains("return index  <=  words.Count;"));
+        assert!(switched.contains("return index  >  words.Count;"));
+        assert!(switched.contains("(char.IsWhiteSpace(c) || !inQuotes) ? true : false"));
     }
 
     #[test]

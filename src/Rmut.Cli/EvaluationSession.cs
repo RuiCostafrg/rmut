@@ -21,6 +21,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? projectFramework;
     private readonly string? testFramework;
     private readonly bool includeRelationalReversals;
+    private readonly bool profilePhases = Environment.GetEnvironmentVariable("RMUT_PROFILE_PHASES") == "1";
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -93,6 +94,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (includeRelationalReversals)
             execution += ":relational-reversals";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
+        var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -104,6 +106,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             inputSnapshot?.Dispose();
             throw;
         }
+        LogProfilePhase("Baseline workspace", workspaceStarted);
         this.timeout = timeout;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
@@ -112,7 +115,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         var privateProject = baselineWorkspace.Map(InputPath(testProject));
         if (!replayCompiler || switchedTestAssembly is null)
-            return await EvaluateAsync(privateProject, cancellation);
+        {
+            var started = Stopwatch.GetTimestamp();
+            var result = await EvaluateAsync(privateProject, cancellation);
+            LogProfilePhase("Baseline total", started);
+            return result;
+        }
 
         var server = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
         if (server is null)
@@ -447,7 +455,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         Workspace? template = null;
         try
         {
+            var workspaceStarted = Stopwatch.GetTimestamp();
             template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            LogProfilePhase("Switched source workspace", workspaceStarted);
             if (switchedTestAssembly is { } assembly)
             {
                 // Custom output directories may already contain artifacts in the input.
@@ -465,11 +475,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             // Run a control with every switch off in the same kind of private copy
             // used for mutants. Keep the compiled template pristine.
+            var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            LogProfilePhase("Switched control workspace", controlStarted);
             var result = await TestSwitchedAsync(template, control, cancellation);
             if (result.Outcome != Outcome.Passed)
                 return false;
 
+            if (switchedTestAssembly is null)
+                log?.Invoke("MSBuild switched project control passed.");
             switchedWorkspace = template;
             template = null;
             return true;
@@ -491,7 +505,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            var workspaceStarted = Stopwatch.GetTimestamp();
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            LogProfilePhase("Switched mutant workspace", workspaceStarted);
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
                 useDirectPlan: UsedCompilerReplay);
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
@@ -643,8 +659,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--no-restore"];
         }
 
+        if (profilePhases)
+            arguments = [.. arguments, "-clp:PerformanceSummary", "--tl:off"];
         var buildStarted = Stopwatch.GetTimestamp();
         var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (profilePhases)
+        {
+            LogProfilePhase(rejectFrameworkTypeConflicts ? "Switched MSBuild" : "Original MSBuild", buildStarted);
+            log?.Invoke(build.Output);
+        }
         if (capture is not null)
             log?.Invoke(FormattableString.Invariant(
                 $"Original baseline build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
@@ -699,7 +722,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
                 : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
+        var started = Stopwatch.GetTimestamp();
         var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
+        LogProfilePhase("VSTest command", started);
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 
@@ -727,6 +752,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            if (profilePhases)
+                log?.Invoke($"VSTest executed {total} tests, {failed} failed.");
             return (test.ExitCode, total, failed) switch
             {
                 (0, > 0, 0) => new RunResult(Outcome.Passed),
@@ -738,6 +765,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             return new RunResult(Outcome.RunnerError, $"Invalid test results: {ex.Message}");
         }
+    }
+
+    private void LogProfilePhase(string phase, long started)
+    {
+        if (profilePhases)
+            log?.Invoke(FormattableString.Invariant($"Profile {phase}: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
     }
 
     private static bool IsInfrastructureError(XElement element)

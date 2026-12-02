@@ -45,7 +45,9 @@
     "excluded_compile_error_mutators": [
       "Linq method mutation (Append() to Prepend())",
       "Linq method mutation (Count() to Sum())"
-    ]
+    ],
+    "require_switched": true,
+    "require_msbuild_project_switch": true
   },
   "incremental-nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
@@ -158,6 +160,8 @@
     "excluded_compile_error_mutators": [
       "Linq method mutation (Append() to Prepend())",
       "Linq method mutation (Count() to Sum())"
-    ]
+    ],
+    "require_switched": true,
+    "require_msbuild_project_switch": true
   }
 }

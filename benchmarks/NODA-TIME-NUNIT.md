@@ -13,3 +13,7 @@ The comparison uses the common operator set, one mutation worker per tool, Stryk
 For parity with Stryker, Rmut opts into relational reversals in addition to its default boundary changes. The lexer has one relational site, so both tools execute its `<` to `>` and `<` to `<=` mutants. The raw Stryker audit also retains its out-of-scope LINQ candidates that fail compilation before the operator filter.
 
 Rmut uses its project-based VSTest path so NUnit and the upstream MSBuild test hooks remain active. Compiler replay and the guarded direct launcher support a narrower project graph. The run log records which mutants used switched execution.
+
+The compile-once run requires an accepted MSBuild project control and one switched log entry for every mutant ID. The lexer getter uses explicit return branches to preserve its Boolean return conversion. Each `if` mutation selects an entire condition so the quote handling and whitespace check retain their respective short-circuit semantics. Each test still uses the upstream NUnit project via VSTest. The pinned source and the production-edit patch are identical to the per-mutant baseline.
+
+The parity pass is also the untimed diagnostic. `RMUT_PROFILE_PHASES=1` records baseline, workspace copies and VSTest command wall times. The MSBuild performance summary records the integrated restore target and build work. The process trace and `testhost-wall.json` record testhost lifetimes independently of NUnit's test-duration totals. The five measured pairs run with profiling disabled.
