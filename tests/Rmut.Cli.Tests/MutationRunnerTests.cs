@@ -279,6 +279,51 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task RelationalOperatorSwitchesPreserveVirtualCompareToAndCallCount()
+    {
+        using var fixture = new Fixture("""
+            var left = new Ranked();
+            var right = new Calculator();
+            Assert.True(left < right);
+            Assert.False(left > right);
+            Assert.False(right < right);
+            Assert.False(right > right);
+            Assert.Equal(2, left.Calls);
+            """, """
+            public class Calculator
+            {
+                public virtual int CompareTo(Calculator other) => 0;
+
+                public static bool operator <(Calculator left, Calculator right) => left.CompareTo(right) < 0;
+                public static bool operator >(Calculator left, Calculator right) => left.CompareTo(right) > 0;
+            }
+
+            public sealed class Ranked : Calculator
+            {
+                public int Calls { get; private set; }
+
+                public override int CompareTo(Calculator other)
+                {
+                    Calls++;
+                    return -1;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        Assert.Equal(4, switched.Mutants.Count);
+        Assert.All(switched.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(null, true, false, 1)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true, false, 1)]

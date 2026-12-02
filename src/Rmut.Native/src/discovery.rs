@@ -82,20 +82,133 @@ fn token_separator(left: &str, right: &str) -> &'static str {
     }
 }
 
+// A same-type comparison operator can bind directly to a declared
+// CompareTo overload whose identity conversion and int result are known.
+fn comparison_operator_switch(
+    node: Node<'_>,
+    operator: Node<'_>,
+    source: &str,
+) -> Option<Range<usize>> {
+    let text = |node: Node<'_>| &source[node.byte_range()];
+    if text(operator.child_by_field_name("type")?) != "bool"
+        || !matches!(
+            text(node.child_by_field_name("operator")?),
+            "<" | "<=" | ">" | ">="
+        )
+    {
+        return None;
+    }
+    let right = node.child_by_field_name("right")?;
+    if right.kind() != "integer_literal" || text(right).parse::<i32>().is_err() {
+        return None;
+    }
+    let call = node.child_by_field_name("left")?;
+    let access = call.child_by_field_name("function")?;
+    if call.kind() != "invocation_expression"
+        || access.kind() != "member_access_expression"
+        || text(access.child_by_field_name("name")?) != "CompareTo"
+    {
+        return None;
+    }
+    let members = operator
+        .parent()
+        .filter(|parent| parent.kind() == "declaration_list")?;
+    let owner = members
+        .parent()
+        .filter(|parent| parent.kind() == "class_declaration")?;
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>()
+    };
+    let owner_name = text(owner.child_by_field_name("name")?);
+    let owner_parameters = owner
+        .named_children(&mut owner.walk())
+        .find(|child| child.kind() == "type_parameter_list")
+        .map(text)
+        .unwrap_or_default();
+    let owner_type = compact(&format!("{owner_name}{owner_parameters}"));
+    let parameters = operator.child_by_field_name("parameters")?;
+    let parameters: Vec<_> = parameters
+        .named_children(&mut parameters.walk())
+        .filter(|child| !child.is_extra())
+        .collect();
+    let [left, right] = parameters.as_slice() else {
+        return None;
+    };
+    let same_type = |parameter: Node<'_>| {
+        parameter.kind() == "parameter"
+            && parameter
+                .child_by_field_name("type")
+                .is_some_and(|kind| compact(text(kind)) == owner_type)
+            && !parameter
+                .named_children(&mut parameter.walk())
+                .any(|child| child.kind() == "modifier")
+    };
+    if !same_type(*left)
+        || !same_type(*right)
+        || text(access.child_by_field_name("expression")?)
+            != text(left.child_by_field_name("name")?)
+    {
+        return None;
+    }
+    let arguments = call.child_by_field_name("arguments")?;
+    let arguments: Vec<_> = arguments
+        .named_children(&mut arguments.walk())
+        .filter(|child| !child.is_extra())
+        .collect();
+    let [argument] = arguments.as_slice() else {
+        return None;
+    };
+    if text(*argument) != text(right.child_by_field_name("name")?) {
+        return None;
+    }
+
+    let mut member_cursor = members.walk();
+    let mut matching = members.named_children(&mut member_cursor).filter(|member| {
+        if member.kind() != "method_declaration"
+            || member.child_by_field_name("name").map(text) != Some("CompareTo")
+            || member.child_by_field_name("type_parameters").is_some()
+        {
+            return false;
+        }
+        let Some(parameters) = member.child_by_field_name("parameters") else {
+            return false;
+        };
+        let parameters: Vec<_> = parameters
+            .named_children(&mut parameters.walk())
+            .filter(|child| !child.is_extra())
+            .collect();
+        matches!(parameters.as_slice(), [parameter] if same_type(*parameter))
+    });
+    let candidate = matching.next()?;
+    (matching.next().is_none()
+        && candidate.child_by_field_name("returns").map(text) == Some("int")
+        && !candidate
+            .named_children(&mut candidate.walk())
+            .any(|child| child.kind() == "modifier" && text(child) == "static"))
+    .then(|| node.byte_range())
+}
+
 // Restrict switching to whole expression-bodied methods with built-in integer
 // operands. Other contexts can depend on constant folding or contextual typing.
 fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     let arrow = node
         .parent()
         .filter(|parent| parent.kind() == "arrow_expression_clause")?;
-    let method = arrow
-        .parent()
-        .filter(|parent| parent.kind() == "method_declaration")?;
+    let method = arrow.parent()?;
     let text = |node: Node<'_>| &source[node.byte_range()];
     let expression = text(node);
     if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
         || expression.contains("//")
         || expression.contains("/*")
+    {
+        return None;
+    }
+    if method.kind() == "operator_declaration" {
+        return comparison_operator_switch(node, method, source);
+    }
+    if method.kind() != "method_declaration"
         || !matches!(text(method.child_by_field_name("returns")?), "int" | "bool")
     {
         return None;

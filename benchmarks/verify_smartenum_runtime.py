@@ -34,7 +34,7 @@ def main():
     args = parser.parse_args()
     manifest = ROOT / "benchmarks/workloads.json"
     workloads = json.loads(manifest.read_text())
-    smart = workloads["smart-enum"]
+    smart = {**workloads["smart-enum"], "rmut_args": ["--discovery", "stryker"]}
     optimized = workloads["switched-compiler-replay"]["rmut_args"].copy()
     optimized[optimized.index("--switched-test-assembly") + 1] = (
         "bin/Debug/net10.0/SmartEnum.UnitTests.dll"
@@ -209,6 +209,11 @@ def main():
             peak_sampled_tree_pss_kib = max((json.loads(line)["pss_kib"] for line in stream), default=None)
         summary["execution"] = {
             "switched": len(switched), "fresh_fallback": len(fallback),
+            "switched_comparison_operators": sum(
+                mutant["id"] in switched_ids and mutant["original"] in {"<", "<=", ">", ">="}
+                and ".CompareTo(" in (frozen / mutant["path"]).read_text(encoding="utf-8-sig").splitlines()[mutant["line"] - 1]
+                for mutant in mutants
+            ),
             "switched_block_removals": sum(
                 mutant["id"] in switched_ids and mutant["replacement"] == "{}"
                 and mutant["original"].startswith("{") for mutant in mutants
@@ -278,6 +283,8 @@ def main():
             or not summary.get("execution", {}).get("switched_null_conditions")
             or not summary.get("execution", {}).get("switched_statement_removals")
             or not summary.get("execution", {}).get("switched_block_removals")
+            or summary.get("execution", {}).get("switched_comparison_operators") != 16
+            or summary.get("execution", {}).get("block_probe_builds") != 0
             or not summary.get("execution", {}).get("fresh_incremental_accepted")
             or not 0 < reuse_compiler_server["start_attempts"] < accepted_server_builds
             or not summary.get("execution", {}).get("successful_snapshot_builds_by_csc_calls_including_seed", {}).get("1")
