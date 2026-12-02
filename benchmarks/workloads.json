@@ -843,5 +843,247 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ]
+  },
+  "fluentvalidation-regex-all-scoped": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "verify_all_operators": true
+  },
+  "fluentvalidation-regex-all-full": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "verify_all_operators": true
+  },
+  "incremental-fluentvalidation-regex-all-scoped": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "verify_outcome_reuse": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "verify_all_operators": true
+  },
+  "incremental-fluentvalidation-regex-all-full": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "verify_outcome_reuse": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "verify_all_operators": true
   }
 }

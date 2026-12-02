@@ -1,4 +1,7 @@
+mod stryker;
+
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
@@ -9,7 +12,10 @@ pub struct Mutation<'a> {
     pub id: String,
     pub line: usize,
     pub original: &'a str,
-    pub replacement: &'static str,
+    pub replacement: Cow<'a, str>,
+    pub offset: usize,
+    pub block: bool,
+    block_epilogue: bool,
     start: usize,
     end: usize,
     switch: Option<SwitchRange>,
@@ -17,18 +23,27 @@ pub struct Mutation<'a> {
 
 impl Mutation<'_> {
     pub fn apply(&self, source: &str) -> String {
-        let rest = &source[self.end..];
-        let needs_space = match self.replacement {
-            "+" | "-" => rest.starts_with(self.replacement),
-            "/" => rest.starts_with(['/', '*']),
-            _ => false,
+        let left = &source[..self.start];
+        let right = &source[self.end..];
+        let replacement = if self.block_epilogue {
+            "{ return default; }"
+        } else {
+            self.replacement.as_ref()
         };
-        let space = if needs_space { " " } else { "" };
-        format!(
-            "{}{replacement}{space}{rest}",
-            &source[..self.start],
-            replacement = self.replacement
-        )
+        let before = token_separator(left, replacement);
+        let after = token_separator(replacement, right);
+        format!("{left}{before}{replacement}{after}{right}")
+    }
+}
+
+fn token_separator(left: &str, right: &str) -> &'static str {
+    match (left.as_bytes().last(), right.as_bytes().first()) {
+        (Some(b'+'), Some(b'+'))
+        | (Some(b'-'), Some(b'-'))
+        | (Some(b'/'), Some(b'/' | b'*'))
+        | (Some(b'&'), Some(b'&'))
+        | (Some(b'|'), Some(b'|')) => " ",
+        _ => "",
     }
 }
 
@@ -277,7 +292,12 @@ pub fn allows_selector(parser: &mut Parser, source: &str) -> bool {
     }
 }
 
-pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Result<Discovery<'a>> {
+pub fn discover<'a>(
+    parser: &mut Parser,
+    path: &str,
+    source: &'a str,
+    all_operators: bool,
+) -> io::Result<Discovery<'a>> {
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| io::Error::other("C# parsing failed"))?;
@@ -287,7 +307,8 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         ));
     }
     let mut cursor = tree.walk();
-    let mut operators = Vec::new();
+    let mut edits = Vec::new();
+    let mut excluded_end = 0;
     let mut can_instrument = true;
     'walk: loop {
         let node = cursor.node();
@@ -299,13 +320,51 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         if shadows_selector(node, source) {
             can_instrument = false;
         }
-        if node.kind() == "binary_expression" {
+        if all_operators
+            && node.start_byte() >= excluded_end
+            && stryker::skip_stryker_subtree(node, source)
+        {
+            excluded_end = node.end_byte();
+        }
+        let included = node.start_byte() >= excluded_end;
+        if included && node.kind() == "binary_expression" {
             if let Some(operator) = node
                 .child_by_field_name("operator")
                 .filter(|op| !op.is_missing())
             {
-                operators.push((operator.byte_range(), switch_range(node, source)));
+                let token = &source[operator.byte_range()];
+                let baseline = replacement(token);
+                let alternatives = if all_operators {
+                    match token {
+                        "&" => &["|"][..],
+                        "|" => &["&"][..],
+                        "^" => &["=="][..],
+                        "<<" => &[">>", ">>>"][..],
+                        ">>" => &["<<", ">>>"][..],
+                        ">>>" => &["<<", ">>"][..],
+                        "+" if ["left", "right"].into_iter().any(|side| {
+                            node.child_by_field_name(side)
+                                .is_some_and(stryker::is_string)
+                        }) =>
+                        {
+                            &[]
+                        }
+                        _ => stryker::replacements(token),
+                    }
+                } else {
+                    baseline.as_slice()
+                };
+                edits.extend(alternatives.iter().map(|&replacement| stryker::Edit {
+                    switch: switch_range(node, source),
+                    block: false,
+                    block_epilogue: false,
+                    range: operator.byte_range(),
+                    replacement: Cow::Borrowed(replacement),
+                }));
             }
+        }
+        if all_operators && included {
+            stryker::stryker_edits(node, source, &mut edits);
         }
         if cursor.goto_first_child() {
             continue;
@@ -320,34 +379,44 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         }
     }
 
-    operators.sort_unstable_by_key(|(range, _)| range.start);
+    edits.sort_by_key(|edit| edit.range.start);
     let mut offset = 0;
     let mut line = 1;
     let mut previous = 0;
-    let mutations = operators
+    let mutations = edits
         .into_iter()
-        .filter_map(|(range, switch)| {
-            let original = &source[range.clone()];
-            let replacement = replacement(original)?;
-            let prefix = &source[previous..range.start];
-            offset += prefix.encode_utf16().count();
-            line += prefix
-                .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-                .count()
-                - prefix.matches("\r\n").count();
-            previous = range.start;
-            let identity = format!("{offset}:{original}:{replacement}:{path}");
-            let id = format!("{:X}", Sha256::digest(identity.as_bytes()));
-            Some(Mutation {
-                id,
-                line,
-                original,
-                replacement,
-                start: range.start,
-                end: range.end,
-                switch,
-            })
-        })
+        .map(
+            |stryker::Edit {
+                 range,
+                 replacement,
+                 block,
+                 block_epilogue,
+                 switch,
+             }| {
+                let original = &source[range.clone()];
+                let prefix = &source[previous..range.start];
+                offset += prefix.encode_utf16().count();
+                line += prefix
+                    .matches(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+                    .count()
+                    - prefix.matches("\r\n").count();
+                previous = range.start;
+                let identity = format!("{offset}:{original}:{replacement}:{path}");
+                let id = format!("{:X}", Sha256::digest(identity.as_bytes()));
+                Mutation {
+                    id,
+                    line,
+                    original,
+                    replacement,
+                    start: range.start,
+                    end: range.end,
+                    switch,
+                    offset,
+                    block,
+                    block_epilogue,
+                }
+            },
+        )
         .collect();
     Ok(Discovery {
         mutations,
@@ -374,7 +443,7 @@ class Validator {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let found = discover(&mut parser, "Validator.cs", source).unwrap();
+        let found = discover(&mut parser, "Validator.cs", source, false).unwrap();
         assert_eq!(found.mutations.len(), 3);
         assert!(found.mutations.iter().all(Mutation::can_switch));
         let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
@@ -392,7 +461,7 @@ class Validator {
             .unwrap();
         let source =
             "class C { bool M(object x) { if (x is int n && n == 1) return true; return false; } }";
-        let found = discover(&mut parser, "C.cs", source).unwrap();
+        let found = discover(&mut parser, "C.cs", source, false).unwrap();
         assert_eq!(found.mutations.len(), 2);
         assert!(found.mutations.iter().all(|mutant| !mutant.can_switch()));
     }

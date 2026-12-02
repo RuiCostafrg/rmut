@@ -9,7 +9,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, IReadOnlyList<string>? SelectorGuardSources = null, bool AllOperators = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -18,6 +18,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string testProject;
     private readonly string root;
     private readonly string? mutateFile;
+    private readonly bool allOperators;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -58,6 +59,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
+        allOperators = options.AllOperators;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
@@ -82,6 +84,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":direct-baseline";
         if (mutateFile is not null)
             execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
+        if (allOperators)
+            execution += ":all-operators";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -199,7 +203,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
     {
-        result = selector is null ? cache?.Find(key) : null;
+        result = selector is null || allOperators ? cache?.Find(key) : null;
         return result is not null;
     }
 
@@ -208,7 +212,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public void Remember(string key, RunResult result, bool switched = false)
     {
-        if (switched == (selector is not null) && (!replayCompiler || UsedCompilerReplay))
+        if ((allOperators || switched == (selector is not null)) && (!replayCompiler || UsedCompilerReplay))
             cache?.Remember(key, result);
     }
 
@@ -344,7 +348,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, selectorGuardSources, allOperators);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)

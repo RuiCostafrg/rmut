@@ -141,6 +141,13 @@ internal static class NativeRunner
                         await ReplyAsync(results);
                         break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
+                        if (session.TryReuse(evaluation.Id, out var reusedSwitched))
+                        {
+                            log($"Reused outcome {evaluation.Id}");
+                            session.Remember(evaluation.Id, reusedSwitched, switched: true);
+                            await ReplyAsync(reusedSwitched);
+                            break;
+                        }
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
                         RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
