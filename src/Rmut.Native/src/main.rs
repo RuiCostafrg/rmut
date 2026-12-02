@@ -49,6 +49,8 @@ struct Sources {
     selector_guard_sources: Option<Vec<String>>,
     #[serde(default)]
     all_operators: bool,
+    #[serde(default)]
+    attribute_coverage: bool,
 }
 
 #[derive(Serialize)]
@@ -214,8 +216,13 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .zip(&candidates)
             .enumerate()
             .filter_map(|(index, (source, file))| {
-                discovery::instrument(&source.content, &file.mutations, &selector)
-                    .map(|content| InstrumentedSource { index, content })
+                discovery::instrument(
+                    &source.content,
+                    &file.mutations,
+                    &selector,
+                    sources.attribute_coverage,
+                )
+                .map(|content| InstrumentedSource { index, content })
             })
             .collect();
         if !files.is_empty() {

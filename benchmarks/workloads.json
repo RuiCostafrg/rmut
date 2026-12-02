@@ -891,7 +891,9 @@
       "--switched-workers",
       "1",
       "--operators",
-      "all"
+      "all",
+      "--coverage",
+      "attributed"
     ],
     "stryker_config": {
       "mutate": [
@@ -900,7 +902,8 @@
       "target-framework": "net8.0",
       "concurrency": 1
     },
-    "verify_all_operators": true
+    "verify_all_operators": true,
+    "verify_coverage_attribution": true
   },
   "incremental-fluentvalidation-regex-all-scoped": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",
@@ -1016,7 +1019,9 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--operators",
-      "all"
+      "all",
+      "--coverage",
+      "attributed"
     ],
     "stryker_config": {
       "mutate": [
@@ -1082,8 +1087,11 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--operators",
-      "all"
+      "all",
+      "--coverage",
+      "attributed"
     ],
-    "verify_all_operators": true
+    "verify_all_operators": true,
+    "verify_coverage_attribution": true
   }
 }

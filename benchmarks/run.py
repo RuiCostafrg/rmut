@@ -186,7 +186,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -450,6 +450,19 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
+            if spec.get("verify_coverage_attribution") and not fresh:
+                selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
+                result["attributed_test_selection"] = [
+                    {"selected": int(count), "baseline": int(total), "mutant_id": mutant_id}
+                    for count, total, mutant_id in selected
+                ]
+                test_counts = re.findall(r"^Test cases executed: (\d+) \((full|attributed)\)\.$", "\n".join(log), re.M)
+                result["test_cases_executed"] = {
+                    scope: sum(int(count) for count, phase in test_counts if phase == scope)
+                    for scope in ("full", "attributed")
+                }
+                if not hits and not selected:
+                    raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):
                 by_id = {mutant["id"]: mutant for mutant in data["mutants"]}
                 for mutant in data["mutants"]:

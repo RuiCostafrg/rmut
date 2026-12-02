@@ -182,7 +182,19 @@ fn is_supported_guard(node: Node<'_>, source: &str) -> bool {
     null_check(node, "==").is_some() || guard() == Some(true)
 }
 
-pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
+pub fn instrument(
+    source: &str,
+    mutations: &[Mutation<'_>],
+    selector: &str,
+    attribute_coverage: bool,
+) -> Option<String> {
+    let select = |id: &str| {
+        if attribute_coverage {
+            format!("{selector}_Probe.Select(\"{id}\")")
+        } else {
+            format!("global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{id}\"")
+        }
+    };
     let mut expressions = BTreeMap::<_, Vec<_>>::new();
     for mutant in mutations {
         if let Some(switch) = &mutant.switch {
@@ -212,10 +224,7 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
                 return None;
             };
             result.push_str(&source[cursor..start]);
-            let selected = format!(
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\"",
-                mutant.id
-            );
+            let selected = select(&mutant.id);
             match kind {
                 SwitchKind::Constructor | SwitchKind::ReturnDefault => {
                     let exit = if kind == SwitchKind::Constructor {
@@ -251,9 +260,13 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             let left = &source[start..mutant.start];
             let right = &source[mutant.end..end];
             let spacing = if boolean_context { "" } else { " " };
-            write!(result,
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? (({left}{spacing}{}{spacing}{right}){boolean_conversion}) : ",
-                mutant.id, mutant.replacement).expect("writing to String cannot fail");
+            write!(
+                result,
+                "{} ? (({left}{spacing}{}{spacing}{right}){boolean_conversion}) : ",
+                select(&mutant.id),
+                mutant.replacement
+            )
+            .expect("writing to String cannot fail");
         }
         result.push_str("((");
         result.push_str(&source[start..end]);
@@ -493,7 +506,7 @@ class Validator {
         let found = discover(&mut parser, "Validator.cs", source, false).unwrap();
         assert_eq!(found.mutations.len(), 3);
         assert!(found.mutations.iter().all(Mutation::can_switch));
-        let switched = instrument(source, &found.mutations, "SELECTOR").unwrap();
+        let switched = instrument(source, &found.mutations, "SELECTOR", false).unwrap();
         assert!(switched.contains("(value != null) ? true : false"));
         assert!(switched.contains("(regex == null && !regex.IsMatch(value)) ? true : false"));
         assert!(switched.contains("(regex != null || !regex.IsMatch(value)) ? true : false"));
