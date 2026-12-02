@@ -33,7 +33,13 @@ impl Mutation<'_> {
     pub fn apply(&self, source: &str) -> String {
         let left = &source[..self.start];
         let right = &source[self.end..];
-        let replacement = self.replacement.as_ref();
+        // Preserve the reported block deletion. A whole value-returning
+        // method still needs the default exit used by switched execution.
+        let replacement = if self.block_epilogue {
+            "{ return default; }"
+        } else {
+            self.replacement.as_ref()
+        };
         let before = token_separator(left, replacement);
         let after = token_separator(replacement, right);
         format!("{left}{before}{replacement}{after}{right}")
@@ -1005,6 +1011,17 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fresh_value_returning_block_removal_keeps_its_default_exit() {
+        let source = "class C { string F() { return string.Empty; } }";
+        let mut parser = Parser::new();
+        parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into()).unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let block = discovery.mutations.iter().find(|mutant| mutant.is_block()).unwrap();
+        assert_eq!(block.replacement, "{}");
+        assert_eq!(block.apply(source), "class C { string F() { return default; } }");
+    }
 
     #[test]
     fn expanded_discovery_covers_assignments_shifts_patterns_and_array_initializers() {
