@@ -846,8 +846,8 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
                         "break_statement",
                         "continue_statement",
                         "yield_statement",
-                        "prefix_unary_expression",
-                        "postfix_unary_expression",
+                        "++",
+                        "--",
                     ],
                 ),
             terminal_throw: node.kind() == "throw_statement"
@@ -1234,7 +1234,7 @@ mod tests {
 
     #[test]
     fn loop_rollback_exemption_requires_no_control_flow_or_assignment() {
-        let source = "class C { void M(int[] xs) { foreach (var x in xs) { Call(x); } foreach (var x in xs) { xs[0] = x; } } }";
+        let source = "class C { void M(int[] xs) { foreach (var x in xs) { Call(x!); } foreach (var x in xs) { xs[0] = x; } foreach (var x in xs) { xs[0]++; } } }";
         let mut parser = Parser::new();
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
@@ -1247,6 +1247,6 @@ mod tests {
             .filter(|edit| edit.preserves_assignment_on_removal)
             .collect();
         assert_eq!(exempt.len(), 1);
-        assert!(exempt[0].original.contains("Call(x);"));
+        assert!(exempt[0].original.contains("Call(x!);"));
     }
 }
