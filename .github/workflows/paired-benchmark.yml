@@ -6,10 +6,14 @@ on:
       workload:
         description: Switched execution path
         type: choice
-        options: [switched-operators, switched-assembly]
+        options: [switched-operators, switched-assembly, switched-incremental, switched-parallel, switched-compiler-server, switched-separate-restore, switched-compiler-replay, switched-captured-discovery]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
+        type: boolean
+        default: false
+      probe_compiler_phases:
+        description: Collect a separate compiler evaluation and execution diagnostic
         type: boolean
         default: false
   push:
@@ -51,6 +55,7 @@ jobs:
       - name: Run paired benchmark
         env:
           WORKLOAD: ${{ inputs.workload || 'switched-operators' }}
+          PROBE_COMPILER_PHASES: ${{ inputs.probe_compiler_phases }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -72,9 +77,15 @@ jobs:
           (
             # Sibling groups share the delegated parent as their migration boundary.
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
+            status=0
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
               --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
-              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results"
+              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results" || status=$?
+            if [ "$PROBE_COMPILER_PHASES" = true ]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/probe_compiler_phases.py \
+                "$report/compiler-phases" "$parent" || status=$?
+            fi
+            exit "$status"
           )
       - name: Profile switched process tree
         if: ${{ !cancelled() && inputs.profile }}
@@ -83,6 +94,8 @@ jobs:
         run: |
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
+            "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/untraced" "$WORKLOAD" --untraced
           taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
             "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/profile" "$WORKLOAD"
       - name: Save benchmark evidence
@@ -101,3 +114,7 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/stryker/reports/*.json
             ${{ runner.temp }}/benchmark-evidence/profile/*.log
             ${{ runner.temp }}/benchmark-evidence/profile/*.json*
+            ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.log
+            ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.json
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.log
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.json*

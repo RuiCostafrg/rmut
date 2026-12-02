@@ -15,7 +15,14 @@ pub struct Mutation<'a> {
     block_epilogue: bool,
     start: usize,
     end: usize,
-    switch: Option<Range<usize>>,
+    switch: Option<Switch>,
+}
+
+#[derive(Clone)]
+enum Switch {
+    Expression(Range<usize>),
+    SkipStatement,
+    SkipBlock,
 }
 
 impl Mutation<'_> {
@@ -75,20 +82,133 @@ fn token_separator(left: &str, right: &str) -> &'static str {
     }
 }
 
+// A same-type comparison operator can bind directly to a declared
+// CompareTo overload whose identity conversion and int result are known.
+fn comparison_operator_switch(
+    node: Node<'_>,
+    operator: Node<'_>,
+    source: &str,
+) -> Option<Range<usize>> {
+    let text = |node: Node<'_>| &source[node.byte_range()];
+    if text(operator.child_by_field_name("type")?) != "bool"
+        || !matches!(
+            text(node.child_by_field_name("operator")?),
+            "<" | "<=" | ">" | ">="
+        )
+    {
+        return None;
+    }
+    let right = node.child_by_field_name("right")?;
+    if right.kind() != "integer_literal" || text(right).parse::<i32>().is_err() {
+        return None;
+    }
+    let call = node.child_by_field_name("left")?;
+    let access = call.child_by_field_name("function")?;
+    if call.kind() != "invocation_expression"
+        || access.kind() != "member_access_expression"
+        || text(access.child_by_field_name("name")?) != "CompareTo"
+    {
+        return None;
+    }
+    let members = operator
+        .parent()
+        .filter(|parent| parent.kind() == "declaration_list")?;
+    let owner = members
+        .parent()
+        .filter(|parent| parent.kind() == "class_declaration")?;
+    let compact = |text: &str| {
+        text.chars()
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>()
+    };
+    let owner_name = text(owner.child_by_field_name("name")?);
+    let owner_parameters = owner
+        .named_children(&mut owner.walk())
+        .find(|child| child.kind() == "type_parameter_list")
+        .map(text)
+        .unwrap_or_default();
+    let owner_type = compact(&format!("{owner_name}{owner_parameters}"));
+    let parameters = operator.child_by_field_name("parameters")?;
+    let parameters: Vec<_> = parameters
+        .named_children(&mut parameters.walk())
+        .filter(|child| !child.is_extra())
+        .collect();
+    let [left, right] = parameters.as_slice() else {
+        return None;
+    };
+    let same_type = |parameter: Node<'_>| {
+        parameter.kind() == "parameter"
+            && parameter
+                .child_by_field_name("type")
+                .is_some_and(|kind| compact(text(kind)) == owner_type)
+            && !parameter
+                .named_children(&mut parameter.walk())
+                .any(|child| child.kind() == "modifier")
+    };
+    if !same_type(*left)
+        || !same_type(*right)
+        || text(access.child_by_field_name("expression")?)
+            != text(left.child_by_field_name("name")?)
+    {
+        return None;
+    }
+    let arguments = call.child_by_field_name("arguments")?;
+    let arguments: Vec<_> = arguments
+        .named_children(&mut arguments.walk())
+        .filter(|child| !child.is_extra())
+        .collect();
+    let [argument] = arguments.as_slice() else {
+        return None;
+    };
+    if text(*argument) != text(right.child_by_field_name("name")?) {
+        return None;
+    }
+
+    let mut member_cursor = members.walk();
+    let mut matching = members.named_children(&mut member_cursor).filter(|member| {
+        if member.kind() != "method_declaration"
+            || member.child_by_field_name("name").map(text) != Some("CompareTo")
+            || member.child_by_field_name("type_parameters").is_some()
+        {
+            return false;
+        }
+        let Some(parameters) = member.child_by_field_name("parameters") else {
+            return false;
+        };
+        let parameters: Vec<_> = parameters
+            .named_children(&mut parameters.walk())
+            .filter(|child| !child.is_extra())
+            .collect();
+        matches!(parameters.as_slice(), [parameter] if same_type(*parameter))
+    });
+    let candidate = matching.next()?;
+    (matching.next().is_none()
+        && candidate.child_by_field_name("returns").map(text) == Some("int")
+        && !candidate
+            .named_children(&mut candidate.walk())
+            .any(|child| child.kind() == "modifier" && text(child) == "static"))
+    .then(|| node.byte_range())
+}
+
 // Restrict switching to whole expression-bodied methods with built-in integer
 // operands. Other contexts can depend on constant folding or contextual typing.
 fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     let arrow = node
         .parent()
         .filter(|parent| parent.kind() == "arrow_expression_clause")?;
-    let method = arrow
-        .parent()
-        .filter(|parent| parent.kind() == "method_declaration")?;
+    let method = arrow.parent()?;
     let text = |node: Node<'_>| &source[node.byte_range()];
     let expression = text(node);
     if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
         || expression.contains("//")
         || expression.contains("/*")
+    {
+        return None;
+    }
+    if method.kind() == "operator_declaration" {
+        return comparison_operator_switch(node, method, source);
+    }
+    if method.kind() != "method_declaration"
         || !matches!(text(method.child_by_field_name("returns")?), "int" | "bool")
     {
         return None;
@@ -116,6 +236,7 @@ fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
     let mut end = 0;
     let mut instrumented = String::new();
+    let mut block_ends = Vec::new();
     // Discovery keeps all alternatives for one operator adjacent. Emit one
     // conditional chain for its expression so only the selected alternative runs.
     let switchable: Vec<_> = mutations
@@ -123,8 +244,38 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         .filter(|mutant| mutant.can_switch())
         .collect();
     for alternatives in switchable.chunk_by(|a, b| a.start == b.start) {
-        let Some(range) = &alternatives[0].switch else {
-            continue;
+        let first = alternatives[0];
+        while let Some(&block_end) = block_ends.last() {
+            if block_end > first.start {
+                break;
+            }
+            instrumented.push_str(&source[end..block_end]);
+            instrumented.push_str(" }");
+            end = block_end;
+            block_ends.pop();
+        }
+        let range = match &first.switch {
+            Some(Switch::Expression(range)) => range,
+            Some(kind @ (Switch::SkipStatement | Switch::SkipBlock)) => {
+                instrumented.push_str(&source[end..first.start]);
+                // Braces preserve the original else binding and lexical scope.
+                write!(
+                    instrumented,
+                    "{{ if (global::System.Environment.GetEnvironmentVariable(\"{selector}\") != \"{}\") ",
+                    first.id,
+                )
+                .expect("writing to a String cannot fail");
+                if matches!(kind, Switch::SkipBlock) {
+                    block_ends.push(first.end);
+                    end = first.start;
+                } else {
+                    instrumented.push_str(&source[first.start..first.end]);
+                    instrumented.push_str(" }");
+                    end = first.end;
+                }
+                continue;
+            }
+            None => continue,
         };
         instrumented.push_str(&source[end..range.start]);
         instrumented.push('(');
@@ -148,6 +299,11 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
     }
     if instrumented.is_empty() {
         return None;
+    }
+    for block_end in block_ends.into_iter().rev() {
+        instrumented.push_str(&source[end..block_end]);
+        instrumented.push_str(" }");
+        end = block_end;
     }
     instrumented.push_str(&source[end..]);
     Some(instrumented)
@@ -247,7 +403,7 @@ pub fn discover<'a>(
                     replacements(token)
                 };
                 if !alternatives.is_empty() {
-                    let switch = switch_range(node, source);
+                    let switch = switch_range(node, source).map(Switch::Expression);
                     for &replacement in alternatives {
                         edits.push(Edit {
                             block: false,
@@ -325,7 +481,7 @@ struct Edit<'a> {
     block_epilogue: bool,
     range: Range<usize>,
     replacement: Cow<'a, str>,
-    switch: Option<Range<usize>>,
+    switch: Option<Switch>,
 }
 
 fn skip_stryker_subtree(node: Node<'_>, source: &str) -> bool {
@@ -595,6 +751,31 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
     ))
 }
 
+// A direct return from an explicitly Boolean method has no overload resolution,
+// contextual conversions, or constant-expression requirements.
+fn can_switch_boolean_return(node: Node<'_>, source: &str) -> bool {
+    if !node
+        .parent()
+        .is_some_and(|parent| parent.kind() == "return_statement")
+    {
+        return false;
+    }
+    ancestors(node)
+        .find(|parent| {
+            matches!(
+                parent.kind(),
+                "method_declaration"
+                    | "local_function_statement"
+                    | "lambda_expression"
+                    | "anonymous_method_expression"
+                    | "accessor_declaration"
+            )
+        })
+        .filter(|method| method.kind() == "method_declaration")
+        .and_then(|method| method.child_by_field_name("returns"))
+        .is_some_and(|returns| &source[returns.byte_range()] == "bool")
+}
+
 // A guarded method body can fall through even when the original ends in
 // a value return. Match the emitted block scaffolding for ordinary methods.
 fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
@@ -622,15 +803,98 @@ fn needs_block_epilogue(block: Node<'_>, source: &str) -> bool {
         .is_some_and(|node| node.kind() == "return_statement" && first_syntax_child(node).is_some())
 }
 
+// Null patterns yield bool without overload resolution. Keep the selector
+// out of compound conditions, binding patterns, and expression contexts.
+fn can_switch_null_condition(node: Node<'_>, pattern: Node<'_>, source: &str) -> bool {
+    matches!(&source[pattern.byte_range()], "null" | "not null")
+        && node
+            .child_by_field_name("expression")
+            .is_some_and(|operand| operand.kind() == "identifier")
+        && node.parent().is_some_and(|parent| {
+            matches!(
+                parent.kind(),
+                "if_statement" | "while_statement" | "do_statement"
+            ) && parent.child_by_field_name("condition") == Some(node)
+        })
+}
+
+fn can_skip_invocation(node: Node<'_>) -> bool {
+    node.kind() == "expression_statement"
+        && node.parent().is_some_and(|parent| matches!(parent.kind(), "block" | "if_statement"))
+        && first_syntax_child(node).is_some_and(|expression| expression.kind() == "invocation_expression")
+        // Nested callbacks can themselves contain switchable ranges. Bindings
+        // in arguments can also affect definite assignment after the call.
+        && !contains_syntax(node, &["lambda_expression", "anonymous_method_expression",
+            "declaration_pattern", "declaration_expression", "out"])
+}
+
+fn can_skip_statement_block(node: Node<'_>, source: &str) -> bool {
+    if node.kind() != "block"
+        || contains_syntax(
+            node,
+            &[
+                "out",
+                "goto_statement",
+                "labeled_statement",
+                "yield_statement",
+                "local_function_statement",
+            ],
+        )
+    {
+        return false;
+    }
+
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    let has_assignment = contains_syntax(node, &["assignment_expression"]);
+    match parent.kind() {
+        "if_statement" if has_assignment => {
+            // A terminal return prevents the assignments from establishing
+            // definite assignment on a path that continues past the branch.
+            !contains_syntax(node, &["break_statement", "continue_statement"])
+                && node
+                    .named_children(&mut node.walk())
+                    .filter(|child| !child.is_extra())
+                    .last()
+                    .is_some_and(|child| child.kind() == "return_statement")
+        }
+        "if_statement" | "foreach_statement" => !has_assignment,
+        "method_declaration" => {
+            !has_assignment
+                && parent
+                    .child_by_field_name("returns")
+                    .is_some_and(|returns| &source[returns.byte_range()] == "void")
+                && parent
+                    .child_by_field_name("parameters")
+                    .is_some_and(|parameters| !contains_syntax(parameters, &["out"]))
+                && !parent.named_children(&mut parent.walk()).any(|child| {
+                    child.kind() == "modifier" && &source[child.byte_range()] == "async"
+                })
+        }
+        _ => false,
+    }
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
-    let mut add = |range, replacement| {
+    let mut add = |range, replacement: Cow<'a, str>| {
+        let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
+        {
+            Some(Switch::Expression(node.byte_range()))
+        } else if replacement.as_ref() == "{}" && can_skip_statement_block(node, source) {
+            Some(Switch::SkipBlock)
+        } else if replacement.as_ref() == ";" && can_skip_invocation(node) {
+            Some(Switch::SkipStatement)
+        } else {
+            None
+        };
         edits.push(Edit {
             block: node.kind() == "block",
             block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
             range,
             replacement,
-            switch: None,
+            switch,
         })
     };
     if negatable_condition(node) {
@@ -714,7 +978,14 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             } else {
                 format!("{prefix}not {}", text(pattern))
             };
-            add(node.byte_range(), Cow::Owned(replacement));
+            edits.push(Edit {
+                block: false,
+                block_epilogue: false,
+                range: node.byte_range(),
+                replacement: Cow::Owned(replacement),
+                switch: can_switch_null_condition(node, pattern, source)
+                    .then(|| Switch::Expression(node.byte_range())),
+            });
             return;
         }
         "prefix_unary_expression" | "postfix_unary_expression" => {
@@ -752,6 +1023,65 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn block_switches_keep_unsafe_assignment_and_jump_paths_fresh() {
+        let source = r#"
+            class C
+            {
+                void Keep(int[] values)
+                {
+                    foreach (var value in values) Use(value);
+                    foreach (var value in values) { Use(value); }
+                }
+
+                bool TryGet(bool flag, out int value)
+                {
+                    if (flag) { value = 1; return true; }
+                    if (!flag) { value = 2; }
+                    value = 0;
+                    return false;
+                }
+
+                void Fill(out int value) { value = 3; }
+                void Use(int value) {}
+            }
+        "#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let switched: Vec<_> = edits
+            .iter()
+            .filter(|edit| matches!(edit.switch, Some(Switch::SkipBlock)))
+            .collect();
+        assert_eq!(switched.len(), 3);
+        assert!(switched
+            .iter()
+            .any(|edit| edit.original == "{ Use(value); }"));
+        assert!(switched
+            .iter()
+            .any(|edit| edit.original == "{ value = 1; return true; }"));
+        assert!(switched.iter().any(|edit| edit.original.starts_with(
+            "{
+                    foreach"
+        )));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "{ value = 2; }" && !edit.can_switch()));
+        assert!(edits
+            .iter()
+            .any(|edit| edit.original == "{ value = 3; }" && !edit.can_switch()));
+        let instrumented = instrument(source, &edits, "MUTANT").unwrap();
+        assert!(!parser
+            .parse(&instrumented, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
 
     #[test]
     fn stryker_profile_discovers_broad_edits_outside_attributes_and_defaults() {
@@ -801,7 +1131,17 @@ mod tests {
         assert!(condition
             .apply(source)
             .contains("if (!(input is null || enabled))"));
-        assert!(instrument(source, &expanded.mutations, "MUTANT").is_none());
+        let removal = expanded
+            .mutations
+            .iter()
+            .find(|edit| edit.replacement == ";")
+            .unwrap();
+        let instrumented = instrument(source, &expanded.mutations, "MUTANT").unwrap();
+        assert!(instrumented.contains(&format!(
+            "{{ if (global::System.Environment.GetEnvironmentVariable(\"MUTANT\") != \"{}\") System.GC.KeepAlive(\"value\"); }}",
+            removal.id
+        )));
+        assert!(instrumented.contains("if (input is null || enabled)"));
     }
     #[test]
     fn replacements_preserve_adjacent_binary_and_unary_tokens() {

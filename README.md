@@ -38,7 +38,9 @@ the remaining inventory and outcome gaps.
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
 
-Use `--execution switched` to opt into compiling supported mutations together. Rmut currently switches single-line binary expressions that form the entire body of an expression-bodied `int` or `bool` method, with operands drawn from `int` parameters and decimal integer literals. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
+`--fresh-build incremental` opts fresh mutants into an SDK build from a private baseline snapshot. It forces production compilation, lets MSBuild decide whether dependent outputs need rebuilding, and checks that the new assembly reached the test output. Unsupported build inputs, changed authored or restored dependency inputs, and failed incremental builds use the clean path. `--fresh-build incremental-private-server` also enables a run-local Roslyn compiler server while retaining the SDK build targets.
+
+Use `--execution switched` to opt into compiling supported mutations together. Rmut currently switches single-line binary expressions that form the entire body of an expression-bodied `int` or `bool` method, with operands drawn from `int` parameters and decimal integer literals. With `--discovery stryker`, it also switches Boolean literals returned directly from methods declared to return `bool` and standalone identifier null checks in `if`, `while`, and `do` conditions, and removal of guarded standalone calls and eligible `if` branch, `foreach`, and ordinary `void` method blocks. It also switches relational operator bodies that compare a locally declared, same-type `int CompareTo` result with an integer literal. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
 
 For single-target VSTest projects with a self-contained test configuration, pass
 `--switched-test-assembly bin/Debug/net10.0/Example.Tests.dll` to run the switched
@@ -47,6 +49,35 @@ project directory and must point to a DLL written by the build. Use this option 
 same suite as running the project. Projects that configure runsettings, filters,
 adapters, or test targets through MSBuild should use project-based execution.
 The original baseline and fresh fallback still run through the test project.
+
+Use `--execution switched-incremental` with `--switched-test-assembly`
+for projects whose restore and build inputs are independent of the
+instrumented source bodies. Baseline tests must finish all writes to the
+workspace before returning. Rmut snapshots the successful baseline build
+before running the original project tests, then uses those intermediates
+for the switched build at the same path. When the SDK ships a VSTest
+console and there is no SDK or runner override, switched tests launch that
+console directly. A failed incremental build or control run retries from
+a clean copy. Add `--switched-workers 2` to run pairs of switched mutants
+concurrently in separate processes and workspaces. The first switched
+mutant can run alongside the control, and its result counts only if the
+control passes. Use two workers when
+the suite's simultaneous runs can use external resources independently.
+
+For projects that support Roslyn shared compilation, `--switched-compiler
+private-server` reuses a compiler process across the original and
+instrumented SDK builds. The server is private to the run and shuts
+down before switched tests start. If the SDK compiler is unavailable or
+the shared baseline build fails, Rmut uses standalone compilation. Test
+processes remain isolated. With the private compiler selected,
+`--switched-baseline-build separate-restore` runs the SDK restore in its
+own process before the original build to reduce peak build memory.
+
+`--switched-compiler private-server-replay` also captures the original
+production compiler arguments for a restricted two-project SDK build.
+It checks the reference assembly and runs the usual switched control
+after replay. Custom build imports, unsupported project shapes, and
+failed output checks use the normal SDK build path.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
