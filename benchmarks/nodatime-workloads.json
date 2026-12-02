@@ -1,10 +1,10 @@
 {
-  "nodatime-transition": {
+  "nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
     "revision": "0c28177ce692febbbc864ad843746e3207ede104",
-    "project": "src/NodaTime/NodaTime.csproj",
-    "test_project": "src/NodaTime.Test/NodaTime.Test.csproj",
-    "mutation_file": "src/NodaTime/TimeZones/Transition.cs",
+    "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
+    "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
+    "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
     "shared_operators": true,
     "excluded_mutator_names": [
       "Block removal mutation",
@@ -20,35 +20,32 @@
     ],
     "rmut_args": [
       "--project-framework",
-      "net8.0",
+      "net10.0",
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/Transition.cs",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
       "--execution",
       "switched",
       "--switched-workers",
-      "1",
-      "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      "1"
     ],
     "stryker_config": {
       "mutate": [
-        "**/Transition.cs"
+        "**/Tzdb/Tokens.cs"
       ],
       "target-framework": "net10.0",
-      "concurrency": 1,
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      "concurrency": 1
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true
   },
-  "incremental-nodatime-transition": {
+  "incremental-nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
     "revision": "0c28177ce692febbbc864ad843746e3207ede104",
-    "project": "src/NodaTime/NodaTime.csproj",
-    "test_project": "src/NodaTime.Test/NodaTime.Test.csproj",
-    "mutation_file": "src/NodaTime/TimeZones/Transition.cs",
+    "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
+    "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
+    "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
     "shared_operators": true,
     "excluded_mutator_names": [
       "Block removal mutation",
@@ -64,11 +61,11 @@
     ],
     "rmut_args": [
       "--project-framework",
-      "net8.0",
+      "net10.0",
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/Transition.cs",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
       "--execution",
       "switched",
       "--switched-workers",
@@ -76,13 +73,11 @@
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json",
-      "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      "{workspace}/cache-inputs.json"
     ],
     "stryker_config": {
       "mutate": [
-        "**/Transition.cs"
+        "**/Tzdb/Tokens.cs"
       ],
       "target-framework": "net10.0",
       "concurrency": 1,
@@ -100,18 +95,17 @@
       "baseline": {
         "enabled": true,
         "provider": "Disk"
-      },
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      }
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true,
     "rmut_seed_args": [
       "--project-framework",
-      "net8.0",
+      "net10.0",
       "--test-framework",
       "net10.0",
       "--mutate-file",
-      "src/NodaTime/TimeZones/Transition.cs",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
       "--execution",
       "switched",
       "--switched-workers",
@@ -119,13 +113,11 @@
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json",
-      "--test-filter",
-      "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
       "mutate": [
-        "**/Transition.cs"
+        "**/Tzdb/Tokens.cs"
       ],
       "target-framework": "net10.0",
       "concurrency": 1,
@@ -143,10 +135,9 @@
       "baseline": {
         "enabled": true,
         "provider": "Disk"
-      },
-      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.TransitionTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest."
+      }
     },
-    "production_patch": "incremental/nodatime-transition-production.patch",
+    "production_patch": "incremental/nodatime-tokens-production.patch",
     "verify_outcome_reuse": true,
     "cache_inputs": {
       "complete": true,
