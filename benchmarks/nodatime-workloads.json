@@ -29,15 +29,16 @@
       "switched",
       "--switched-workers",
       "1",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/NodaTime.Test.dll"
+      "--test-filter",
+      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     ],
     "stryker_config": {
       "mutate": [
         "**/ZoneYearOffset.cs"
       ],
       "target-framework": "net10.0",
-      "concurrency": 1
+      "concurrency": 1,
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true
@@ -72,12 +73,12 @@
       "switched",
       "--switched-workers",
       "1",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/NodaTime.Test.dll",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+      "{workspace}/cache-inputs.json",
+      "--test-filter",
+      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     ],
     "stryker_config": {
       "mutate": [
@@ -99,7 +100,8 @@
       "baseline": {
         "enabled": true,
         "provider": "Disk"
-      }
+      },
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     },
     "require_terminal_outcomes": true,
     "verify_fresh_control": true,
@@ -114,12 +116,12 @@
       "switched",
       "--switched-workers",
       "1",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/NodaTime.Test.dll",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+      "{workspace}/cache-inputs.json",
+      "--test-filter",
+      "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     ],
     "stryker_seed_config": {
       "mutate": [
@@ -141,7 +143,8 @@
       "baseline": {
         "enabled": true,
         "provider": "Disk"
-      }
+      },
+      "test-case-filter": "FullyQualifiedName~NodaTime.Test.TimeZones.ZoneYearOffsetTest.|FullyQualifiedName~NodaTime.Test.TimeZones.ZoneRecurrenceTest.|FullyQualifiedName~NodaTime.Test.TimeZones.StandardDaylightAlternatingMapTest.|FullyQualifiedName~NodaTime.Test.TimeZones.PrecalculatedDateTimeZoneTest."
     },
     "production_patch": "incremental/nodatime-zoneyearoffset-production.patch",
     "verify_outcome_reuse": true,

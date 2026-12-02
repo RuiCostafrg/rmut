@@ -20,6 +20,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? mutateFile;
     private readonly string? projectFramework;
     private readonly string? testFramework;
+    private readonly string? testFilter;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
     private readonly Workspace? inputSnapshot;
@@ -86,8 +87,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
         projectFramework = options.ProjectFramework;
         testFramework = options.TestFramework;
+        testFilter = options.TestFilter;
         if (projectFramework is not null || testFramework is not null)
             execution += $":frameworks:{projectFramework}:{testFramework}";
+        if (testFilter is not null)
+            execution += $":test-filter:{testFilter}";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -300,7 +304,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
-                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log);
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework);
                 LogCacheValidation(started);
             }
 
@@ -312,7 +316,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 // to the fingerprint task. Replay can then modify only its build workspace.
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
                     targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
-                    (begin, end) => (hashStarted, hashFinished) = (begin, end));
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework);
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
@@ -691,6 +695,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+        if (testFilter is not null)
+            arguments = baseline is null
+                ? [.. arguments, "--filter", testFilter]
+                : [.. arguments, $"--testcasefilter:{testFilter}"];
         if (selection is { } selector)
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
