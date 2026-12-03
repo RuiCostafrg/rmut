@@ -62,3 +62,34 @@ The child cgroup measures peak charged memory, including charged file cache and 
 Incremental comparison uses `--scenario incremental` with a workload manifest that supplies both `stryker_seed_config` / `stryker_config` and `rmut_seed_args` / `rmut_args`. The seed and measured stages reuse the same source and output root per tool. Rmut arguments may reference `{workspace}` and `{run_dir}`. An optional `incremental_patch` relative to the workload manifest is applied after both tools have independently seeded from identical source. The seed Git commit is on branch `benchmark-base`. Incremental timing remains disabled until Rmut exposes verifiable cache reuse.
 
 Keep `environment.json`, `summary.json`, and every `pair.json`, tool log and report for audit. The [baseline log](BASELINE.md) records current evidence.
+
+### Full SmartEnum seeded production edit
+
+`smart-enum-matched` starts with the frozen project. `smart-enum-matched-edit`
+starts clean with the production patch already applied. The latter is the
+edited-clean control.
+
+Use `smart-enum-matched-incremental --scenario incremental` to seed each
+installed tool independently, apply the same production patch once to each
+seeded checkout, then measure the second invocation. Each tool also runs an
+untimed, cache-free control from separately extracted edited inputs. The
+harness checks all 396 edit identities and reported outcomes against the
+controls and the other tool. Rmut raw outcomes are checked against its own
+fresh control. A reported timeout backed by an explicit test-host crash stays
+visible in the raw evidence.
+
+Stryker uses the Disk baseline, a local Git target and two test sessions.
+The harness checks that Stryker loaded its own baseline and detected one
+changed file. Rmut uses two switched workers and enables its opt-in
+`--outcome-cache` and `--cache-inputs` options. Its cache fingerprints the
+entire authored workspace and dependencies. A production source edit
+invalidates cached isolated test outcomes. The harness requires an existing
+seed cache and zero cache hits after the edit. Rmut still runs its baseline,
+switched tests and required compatibility classification. Only completed
+isolated test outcomes are eligible for caching.
+
+The paired configurations explicitly select Stryker coverage analysis
+`off`, disable mutant mixing and bail, and set concurrency to two. The
+workload manifest records the Rmut execution, compiler and compatibility
+options. Both tools share the same two-CPU affinity during the hosted
+benchmark.

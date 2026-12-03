@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, summarize
+from run import GATES, raw_control_differential, summarize
 
 
 class DifferentialTests(unittest.TestCase):
@@ -36,6 +36,16 @@ class DifferentialTests(unittest.TestCase):
             candidate = rmut_records(rmut, root)
         self.assertEqual(len(reference), 2)
         self.assertFalse(any(differential(reference, candidate).values()))
+
+    def test_raw_control_distinguishes_confirmed_crashes_from_infrastructure_errors(self):
+        identity = ["Subject.cs", 10, "x", "y"]
+        reported = {"identity": identity, "outcome": "timedOut"}
+        raw = {"identity": identity, "outcome": "runnerError",
+               "reason": "The active test run was aborted. Reason: Test host process crashed"}
+        control = {"mutants": [reported], "raw_mutants": [raw]}
+        self.assertFalse(any(raw_control_differential(control, control).values()))
+        error = {**control, "raw_mutants": [{**raw, "reason": "The test runner failed to start."}]}
+        self.assertEqual(len(raw_control_differential(control, error)["unfinished"]), 1)
 
     def test_outcome_mismatch_and_missing_mutant_fail_the_gate(self):
         shared = ("Calculator.cs", 12, ">", ">=")

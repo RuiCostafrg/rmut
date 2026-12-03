@@ -4,6 +4,17 @@ on:
   pull_request:
     branches: [verify/smartenum-optimized-runtime]
   workflow_dispatch:
+    inputs:
+      workload:
+        type: choice
+        default: smart-enum-matched-incremental
+        options:
+          - smart-enum-matched-incremental
+          - smart-enum-matched
+          - smart-enum-matched-edit
+      measure_incremental:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,7 +26,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum-matched, smart-enum-matched-edit]
+        workload: ["${{ inputs.workload || 'smart-enum-matched-incremental' }}"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -36,6 +47,7 @@ jobs:
       - name: Measure complete parity-gated runs
         env:
           WORKLOAD: ${{ matrix.workload }}
+          MEASURE_INCREMENTAL: ${{ inputs.measure_incremental }}
         run: |
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
@@ -43,13 +55,21 @@ jobs:
           echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
           sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
           sudo mkdir "$parent/harness"
+          scenario=clean
+          mode=measure
+          if [[ "$WORKLOAD" == smart-enum-matched-incremental ]]; then
+            scenario=incremental
+            if [[ "$MEASURE_INCREMENTAL" != true ]]; then
+              mode=compare
+            fi
+          fi
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py "$mode" "$WORKLOAD" \
               --checkout "$RUNNER_TEMP/smartenum" --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" \
               --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --pairs 5 --warmups 1 \
-              --timeout 7200 --output "$RUNNER_TEMP/matched"
+              --scenario "$scenario" --timeout 7200 --output "$RUNNER_TEMP/matched"
           )
       - name: Save raw and reported outcome evidence
         if: always()
@@ -64,3 +84,9 @@ jobs:
             ${{ runner.temp }}/matched/pair-*/*/rmut.json
             ${{ runner.temp }}/matched/pair-*/*/stryker-config.json
             ${{ runner.temp }}/matched/pair-*/stryker/reports/mutation-report.json
+            ${{ runner.temp }}/matched/pair-*/*/seed/tool.log
+            ${{ runner.temp }}/matched/pair-*/*/seed/stryker-config.json
+            ${{ runner.temp }}/matched/pair-*/*/seed/*.json
+            ${{ runner.temp }}/matched/pair-*/*/fresh/tool.log
+            ${{ runner.temp }}/matched/pair-*/*/fresh/*.json
+            ${{ runner.temp }}/matched/pair-*/stryker/fresh/reports/mutation-report.json

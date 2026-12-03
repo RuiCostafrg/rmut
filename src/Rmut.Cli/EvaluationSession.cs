@@ -16,6 +16,8 @@ internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? First
 internal sealed class EvaluationSession : IAsyncDisposable
 {
     private readonly string project;
+    private Workspace? outcomeInputs;
+    public OutcomeCache? OutcomeCache { get; }
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
@@ -69,6 +71,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
+        OutcomeCache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
+            JsonSerializer.Serialize(options with { Json = null, OutcomeCache = null }));
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
@@ -89,6 +93,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
     {
         var privateProject = baselineWorkspace.Map(testProject);
+        if (OutcomeCache is not null)
+            outcomeInputs = new Workspace(baselineWorkspace.Root, cancellation);
         if (useCompilerServer && !HasWorkspaceSdkOverride(privateProject, baselineWorkspace.Root))
             compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!,
                 timeout, cancellation);
@@ -126,7 +132,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        return await TestAsync(privateProject, cancellation);
+        var baseline = await TestAsync(privateProject, cancellation);
+        if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
+            await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
+                baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
+                timeout, cancellation);
+        return baseline;
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -564,6 +575,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var inputs = outcomeInputs;
         using var baseline = baselineWorkspace;
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;

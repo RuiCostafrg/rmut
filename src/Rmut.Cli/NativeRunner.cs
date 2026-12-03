@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -33,6 +34,7 @@ internal static class NativeRunner
     private sealed record Evaluate(int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
+    private sealed class OutcomeInputsChanged : IOException;
 
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
@@ -55,7 +57,16 @@ internal static class NativeRunner
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
-            return await RunEngineAsync(binary, session, log, cancellation);
+            try
+            {
+                return await RunEngineAsync(binary, session, log, cancellation);
+            }
+            catch (OutcomeInputsChanged)
+            {
+                log("Outcome cache inputs changed during execution. Retrying without cached outcomes.");
+                await using var retry = new EvaluationSession(options with { OutcomeCache = null }, timeout, cancellation);
+                return await RunEngineAsync(binary, retry, log, cancellation);
+            }
         }
         finally
         {
@@ -89,6 +100,10 @@ internal static class NativeRunner
                         var baseline = await session.BaselineAsync(cancellation);
                         if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
+                        if (session.OutcomeCache is { InputsVerified: true } cache)
+                            log(cache.SnapshotMatched ? "Outcome cache: matched." :
+                                cache.SnapshotInvalidated ? "Outcome cache: invalidated." :
+                                cache.SnapshotPresent ? "Outcome cache: unreadable." : "Outcome cache: empty.");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:
@@ -155,10 +170,22 @@ internal static class NativeRunner
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        var fresh = await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation);
-                        if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
-                            log(freshBuildDiagnostic);
+                        var cacheKey = session.OutcomeCache is null ? null :
+                            $"{evaluation.Index}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evaluation.MutatedSource)))}";
+                        var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
+                        if (fresh is null)
+                        {
+                            fresh = await session.EvaluateMutantAsync(
+                                evaluation.Index, evaluation.MutatedSource, cancellation);
+                            if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
+                                log(freshBuildDiagnostic);
+                        }
+                        else
+                        {
+                            log("Outcome cache hit.");
+                        }
+                        if (cacheKey is not null)
+                            session.OutcomeCache?.Remember(cacheKey, fresh);
                         await ReplyAsync(fresh);
                         break;
                     case Log message when message.Text is not null:
@@ -170,6 +197,12 @@ internal static class NativeRunner
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
+                        if (session.OutcomeCache is { } outcomes)
+                        {
+                            if (!outcomes.ReusedOutcomesStillValid(cancellation))
+                                throw new OutcomeInputsChanged();
+                            outcomes.Save(finish.Report, cancellation);
+                        }
                         return finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
