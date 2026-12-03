@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -14,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 
 from reports import differential, rmut_records, stryker_block_filter_audit, stryker_records
 
@@ -135,12 +137,13 @@ def extract_source(spec, workspace, checkout, manifest):
             if archive.wait():
                 raise ValueError(f"Unable to extract pinned revision {spec['revision']}")
 
-    if "source_patch" in spec:
-        patch = manifest.resolve().parent / spec["source_patch"]
-        subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+    for key in ("source_patch", "production_patch"):
+        if key in spec:
+            patch = manifest.resolve().parent / spec[key]
+            subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
 
 
-def tool_command(tool, args, spec, workspace, directory, *, seed=False):
+def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     run_dir = workspace.parent
     if tool == "rmut":
         report = directory / "rmut.json"
@@ -148,7 +151,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False):
                    "--test-project", spec["test_project"], "--json", str(report)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
-            for arg in spec.get("rmut_seed_args" if seed else "rmut_args", [])
+            for arg in spec.get("rmut_fresh_args" if fresh else "rmut_seed_args" if seed else "rmut_args", [])
         )
         return command, workspace, report
 
@@ -166,6 +169,9 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False):
     if spec.get("shared_operators"):
         config["ignore-mutations"] = [*IGNORED_MUTATORS, *spec.get("additional_ignored_mutators", [])]
     config.update(spec.get("stryker_seed_config" if seed else "stryker_config", {}))
+    if fresh:
+        config.pop("baseline", None)
+        config.pop("since", None)
     config_file = directory / "stryker-config.json"
     write_json(config_file, {"stryker-config": config})
     return (
@@ -182,37 +188,149 @@ def run_tool(tool, args, spec, run_dir):
     records = {}
     try:
         shutil.copytree(args.output / "input", workspace, symlinks=True)
-        if args.scenario == "incremental":
-            subprocess.run(["git", "init", "-q", "-b", "benchmark-base"], cwd=workspace,
-                           check=True)
+        incremental = args.scenario == "incremental"
+        authored = args.output / ("edited-input" if incremental else "input")
+        if incremental:
+            subprocess.run(["git", "init", "-q", "-b", "benchmark-base"], cwd=workspace, check=True)
+            commit = ["git", "-c", "user.name=Benchmark", "-c", "user.email=benchmark@example.invalid",
+                      "-c", "commit.gpgsign=false", "commit", "-q"]
+            if tool == "stryker":
+                # Disk baseline enables Git filtering. Seed with every authored file in the diff.
+                subprocess.run([*commit, "--allow-empty", "-m", "Empty benchmark base"], cwd=workspace, check=True)
+                subprocess.run(["git", "branch", "master"], cwd=workspace, check=True)
             subprocess.run(["git", "add", "-f", "."], cwd=workspace, check=True)
-            subprocess.run(["git", "-c", "user.name=Benchmark", "-c",
-                            "user.email=benchmark@example.invalid", "-c", "commit.gpgsign=false",
-                            "commit", "-qm", "Frozen source"], cwd=workspace, check=True)
+            subprocess.run([*commit, "-m", "Frozen source"], cwd=workspace, check=True)
+            if tool == "rmut":
+                write_json(run_dir / "cache-inputs.json", spec["cache_inputs"])
             seed_dir = run_dir / "seed"
             seed_dir.mkdir()
-            seed = invoke(tool, args, spec, workspace, seed_dir, seed=True)
-            result["seed"] = seed[0]
-            if seed[0].get("error") or not seed[1] or differential(seed[1], seed[1])["unfinished"]:
+            seed_result, seed_records = invoke(tool, args, spec, workspace, seed_dir, seed=True)
+            result["seed"] = seed_result
+            if seed_result.get("error") or not seed_records or differential(seed_records, seed_records)["unfinished"]:
                 raise ValueError("Incremental seed did not produce a completed mutation report")
-            if "incremental_patch" in spec:
-                patch = args.manifest.resolve().parent / spec["incremental_patch"]
-                subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+            if tool == "stryker":
+                if seed_result["baseline_loaded"] or seed_result["reused_outcomes"]:
+                    raise ValueError("Stryker seed unexpectedly reused a baseline")
+                subprocess.run(["git", "branch", "-f", "master", "HEAD"], cwd=workspace, check=True)
+            elif (seed_result["cache_state"] != "empty" or seed_result["reused_outcomes"]
+                    or not (run_dir / "outcomes.bin").is_file()):
+                raise ValueError("Rmut seed did not create an independent verified cache")
+            patch = args.manifest.resolve().parent / spec["incremental_patch"]
+            subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+            changed = subprocess.check_output(
+                ["git", "diff", "--name-only", "-z", "HEAD"], cwd=workspace, text=True).split("\0")[:-1]
+            if len(changed) != 1 or not changed[0].endswith(".cs"):
+                raise ValueError("The production edit must change one tracked C# source file")
+            result["changed_sources"] = changed
+            if tool == "rmut":
+                write_json(run_dir / "changed-sources.json", changed)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
+        if spec.get("reported_outcomes") and not matches_authored_inputs(workspace, authored):
+            raise ValueError("Workload altered authored inputs.")
+        if spec.get("reported_outcomes"):
+            result["source_unchanged"] = True
+        if incremental:
+            control_dir = run_dir / "fresh"
+            control_dir.mkdir()
+            control_workspace = control_dir / "source"
+            shutil.copytree(authored, control_workspace, symlinks=True)
+            control, control_records = invoke(tool, args, spec, control_workspace, control_dir, fresh=True)
+            result["fresh"] = control
+            result["fresh_differential"] = differential(control_records, records)
+            expected = since_projection(control_records, result["changed_sources"])
+            result["selected_control_differential"] = differential(expected, records)
+            if control.get("error") or differential(control_records, control_records)["unfinished"] or any(
+                result["selected_control_differential"].values()
+            ):
+                raise ValueError(f"{tool} outcomes differ from its fresh control after changed-source selection")
+            if not matches_authored_inputs(control_workspace, authored):
+                raise ValueError("Fresh control altered authored inputs.")
+            if tool == "stryker":
+                if not sample["baseline_loaded"] or sample["git_changed_files"] != 1 or sample["reused_outcomes"]:
+                    raise ValueError("Stryker did not load the independent baseline with one changed file")
+                if control["baseline_loaded"] or control["reused_outcomes"]:
+                    raise ValueError("Stryker fresh control unexpectedly reused a baseline")
+            else:
+                if sample["mutant_ids"] != control["mutant_ids"]:
+                    raise ValueError("Rmut changed mutant IDs between incremental and fresh controls")
+                result["fresh_raw_differential"] = raw_control_differential(control, sample)
+                result["selected_raw_differential"] = raw_control_differential(
+                    control, sample, selected_paths=result["changed_sources"])
+                if any(result["selected_raw_differential"].values()):
+                    raise ValueError("Rmut raw outcomes differ from its fresh control on changed sources")
+                raw = raw_records(sample)
+                result["not_run_outside_changed_sources"] = sum(row["outcome"] == "notRun" for row in raw.values())
+                if (not result["not_run_outside_changed_sources"] or any(
+                    row["outcome"] not in {"notRun", "buildFailed"}
+                    for key, row in raw.items() if key[0] not in result["changed_sources"]
+                )):
+                    raise ValueError("Rmut did not limit mutant tests to the changed source file")
+                if sample["cache_state"] != "invalidated" or sample["reused_outcomes"]:
+                    raise ValueError("Rmut did not invalidate its cache after the production edit")
+                if control["cache_state"] is not None or control["reused_outcomes"]:
+                    raise ValueError("Rmut fresh control unexpectedly used an outcome cache")
     except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     write_json(run_dir / "result.json", result)
     return result, records
 
 
-def invoke(tool, args, spec, workspace, directory, *, seed=False):
-    command, cwd, report = tool_command(tool, args, spec, workspace, directory, seed=seed)
+def matches_authored_inputs(workspace, authored):
+    return all((workspace / path.relative_to(authored)).is_file()
+               and (workspace / path.relative_to(authored)).read_bytes() == path.read_bytes()
+               for path in authored.rglob("*") if path.is_file())
+
+
+def raw_records(result):
+    return {tuple(row["identity"]): {key: value for key, value in row.items() if key != "identity"}
+            for row in result["raw_mutants"]}
+
+
+def outcome_agreement(reference, candidate):
+    shared = reference.keys() & candidate.keys()
+    transitions = Counter((reference[key]["outcome"], candidate[key]["outcome"]) for key in shared)
+    return {
+        "reference_edits": len(reference),
+        "candidate_edits": len(candidate),
+        "shared_edits": len(shared),
+        "matching_outcomes": sum(count for (stock, rmut), count in transitions.items() if stock == rmut),
+        "transitions": [{"stryker": stock, "rmut": rmut, "count": count}
+                        for (stock, rmut), count in sorted(transitions.items())],
+    }
+
+
+def since_projection(records, changed_sources):
+    return {key: row if key[0] in changed_sources or row["outcome"] == "buildFailed"
+            else {"outcome": "ignored", "reason": "Removed by since filter"}
+            for key, row in records.items()}
+
+
+def raw_control_differential(control, sample, selected_paths=None):
+    raw = differential(*(
+        {key: value for key, value in raw_records(result).items()
+         if selected_paths is None or key[0] in selected_paths}
+        for result in (control, sample)
+    ))
+    for label, result in (("stryker", control), ("rmut", sample)):
+        reported = {tuple(row["identity"]): row["outcome"] for row in result["mutants"]}
+        crashes = {tuple(row["identity"]) for row in result["raw_mutants"]
+                   if row["outcome"] == "runnerError"
+                   and reported.get(tuple(row["identity"])) == "timedOut"
+                   and "The active test run was aborted. Reason: Test host process crashed" in (row["reason"] or "")}
+        raw["unfinished"] = [row for row in raw["unfinished"]
+                             if row["tool"] != label or tuple(row["identity"]) not in crashes]
+    return raw
+
+
+def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
+    command, cwd, report = tool_command(tool, args, spec, workspace, directory, seed=seed, fresh=fresh)
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed else None))
+                              args.cgroup if not seed and not fresh else None))
+        log = (directory / "tool.log").read_text()
         if tool == "stryker":
             report = workspace.parent / "reports" / "mutation-report.json"
             if not report.is_file():
@@ -221,11 +339,40 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             records = stryker_records(data, workspace, spec["project"])
+            if args.scenario == "incremental":
+                result["baseline_loaded"] = "Found baseline report for current branch benchmark-base" in log
+                if "max of 2 parallel testsessions" not in log:
+                    raise ValueError("Stryker did not confirm the two-worker budget")
+                changes = re.findall(r"\b(\d+) files changed\b", log)
+                result["git_changed_files"] = int(changes[-1]) if changes else None
+                result["reused_outcomes"] = sum(row["reason"] == "Result based on previous run"
+                                                for row in records.values())
             if args.workload == "smart-enum":
                 result["block_filter"] = stryker_block_filter_audit(data)
         else:
             data = json.loads(report.read_text())
-            records = rmut_records(data, workspace)
+            reported = spec.get("reported_outcomes", False)
+            records = rmut_records(data, workspace, raw=not reported)
+            if reported:
+                raw = rmut_records(data, workspace)
+                result["raw_mutants"] = [{"identity": list(key), **value} for key, value in sorted(raw.items())]
+                if args.scenario == "incremental":
+                    if (seed or fresh) and "Switched batch completed with 2 workers." not in log:
+                        raise ValueError("Rmut did not confirm the two-worker budget")
+                    state = re.search(r"^Outcome cache: (empty|matched|invalidated|unreadable)\.$", log, re.M)
+                    result["mutant_ids"] = sorted(mutant["id"] for mutant in data["mutants"])
+                    result["cache_state"] = state[1] if state else None
+                    result["reused_outcomes"] = log.splitlines().count("Outcome cache hit.")
+                result["switched_mutants"] = len(re.findall(r"^Switched execution [A-F0-9]{64}$", log, re.M))
+                result["fresh_fallback_reasons"] = dict(Counter(re.findall(
+                    r"^Fresh fallback [A-F0-9]{64}: (.+)$", log, re.M)))
+                result["required_classification_builds"] = sum(
+                    bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
+                    and "[" in line for line in log.splitlines()
+                )
+                scoped = args.scenario == "incremental" and not seed and not fresh
+                if (not scoped and not result["switched_mutants"]) or not result["required_classification_builds"]:
+                    raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:
                 log = (directory / "tool.log").read_text()
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$", log, re.M)
@@ -269,8 +416,13 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
         result["mutants"] = [
             {"identity": list(key), **record} for key, record in sorted(records.items())
         ]
-        if result["exit_code"]:
-            result["error"] = f"Tool exited with status {result['exit_code']}"
+        expected_count = spec.get("expected_edits")
+        if expected_count is not None and len(records) != expected_count:
+            raise ValueError(f"Expected {expected_count} edits, observed {len(records)}")
+        expected_exit = int(tool == "rmut" and spec.get("reported_outcomes", False)
+                            and any(row["outcome"] not in {"killed", "survived"} for row in records.values()))
+        if result["exit_code"] != expected_exit:
+            result["error"] = f"Tool exited with status {result['exit_code']}; expected {expected_exit}"
     except (OSError, ValueError, KeyError, IndexError, TypeError, TimeoutError,
             subprocess.SubprocessError) as error:
         result["error"] = str(error)
@@ -322,6 +474,16 @@ def package_hash(launcher, package, version):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def package_payload_hash(launcher, package, version):
+    archive = launcher.parent / ".store" / package / version / package / version / f"{package}.{version}.nupkg"
+    with zipfile.ZipFile(archive) as contents:
+        files = [(name, hashlib.sha256(contents.read(name)).hexdigest())
+                 for name in sorted(contents.namelist()) if name.startswith("tools/") and not name.endswith("/")]
+    if not files:
+        raise ValueError(f"No tool payload in {archive.name}")
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["compare", "measure"])
@@ -333,6 +495,7 @@ def main():
     parser.add_argument("--cgroup", type=Path)
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
+    parser.add_argument("--pair-index", type=int, choices=range(1, 7))
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
@@ -340,6 +503,8 @@ def main():
     args.measure = args.mode == "measure"
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
+    if args.pair_index is not None and (args.measure or args.scenario != "incremental" or args.cgroup is None):
+        parser.error("--pair-index requires incremental compare mode with cgroup measurement")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.stryker = args.stryker.resolve(strict=True)
@@ -359,12 +524,14 @@ def main():
     if "source" not in spec and args.checkout is None:
         parser.error(f"Provide --checkout containing the frozen revision {spec['revision']}")
     if args.scenario == "incremental":
-        if args.measure:
-            parser.error("incremental measurement requires verified Rmut cache reuse")
         if not all(spec.get(key) for key in (
             "stryker_seed_config", "stryker_config", "rmut_seed_args", "rmut_args",
+            "rmut_fresh_args", "cache_inputs", "incremental_patch",
         )):
             parser.error("incremental comparison requires seed and measured configuration for both tools")
+
+    if args.scenario == "clean" and spec.get("incremental_patch"):
+        parser.error("This workload requires --scenario incremental")
 
     args.output.mkdir(parents=True)
     list_command = ["dotnet", "tool", "list", "--tool-path"]
@@ -392,14 +559,25 @@ def main():
             "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
-        "cgroup": str(args.cgroup) if args.measure else None,
+        "cgroup": str(args.cgroup) if args.cgroup is not None else None,
+        "tool_payload_sha256": {
+            "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
+            "rmut": package_payload_hash(args.rmut, "rmut", candidate_version[1]),
+        },
         "package_sha256": {
             "stryker": package_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
             "rmut": package_hash(args.rmut, "rmut", candidate_version[1]),
         },
     })
 
-    if args.measure:
+    if args.scenario == "incremental":
+        edited = args.output / "edited-input"
+        shutil.copytree(args.output / "input", edited, symlinks=True)
+        patch = args.manifest.resolve().parent / spec["incremental_patch"]
+        subprocess.run(["git", "apply", str(patch)], cwd=edited, check=True)
+        write_json(args.output / "edited-source.json", {"sha256": source_hash(edited)})
+
+    if args.cgroup is not None:
         try:
             preflight(args.cgroup, args.output)
         except (OSError, ValueError) as error:
@@ -413,7 +591,9 @@ def main():
     reference = None
     warmups = args.warmups if args.measure else 0
     repeats = args.pairs if args.measure else 1
-    for index in range(warmups + repeats):
+    indices = range(warmups + repeats) if args.pair_index is None else [args.pair_index - 1]
+    for index in indices:
+        pair_started = time.monotonic()
         pair_dir = args.output / f"pair-{index + 1:02d}"
         pair_dir.mkdir()
         order = TOOLS if index % 2 == 0 else tuple(reversed(TOOLS))
@@ -426,8 +606,24 @@ def main():
             for tool in TOOLS
         )
         same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
-        pair = {"warmup": index < warmups, "order": order, "equivalent": same,
+        pair = {"index": index + 1, "warmup": index < warmups or args.pair_index == 1,
+                "complete_pair_elapsed_seconds": time.monotonic() - pair_started, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if spec.get("reported_outcomes") and "raw_mutants" in samples["rmut"]:
+            raw = raw_records(samples["rmut"])
+            pair["raw_differential"] = differential(records["stryker"], raw)
+            pair["outcome_agreement"] = {
+                "raw": outcome_agreement(records["stryker"], raw),
+                "reported": outcome_agreement(records["stryker"], records["rmut"]),
+            }
+        if args.scenario == "incremental":
+            pair["reused_outcomes"] = {tool: samples[tool].get("reused_outcomes") for tool in TOOLS}
+            if all("fresh" in samples[tool] and "mutants" in samples[tool]["fresh"] for tool in TOOLS):
+                fresh_reports = [{tuple(row["identity"]): row for row in samples[tool]["fresh"]["mutants"]}
+                                 for tool in TOOLS]
+                pair["fresh_control_differential"] = differential(*fresh_reports)
+                pair["equivalent"] = same = (same and not any(pair["fresh_control_differential"].values())
+                    and samples["stryker"]["changed_sources"] == samples["rmut"]["changed_sources"])
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:
@@ -441,6 +637,11 @@ def main():
         "measured_pairs": sum(not pair["warmup"] for pair in all_pairs) if args.measure else 0,
         "performance": None,
     }
+    if spec.get("reported_outcomes"):
+        summary["outcome_agreement_by_pair"] = [
+            {"pair": pair["index"], "warmup": pair["warmup"], **pair["outcome_agreement"]}
+            for pair in all_pairs if "outcome_agreement" in pair
+        ]
     if args.measure and equivalent:
         measured = [pair for pair in all_pairs if not pair["warmup"]]
         summary["performance"] = summarize(measured)

@@ -7,8 +7,8 @@ using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
-internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, int SwitchedWorkers);
+internal sealed record SourceFile(string Path, string Content, bool Selected);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, bool IgnoreBlocks, bool StrykerCompatibility, int SwitchedWorkers);
 internal sealed record InstrumentedFile(int Index, string Content);
 internal enum SwitchedBuild { Unavailable, Clean, Incremental, IncrementalWithDirectConsole }
 internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? FirstResult = null);
@@ -16,6 +16,9 @@ internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? First
 internal sealed class EvaluationSession : IAsyncDisposable
 {
     private readonly string project;
+    private Workspace? outcomeInputs;
+    private readonly HashSet<string>? changedSources;
+    public OutcomeCache? OutcomeCache { get; }
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
@@ -43,6 +46,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private CompilerServer? blockProbeCompiler;
     private byte[]? blockProbeInputs;
     public string? BlockProbeCompilerPipe => blockProbeCompiler?.PipeName;
+    private readonly bool ignoreBlocks;
+    private readonly bool strykerCompatibility;
     private Workspace? switchedWorkspace;
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
@@ -67,10 +72,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
+        if (options.ChangedSourceList is { } sourceList)
+        {
+            var paths = JsonSerializer.Deserialize<string[]>(File.ReadAllBytes(sourceList));
+            if (paths is not { Length: > 0 } || paths.Any(path => string.IsNullOrWhiteSpace(path)))
+                throw new IOException("The changed source list must contain production source paths.");
+            changedSources = paths.ToHashSet(StringComparer.Ordinal);
+        }
+        OutcomeCache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
+            JsonSerializer.Serialize(options with { Json = null, OutcomeCache = null, ChangedSourceList = null }));
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
         initializeBlockProbeCompiler = options.UseBlockProbeCompilerServer;
+        ignoreBlocks = options.IgnoreBlocks;
+        strykerCompatibility = options.StrykerCompatibility;
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         initializeFreshBuild = options.ReuseFreshBuild;
@@ -85,6 +101,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
     {
         var privateProject = baselineWorkspace.Map(testProject);
+        if (OutcomeCache is not null)
+            outcomeInputs = new Workspace(baselineWorkspace.Root, cancellation);
         if (useCompilerServer && !HasWorkspaceSdkOverride(privateProject, baselineWorkspace.Root))
             compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!,
                 timeout, cancellation);
@@ -122,7 +140,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        return await TestAsync(privateProject, cancellation);
+        var baseline = await TestAsync(privateProject, cancellation);
+        if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
+            await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
+                baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
+                timeout, cancellation);
+        return baseline;
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -142,10 +165,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
             var content = await File.ReadAllTextAsync(originalPath, cancellation);
             originals.Add(originalPath);
-            files.Add(new SourceFile(displayPath, content));
+            files.Add(new SourceFile(displayPath, content, changedSources?.Contains(displayPath) ?? true));
         }
 
-        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, SwitchedWorkers);
+        if (changedSources is not null && files.Count(file => file.Selected) != changedSources.Count)
+            throw new IOException("The changed source list contains paths outside the production compilation.");
+
+        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, ignoreBlocks, strykerCompatibility, SwitchedWorkers);
     }
 
     public async Task<RunResult> CompileBlockProbeAsync(int index, string content, CancellationToken cancellation)
@@ -238,7 +264,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:^|:\s+)error CS\d+:"));
     }
 
-    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
+    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation, bool compileOnly = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
@@ -251,14 +277,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             if (freshBuildSnapshot is { } snapshot)
             {
-                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation);
+                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly);
                 if (reused is not null)
                     return reused;
             }
 
             using var workspace = new Workspace(root, cancellation);
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return await EvaluateAsync(workspace.Map(testProject), cancellation);
+            return compileOnly ? await BuildAsync(workspace.Map(testProject), cancellation)
+                : await EvaluateAsync(workspace.Map(testProject), cancellation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -345,7 +372,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool compileOnly)
     {
         try
         {
@@ -377,7 +404,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            var build = await BuildAsync(privateTest, cancellation, server: compiler);
+            // The reset restored the validated assets and generated NuGet imports at their original paths.
+            var reuseRestore = compiler is not null && snapshot.DependenciesMatch();
+            var build = await BuildAsync(privateTest, cancellation, skipRestore: reuseRestore, server: compiler);
             if (build.Outcome == Outcome.Passed && (!snapshot.DependenciesMatch() || !snapshot.PackageFilesMatch()))
             {
                 FreshBuildDiagnostic = "Fresh incremental build retried clean: restored dependency inputs changed.";
@@ -385,12 +414,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
+            if (reuseRestore && IsCompilerRejection(build) && !File.Exists(snapshot.IntermediateAssembly)
+                && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
+            {
+                FreshBuildDiagnostic = "Fresh incremental build rejected by the compiler.";
+                return build;
+            }
             // The forced production compile must reach the assembly in the test output.
             if (build.Outcome == Outcome.Passed && File.Exists(snapshot.IntermediateAssembly)
                 && File.Exists(snapshot.TestProductionAssembly) && File.ReadAllBytes(snapshot.TestProductionAssembly).AsSpan()
                     .SequenceEqual(File.ReadAllBytes(snapshot.IntermediateAssembly)))
             {
-                var result = await TestAsync(privateTest, cancellation);
+                var result = compileOnly ? build : await TestAsync(privateTest, cancellation);
                 if (result.Outcome is Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut)
                 {
                     FreshBuildDiagnostic = $"Fresh incremental build used: {Path.GetDirectoryName(privateTest)}";
@@ -560,6 +595,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var inputs = outcomeInputs;
         using var baseline = baselineWorkspace;
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;
