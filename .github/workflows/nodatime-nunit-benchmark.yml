@@ -1,0 +1,159 @@
+name: Noda Time NUnit module benchmark
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [bench/nodatime-nunit-module]
+    paths:
+      - '.github/workflows/nodatime-nunit-benchmark.yml'
+      - 'benchmarks/**'
+      - 'src/**'
+
+permissions:
+  contents: read
+
+jobs:
+  module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ matrix.scenario == 'incremental' && 120 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, incremental]
+        compiler: [standalone, private-server]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      PROJECT_COMPILER: ${{ matrix.compiler }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Install tools and fetch pinned upstream source
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          python3 -B -m unittest discover -s benchmarks -v
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark \
+            --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" \
+            --add-source "$RUNNER_TEMP/feed"
+          python3 - "$RUNNER_TEMP/upstream" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          with open("benchmarks/nodatime-workloads.json") as stream:
+              spec = json.load(stream)["nodatime-tokens"]
+          path = sys.argv[1]
+          subprocess.run(["git", "init", "--quiet", path], check=True)
+          subprocess.run(["git", "-C", path, "fetch", "--depth=1", spec["repository"], spec["revision"]], check=True)
+          PY
+      - name: Check parity and measure installed tools
+        run: |
+          report="$RUNNER_TEMP/nodatime-evidence"
+          mkdir -p "$report"
+          exec > >(tee "$report/runner.log") 2>&1
+          lscpu
+          uptime
+          git rev-parse HEAD
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          manifest=benchmarks/nodatime-workloads.json
+          if [[ "$PROJECT_COMPILER" == private-server ]]; then
+            manifest=benchmarks/nodatime-private-compiler.json
+            jq 'map_values(
+              .rmut_args += ["--switched-project-compiler", "private-server"]
+              | if has("rmut_seed_args") then
+                  .rmut_seed_args += ["--switched-project-compiler", "private-server"]
+                else . end
+              | .require_private_project_compiler = true
+            )' benchmarks/nodatime-workloads.json > "$manifest"
+          fi
+          common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
+            --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
+            --rmut "$RUNNER_TEMP/rmut/rmut")
+          workload=nodatime-tokens
+          edit=()
+          if [[ "$SCENARIO" == incremental ]]; then
+            workload=incremental-nodatime-tokens
+            edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-tokens-production.patch)
+          fi
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends strace
+          fi
+          RMUT_PROFILE_PHASES=1 strace -f -ttt -e trace=execve,exit_group -s 512 \
+            -o "$report/processes.log" taskset --cpu-list "$affinity" \
+            python3 -B benchmarks/run.py compare "$workload" \
+            "${common[@]}" "${edit[@]}" --output "$report/parity"
+          python3 - "$report" <<'PY'
+          import json
+          from pathlib import Path
+          import re
+          import sys
+
+          report = Path(sys.argv[1])
+          starts = {}
+          durations = []
+          for line in (report / "processes.log").read_text().splitlines():
+              entry = re.match(r"^(\d+)\s+(\d+\.\d+) (.*)$", line)
+              if not entry:
+                  continue
+              pid, timestamp, event = entry.groups()
+              if event.startswith("execve(") and re.search(r'/testhost(?:\.dll)?"', event):
+                  starts[pid] = float(timestamp)
+              if event.startswith("+++ exited ") and pid in starts:
+                  durations.append({"pid": int(pid), "wall_seconds": float(timestamp) - starts.pop(pid)})
+          if not durations:
+              raise SystemExit("No complete testhost process captured")
+          (report / "testhost-wall.json").write_text(json.dumps(durations, indent=2) + "\n")
+          log = (report / "parity/pair-01/rmut/tool.log").read_text()
+          sections = re.split(r"^Profile (Original|Switched) MSBuild: ([0-9.]+) s$", log, flags=re.M)
+          builds = {}
+          for phase, wall, output in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
+              calls = re.search(r"^\s*\d+ ms\s+Csc\s+(\d+) calls?$", output, re.M)
+              compiler_lines = re.findall(r"^\s*CompilerServer: (.+)$", output, re.M)
+              products = [line.rsplit(" - ", 1)[-1] for line in compiler_lines]
+              builds[phase.lower()] = {
+                  "wall_seconds": float(wall),
+                  "csc_calls": int(calls[1]) if calls else 0,
+                  "compiler_projects": products,
+                  "shared_compilations": sum("server processed compilation" in line for line in compiler_lines),
+              }
+          if set(builds) != {"original", "switched"} or any(not row["csc_calls"] for row in builds.values()):
+              raise SystemExit("Missing original or switched Csc evidence")
+          if (report / "parity/environment.json").is_file():
+              config = json.loads((report / "parity/environment.json").read_text())["spec"]
+              if config.get("require_private_project_compiler") and (
+                  builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
+              ):
+                  raise SystemExit("Baseline Csc calls did not all use the private server")
+          (report / "compiler-builds.json").write_text(json.dumps(builds, indent=2) + "\n")
+          PY
+          parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo mkdir "$parent"
+          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
+          sudo mkdir "$parent/harness"
+          (
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+              "${common[@]}" "${edit[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+          )
+      - name: Save raw reports and benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nodatime-tokens-${{ matrix.scenario }}-${{ matrix.compiler }}
+          path: |
+            ${{ runner.temp }}/nodatime-evidence/**/*.json
+            ${{ runner.temp }}/nodatime-evidence/**/*.log
+            !${{ runner.temp }}/nodatime-evidence/**/source/**
+            !${{ runner.temp }}/nodatime-evidence/**/input/**
