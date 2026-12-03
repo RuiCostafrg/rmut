@@ -58,12 +58,18 @@ jobs:
               flags = []
               if trial:
                   path = workspace / file
-                  data = path.read_bytes()
-                  source = data.decode("utf-8-sig")
-                  assert source.count(original) == 1
-                  offset = len(source[:source.index(original)].encode("utf-16-le")) // 2
+                  with path.open(encoding="utf-8-sig", newline="") as stream:
+                      lines = stream.readlines()
+                  line_index = 73
+                  assert lines[line_index].count(original) == 1
+                  prefix = "".join(lines[:line_index]) + lines[line_index].split(original, 1)[0]
+                  offset = len(prefix.encode("utf-16-le")) // 2
                   assert hashlib.sha256(f"{offset}:{original}:{replacement}:{file}".encode()).hexdigest().upper() == mutant_id
-                  path.write_bytes(data.replace(original.encode(), replacement.encode()))
+                  data = path.read_bytes()
+                  start = len(prefix.encode("utf-8")) + (3 if data.startswith(b"\xef\xbb\xbf") else 0)
+                  end = start + len(original.encode())
+                  assert data[start:end] == original.encode()
+                  path.write_bytes(data[:start] + replacement.encode() + data[end:])
                   if os.environ["WARNING_POLICY"] == "stryker":
                       flags = ["-p:TreatWarningsAsErrors=false"]
               project = workspace / workload["test_project"]
