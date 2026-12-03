@@ -25,8 +25,8 @@ internal sealed class EvaluationSession : IDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private CSharpParseOptions? parseOptions;
-    private readonly bool useStrykerGetterReturns =
-        Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_GETTER_RETURNS") == "1";
+    private readonly bool useStrykerReturns =
+        Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_RETURNS") == "1";
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
     {
@@ -102,15 +102,17 @@ internal sealed class EvaluationSession : IDisposable
         {
             using var workspace = new Workspace(root, cancellation);
             var path = workspace.Map(originals[index]);
-            var original = useStrykerGetterReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
+            var original = useStrykerReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
             await File.WriteAllTextAsync(path, mutatedSource, cancellation);
             var test = workspace.Map(testProject);
             var direct = await EvaluateAsync(test, cancellation);
             if (original is null || direct.Outcome != Outcome.BuildFailed ||
-                direct.Details?.Contains("error CS0161:", StringComparison.Ordinal) != true)
+                direct.Details is not { } diagnostics ||
+                (!diagnostics.Contains("error CS0161:", StringComparison.Ordinal) &&
+                 !diagnostics.Contains("error CS1643:", StringComparison.Ordinal)))
                 return direct;
 
-            var completed = CompleteDeletedGetterBranch(original, mutatedSource, cancellation);
+            var completed = CompleteDeletedReturn(original, mutatedSource, cancellation);
             if (completed == mutatedSource)
                 return direct;
 
@@ -118,7 +120,7 @@ internal sealed class EvaluationSession : IDisposable
             var instrumented = await EvaluateAsync(test, cancellation);
             return instrumented with
             {
-                Details = $"Stryker getter fallback applied after direct build failed.\n{direct.Details}\n{instrumented.Details}"
+                Details = $"Stryker return fallback applied after direct build failed.\n{direct.Details}\n{instrumented.Details}"
             };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
@@ -127,7 +129,7 @@ internal sealed class EvaluationSession : IDisposable
         }
     }
 
-    private string CompleteDeletedGetterBranch(string original, string mutant, CancellationToken cancellation)
+    private string CompleteDeletedReturn(string original, string mutant, CancellationToken cancellation)
     {
         var deleted = original.Length - mutant.Length;
         if (deleted <= 0)
@@ -140,23 +142,34 @@ internal sealed class EvaluationSession : IDisposable
         if (!original.AsSpan(start + deleted).SequenceEqual(mutant.AsSpan(start)))
             return mutant;
 
-        // Only handle deletions within
-        // a getter whose original control flow returned or threw on every branch.
         var root = CSharpSyntaxTree.ParseText(original, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
-        var getter = root.FindToken(start).Parent?.AncestorsAndSelf().OfType<AccessorDeclarationSyntax>().FirstOrDefault();
-        if (getter is null || getter.Kind() != SyntaxKind.GetAccessorDeclaration ||
-            getter.Body is not { Statements.Count: > 0 } body || body.Statements.Last() is not IfStatementSyntax ||
-            start < body.OpenBraceToken.Span.End || start + deleted > body.CloseBraceToken.SpanStart)
+        var body = root.FindToken(start).Parent?.AncestorsAndSelf().OfType<BlockSyntax>()
+            .FirstOrDefault(block => block.Parent is AccessorDeclarationSyntax or
+                AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+        if (body is null || start < body.OpenBraceToken.Span.End || start + deleted > body.CloseBraceToken.SpanStart)
             return mutant;
 
-        var statements = body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax);
-        if (!statements.OfType<ReturnStatementSyntax>().Any() || statements.OfType<YieldStatementSyntax>().Any())
-            return mutant;
-
+        // Identify the same body after the deletion by its unchanged opening brace.
         var updated = CSharpSyntaxTree.ParseText(mutant, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
-        var changedGetter = updated.FindToken(getter.Keyword.SpanStart).Parent as AccessorDeclarationSyntax;
-        if (changedGetter?.Body is not { } changedBody || changedBody.CloseBraceToken.IsMissing ||
+        if (updated.FindToken(body.OpenBraceToken.SpanStart).Parent is not BlockSyntax changedBody ||
+            changedBody.CloseBraceToken.IsMissing ||
             changedBody.CloseBraceToken.SpanStart != body.CloseBraceToken.SpanStart - deleted)
+            return mutant;
+
+        var supportsFallback = body.Parent switch
+        {
+            AccessorDeclarationSyntax getter => getter.Kind() == SyntaxKind.GetAccessorDeclaration &&
+                body.Statements.LastOrDefault() is IfStatementSyntax &&
+                body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    .Any(node => node is ReturnStatementSyntax) &&
+                !body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    .Any(node => node is YieldStatementSyntax),
+            AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax =>
+                changedBody.Statements.Count == 0 &&
+                body.Statements is [ReturnStatementSyntax { Expression: not null and not RefExpressionSyntax }],
+            _ => false
+        };
+        if (!supportsFallback)
             return mutant;
 
         return mutant.Insert(changedBody.CloseBraceToken.SpanStart, "return default!; ");
