@@ -36,6 +36,8 @@ The [Noda Time compile-once run](https://github.com/RuiCostafrg/rmut/actions/run
 
 ## Next implementation tasks
 
+The [full SmartEnum benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/47063272297) matched all 396 reported edits and outcomes across five measured pairs for each source revision. Median paired elapsed, CPU and peak memory ratios were 9.332, 6.569 and 1.703 on the original source and 7.190, 5.212 and 2.090 after the production patch. Both workloads started clean. A separate incremental comparison must seed both tools before applying the production edit.
+
 The [isolated collection-cache probe](https://github.com/RuiCostafrg/rmut/actions/runs/47063164066) reproduced both killed and survived outcomes for the exact same string edit at `CollectionPropertyRule.cs:74`. All eight fresh mutant builds succeeded. The full tests killed the edit in one of four trials under strict SDK warnings and two of four with Stryker's warning policy. Both unmutated baselines passed. Track this edit as unstable when interpreting cross-tool outcome differences.
 
 The [Noda Time build-reuse experiment](https://github.com/RuiCostafrg/rmut/actions/runs/47048863277) matched five clean and five production-edit pairs. Median paired elapsed ratios reached 0.893 clean and 1.032 after the edit, both above the 0.500 gate. The [22-edit RegexValidator full-suite experiment](https://github.com/RuiCostafrg/rmut/actions/runs/47048838196) matched all measured clean and production-edit pairs and passed peak memory in both scenarios. Elapsed ratios were 1.319 and 1.425. A separate test-only input had one reported difference: Stryker's since filter ignored the mutant that survived Rmut. That input produced no matched timing.
