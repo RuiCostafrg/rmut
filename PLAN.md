@@ -36,6 +36,15 @@ The [Noda Time compile-once run](https://github.com/RuiCostafrg/rmut/actions/run
 
 ## Next implementation tasks
 
+The 22-edit RegexValidator benchmark exercised 927 upstream tests and produced equivalent clean and production-edit results. Across five measured pairs per scenario, peak memory passed, elapsed time failed and CPU was inconclusive. The separate test-only comparison produced zero equivalent measured pairs. The next performance experiment targets repeated testhost startup while preserving isolated mutant outcomes and a full-suite check for survivors. [Paired benchmark artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/47063592907#artifacts)
+
+| Scenario | Elapsed ratio, median (range) | CPU ratio, median (range) | Peak memory ratio, median (range) |
+| --- | --- | --- | --- |
+| Clean | 0.971 (0.898–1.017) | 0.793 (0.721–0.837) | 0.684 (0.645–0.702) |
+| Production edit | 1.000 (0.935–1.028) | 0.819 (0.737–0.865) | 0.695 (0.664–0.718) |
+
+On the entire FluentValidation 11.12.0 project, changing the mutant-build warning policy reduced raw outcome disagreements from 149 to 80 across the same 5,315 identities. Both tools timed out on seven common identities and Rmut timed out twice more. Eighteen mutants killed by Stryker failed to build under Rmut. Reproduce the compiler diagnostics for these edits before timing the full project. [Stock Stryker report](https://github.com/RuiCostafrg/rmut/actions/runs/47048663141#artifacts) [Rmut batches](https://github.com/RuiCostafrg/rmut/actions/runs/47048663148#artifacts)
+
 The [full SmartEnum benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/47063272297) matched all 396 reported edits and outcomes across five measured pairs for each source revision. Median paired elapsed, CPU and peak memory ratios were 9.332, 6.569 and 1.703 on the original source and 7.190, 5.212 and 2.090 after the production patch. Both workloads started clean. A separate incremental comparison must seed both tools before applying the production edit.
 
 The [isolated collection-cache probe](https://github.com/RuiCostafrg/rmut/actions/runs/47063164066) reproduced both killed and survived outcomes for the exact same string edit at `CollectionPropertyRule.cs:74`. All eight fresh mutant builds succeeded. The full tests killed the edit in one of four trials under strict SDK warnings and two of four with Stryker's warning policy. Both unmutated baselines passed. Track this edit as unstable when interpreting cross-tool outcome differences.
