@@ -124,12 +124,43 @@
     "project": "src/SmartEnum/SmartEnum.csproj",
     "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
     "source_patch": "patches/smart-enum.patch",
-    "rmut_args": ["--discovery", "stryker", "--block-probes", "compile"],
+    "rmut_args": ["--discovery", "stryker", "--block-probes", "ignore", "--compatibility", "stryker"],
     "stryker_config": {
       "target-framework": "net10.0",
       "verbosity": "debug"
     },
     "comparison_only": "Full-project mutant parity has not been established"
+  },
+  "smart-enum-matched": {
+    "repository": "https://github.com/ardalis/SmartEnum.git",
+    "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
+    "project": "src/SmartEnum/SmartEnum.csproj",
+    "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
+    "source_patch": "patches/smart-enum.patch",
+    "expected_edits": 396,
+    "reported_outcomes": true,
+    "rmut_args": ["--discovery", "stryker", "--block-probes", "ignore-private-server",
+      "--compatibility", "stryker", "--execution", "switched-incremental",
+      "--switched-test-assembly", "bin/Debug/net10.0/SmartEnum.UnitTests.dll",
+      "--switched-workers", "2", "--switched-compiler", "private-server-replay",
+      "--switched-baseline-build", "separate-restore", "--fresh-build", "incremental-private-server"],
+    "stryker_config": {"target-framework": "net10.0", "concurrency": 2, "verbosity": "debug"}
+  },
+  "smart-enum-matched-edit": {
+    "repository": "https://github.com/ardalis/SmartEnum.git",
+    "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
+    "project": "src/SmartEnum/SmartEnum.csproj",
+    "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
+    "source_patch": "patches/smart-enum.patch",
+    "production_patch": "patches/smart-enum-production-edit.patch",
+    "expected_edits": 396,
+    "reported_outcomes": true,
+    "rmut_args": ["--discovery", "stryker", "--block-probes", "ignore-private-server",
+      "--compatibility", "stryker", "--execution", "switched-incremental",
+      "--switched-test-assembly", "bin/Debug/net10.0/SmartEnum.UnitTests.dll",
+      "--switched-workers", "2", "--switched-compiler", "private-server-replay",
+      "--switched-baseline-build", "separate-restore", "--fresh-build", "incremental-private-server"],
+    "stryker_config": {"target-framework": "net10.0", "concurrency": 2, "verbosity": "debug"}
   },
   "fluent-validation": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",

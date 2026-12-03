@@ -8,7 +8,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, int SwitchedWorkers);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, bool IgnoreBlocks, bool StrykerCompatibility, int SwitchedWorkers);
 internal sealed record InstrumentedFile(int Index, string Content);
 internal enum SwitchedBuild { Unavailable, Clean, Incremental, IncrementalWithDirectConsole }
 internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? FirstResult = null);
@@ -43,6 +43,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private CompilerServer? blockProbeCompiler;
     private byte[]? blockProbeInputs;
     public string? BlockProbeCompilerPipe => blockProbeCompiler?.PipeName;
+    private readonly bool ignoreBlocks;
+    private readonly bool strykerCompatibility;
     private Workspace? switchedWorkspace;
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
@@ -71,6 +73,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
         initializeBlockProbeCompiler = options.UseBlockProbeCompilerServer;
+        ignoreBlocks = options.IgnoreBlocks;
+        strykerCompatibility = options.StrykerCompatibility;
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         initializeFreshBuild = options.ReuseFreshBuild;
@@ -145,7 +149,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, SwitchedWorkers);
+        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, ignoreBlocks, strykerCompatibility, SwitchedWorkers);
     }
 
     public async Task<RunResult> CompileBlockProbeAsync(int index, string content, CancellationToken cancellation)

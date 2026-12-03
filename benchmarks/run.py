@@ -135,9 +135,10 @@ def extract_source(spec, workspace, checkout, manifest):
             if archive.wait():
                 raise ValueError(f"Unable to extract pinned revision {spec['revision']}")
 
-    if "source_patch" in spec:
-        patch = manifest.resolve().parent / spec["source_patch"]
-        subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+    for key in ("source_patch", "production_patch"):
+        if key in spec:
+            patch = manifest.resolve().parent / spec[key]
+            subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
 
 
 def tool_command(tool, args, spec, workspace, directory, *, seed=False):
@@ -200,6 +201,13 @@ def run_tool(tool, args, spec, run_dir):
                 subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
+        if spec.get("reported_outcomes"):
+            frozen = args.output / "input"
+            result["source_unchanged"] = all((workspace / path.relative_to(frozen)).is_file()
+                and (workspace / path.relative_to(frozen)).read_bytes() == path.read_bytes()
+                for path in frozen.rglob("*") if path.is_file())
+            if not result["source_unchanged"]:
+                raise ValueError("Workload altered authored inputs.")
     except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     write_json(run_dir / "result.json", result)
@@ -225,7 +233,19 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
                 result["block_filter"] = stryker_block_filter_audit(data)
         else:
             data = json.loads(report.read_text())
-            records = rmut_records(data, workspace)
+            reported = spec.get("reported_outcomes", False)
+            records = rmut_records(data, workspace, raw=not reported)
+            if reported:
+                raw = rmut_records(data, workspace)
+                result["raw_mutants"] = [{"identity": list(key), **value} for key, value in sorted(raw.items())]
+                log = (directory / "tool.log").read_text()
+                result["switched_mutants"] = len(re.findall(r"^Switched execution [A-F0-9]{64}$", log, re.M))
+                result["required_classification_builds"] = sum(
+                    bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
+                    and "[" in line for line in log.splitlines()
+                )
+                if not result["switched_mutants"] or not result["required_classification_builds"]:
+                    raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:
                 log = (directory / "tool.log").read_text()
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$", log, re.M)
@@ -269,8 +289,13 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
         result["mutants"] = [
             {"identity": list(key), **record} for key, record in sorted(records.items())
         ]
-        if result["exit_code"]:
-            result["error"] = f"Tool exited with status {result['exit_code']}"
+        expected_count = spec.get("expected_edits")
+        if expected_count is not None and len(records) != expected_count:
+            raise ValueError(f"Expected {expected_count} edits, observed {len(records)}")
+        expected_exit = int(tool == "rmut" and spec.get("reported_outcomes", False)
+                            and any(row["outcome"] not in {"killed", "survived"} for row in records.values()))
+        if result["exit_code"] != expected_exit:
+            result["error"] = f"Tool exited with status {result['exit_code']}; expected {expected_exit}"
     except (OSError, ValueError, KeyError, IndexError, TypeError, TimeoutError,
             subprocess.SubprocessError) as error:
         result["error"] = str(error)
@@ -428,6 +453,10 @@ def main():
         same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if spec.get("reported_outcomes") and "raw_mutants" in samples["rmut"]:
+            raw = {tuple(row["identity"]): {key: value for key, value in row.items() if key != "identity"}
+                   for row in samples["rmut"]["raw_mutants"]}
+            pair["raw_differential"] = differential(records["stryker"], raw)
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:
