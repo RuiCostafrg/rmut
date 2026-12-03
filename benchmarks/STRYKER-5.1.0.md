@@ -304,3 +304,14 @@ The only Stryker result that changed across the two full references
 was the analogous line 87 string edit (mutant 491), from killed to
 survived. The probe establishes intermittent behavior under both build
 policies. These raw outcomes remain part of the equivalence assessment.
+
+The [getter-instrumentation rerun](https://github.com/RuiCostafrg/rmut/actions/runs/47112533442#artifacts)
+at `8d67fb3` confirmed six fixes in batches 1 and 7. The three
+`CascadeMode` getter deletions in each of `AbstractValidator.cs` and
+`ValidatorOptions.cs` now build and are killed, matching the second
+whole-project Stryker reference. Each record retains the direct CS0161
+diagnostic and the result of testing the same edit with a default
+return. The changed execution path is enabled only in the full outcome
+diagnostic. Batch 4 still reports all 443 identities and repeats its
+three `Internal/Extensions.cs` test timeouts. These remain raw timeouts
+in the outcome report.
