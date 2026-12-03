@@ -22,6 +22,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
     [JsonDerivedType(typeof(EvaluateSwitchedBatch), "evaluateSwitchedBatch")]
+    [JsonDerivedType(typeof(CoverageBatchIds), "coverageBatchIds")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(Log), "log")]
@@ -32,6 +33,7 @@ internal static class NativeRunner
     private sealed record Sources : Request;
     private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
+    private sealed record CoverageBatchIds : Request;
     private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
@@ -131,13 +133,38 @@ internal static class NativeRunner
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
+                    case CoverageBatchIds when session.SwitchedWorkers == 2:
+                        await ReplyAsync(session.CoverageBatchIds());
+                        break;
                     case EvaluateSwitchedBatch batch when session.SwitchedWorkers == 2 &&
                         batch.Ids is { Length: 2 } && batch.Ids.All(id => id is { Length: 64 }) &&
                         batch.Ids[0] != batch.Ids[1]:
                         log("Switched batch: 2.");
-                        var results = await Task.WhenAll(batch.Ids.Select(id => session.EvaluateSwitchedAsync(id, cancellation)));
+                        var filteredOnly = session.AttributedCoverageEnabled;
+                        var pending = new Task<RunResult?>[batch.Ids.Length];
+                        var reusedBatch = new bool[batch.Ids.Length];
+                        for (var index = 0; index < batch.Ids.Length; index++)
+                        {
+                            var id = batch.Ids[index];
+                            if (session.TryReuse(id, out var batchReuse))
+                            {
+                                log($"Reused outcome {id}");
+                                session.Remember(id, batchReuse, switched: true);
+                                reusedBatch[index] = true;
+                                pending[index] = Task.FromResult<RunResult?>(batchReuse);
+                            }
+                            else
+                                pending[index] = session.EvaluateSwitchedAsync(id, cancellation, filteredOnly);
+                        }
+                        var results = await Task.WhenAll(pending);
                         for (var index = 0; index < results.Length; index++)
+                        {
+                            if (reusedBatch[index])
+                                continue;
+                            if (filteredOnly && results[index] is null)
+                                results[index] = await session.EvaluateSwitchedAsync(batch.Ids[index], cancellation, skipCoverage: true);
                             RecordSwitched(batch.Ids[index], results[index]);
+                        }
                         await ReplyAsync(results);
                         break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:

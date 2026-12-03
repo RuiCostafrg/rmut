@@ -56,13 +56,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
+    public bool AttributedCoverageEnabled => coveragePath is not null;
     public bool UsedCapturedDiscovery { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
     public string? CompilerReplayRejection { get; private set; }
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation, Action<string>? log = null)
     {
-        this.log = log;
+        if (log is not null)
+        {
+            var logLock = new object();
+            this.log = message => { lock (logLock) log(message); };
+        }
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
@@ -514,6 +519,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     using var fallback = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
                     result = await TestSwitchedAsync(template, fallback, cancellation, new(selector, "off"));
                 }
+                if (result.Outcome == Outcome.Passed && SwitchedWorkers == 2 && sharedCoverageTests is { } cohort)
+                {
+                    var filter = AttributedCoverage.Filter(cohort);
+                    if (!await ValidateCoverageControlAsync(template, cohort, filter, cancellation))
+                        sharedCoverageTests = null;
+                }
                 log?.Invoke($"Attributed coverage: {coveringTests?.Count ?? 0} mutants, {baselineTests.Count} baseline tests.");
             }
             if (result.Outcome != Outcome.Passed)
@@ -533,19 +544,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation)
+    public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
+        coveringTests is not null ? coveringTests.Keys.ToArray() : [];
+
+    public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation,
+        bool filteredOnly = false, bool skipCoverage = false)
     {
         if (switchedWorkspace is not { } template || selector is null)
             return null;
 
         try
         {
-            if (coveringTests?.GetValueOrDefault(id) is { } covered)
+            if (!skipCoverage && coveringTests?.GetValueOrDefault(id) is { } covered)
             {
                 var selected = sharedCoverageTests ?? covered;
                 var filter = AttributedCoverage.Filter(selected);
-                var validated = await ValidateCoverageControlAsync(template, selected, filter, cancellation);
-                if (!validated && sharedCoverageTests is not null)
+                var validated = filteredOnly
+                    ? sharedCoverageTests is not null && validatedFilters.GetValueOrDefault(filter)
+                    : await ValidateCoverageControlAsync(template, selected, filter, cancellation);
+                if (!validated && !filteredOnly && sharedCoverageTests is not null)
                 {
                     selected = covered;
                     filter = AttributedCoverage.Filter(selected);
@@ -568,6 +585,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     }
                 }
             }
+
+            if (filteredOnly)
+                return null;
 
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
@@ -811,8 +831,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
             filter, failedTests, launcher);
         if (launcher is not null && result.Outcome is Outcome.RunnerError or Outcome.TimedOut)
-            assemblyLauncher = null;
-        var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+            Interlocked.CompareExchange(ref assemblyLauncher, null, launcher);
+        var finished = Stopwatch.GetTimestamp();
+        var elapsed = Stopwatch.GetElapsedTime(started, finished).TotalSeconds;
         if (coveragePath is not null)
         {
             var phase = coveragePhase ?? ((filter is not null, selection?.Value) switch
@@ -824,6 +845,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 _ => "full mutant",
             });
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
+            if (phase == "filtered mutant" && selection is { } mutant)
+                log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));
         }
         var stage = selection is null ? "control" : "mutant";
         log?.Invoke(FormattableString.Invariant(

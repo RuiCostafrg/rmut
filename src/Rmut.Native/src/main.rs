@@ -89,6 +89,7 @@ enum Request<'a> {
     Prepare {
         files: Vec<InstrumentedSource>,
     },
+    CoverageBatchIds,
     EvaluateSwitchedBatch {
         ids: Vec<String>,
     },
@@ -239,10 +240,23 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     let mut parallel = HashMap::new();
     if switched && sources.switched_workers == 2 {
+        let eligible: Option<Vec<String>> = if sources.attribute_coverage {
+            Some(host.call(Request::CoverageBatchIds)?)
+        } else {
+            None
+        };
         let ids: Vec<_> = candidates
             .iter()
-            .flat_map(|file| &file.mutations)
-            .filter(|mutant| mutant.can_switch())
+            .flat_map(|file| file.mutations.iter().filter(|mutant| {
+                mutant.can_switch()
+                    && eligible.as_ref().is_none_or(|ids| ids.contains(&mutant.id))
+                    // A block with an enclosed edit may later receive a witness.
+                    && !(sources.all_operators && mutant.block && file.mutations.iter().any(|other| {
+                        other.id != mutant.id && other.offset >= mutant.offset
+                            && other.offset + other.original.encode_utf16().count()
+                                <= mutant.offset + mutant.original.encode_utf16().count()
+                    }))
+            }))
             .map(|mutant| mutant.id.clone())
             .collect();
         for batch in ids.chunks_exact(2) {

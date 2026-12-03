@@ -79,12 +79,13 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var operators = paths.GetValueOrDefault("--operators", "shared");
-        if (operators is not ("shared" or "all") || (operators == "all" && (!paths.ContainsKey("--mutate-file") || workers != "1")))
+        if (operators is not ("shared" or "all") || (operators == "all" && !paths.ContainsKey("--mutate-file")))
             return false;
 
         var coverage = paths.GetValueOrDefault("--coverage", "off");
         if (coverage is not ("off" or "attributed") ||
-            (coverage == "attributed" && (operators != "all" || assembly is null || compiler != "standalone")))
+            (coverage == "attributed" && (operators != "all" || assembly is null || compiler != "standalone")) ||
+            (operators == "all" && workers == "2" && coverage != "attributed"))
             return false;
 
         var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");

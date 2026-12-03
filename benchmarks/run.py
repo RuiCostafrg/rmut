@@ -345,8 +345,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
             records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
             log = (directory / "tool.log").read_text()
-            if "mutation_file" in spec and "max of 1 parallel testsessions" not in log:
-                raise ValueError("Stryker did not confirm the one-worker budget")
+            if "mutation_file" in spec:
+                workers = 2 if spec.get("verify_filtered_overlap") else 1
+                if f"max of {workers} parallel testsessions" not in log:
+                    raise ValueError(f"Stryker did not confirm the matched {workers}-worker budget")
             if args.scenario == "incremental":
                 result["baseline_loaded"] = "Found baseline report for current branch" in log
                 if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
@@ -485,6 +487,27 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
                     if not hits and result["direct_assembly_launches"] != len(selected) + 1:
                         raise ValueError("Expected the direct launcher for each selected mutant and the shared control")
+                if spec.get("verify_filtered_overlap") and not hits:
+                    windows = re.findall(r"^Filtered test window: ([0-9A-Fa-f]{64}), (\d+), (\d+), (\d+)\.$",
+                                         "\n".join(log), re.M)
+                    events = sorted((int(tick), delta) for _, start, end, _ in windows
+                                    for tick, delta in ((start, 1), (end, -1)))
+                    active = peak = overlap_ticks = 0
+                    previous = events[0][0] if events else 0
+                    for tick, delta in events:
+                        if active == 2:
+                            overlap_ticks += tick - previous
+                        active += delta
+                        peak = max(active, peak)
+                        previous = tick
+                    frequencies = {int(frequency) for _, _, _, frequency in windows}
+                    if (len(windows) != 18 or len({row[0] for row in windows}) != 18
+                        or len(frequencies) != 1 or peak != 2 or not overlap_ticks
+                        or log.count("Switched batch: 2.") != 9):
+                        raise ValueError("Expected nine overlapping pairs of filtered mutant runs")
+                    result["filtered_test_overlap"] = {
+                        "launches": len(windows), "peak": peak, "seconds": overlap_ticks / frequencies.pop()
+                    }
                 if not hits and not selected:
                     raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):
@@ -608,6 +631,8 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
+                        help="Set both tools to two workers on the full attributed validator workload")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
@@ -627,6 +652,18 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.worker_budget == 2:
+        if not spec.get("verify_direct_assembly_launch"):
+            parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
+        for key in ("rmut_args", "rmut_seed_args"):
+            if key in spec:
+                options = spec[key]
+                options[options.index("--switched-workers") + 1] = "2"
+                options.extend(["--switched-tests-isolated", "true"])
+        for key in ("stryker_config", "stryker_seed_config"):
+            if key in spec:
+                spec[key]["concurrency"] = 2
+        spec["verify_filtered_overlap"] = True
     if any((parent / ".git").exists() for parent in args.output.parents):
         parser.error("--output must be outside Git checkouts so the workload has its own project root")
     if args.measure and spec.get("comparison_only"):
