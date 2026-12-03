@@ -414,6 +414,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
+            if (reuseRestore && IsCompilerRejection(build) && !File.Exists(snapshot.IntermediateAssembly)
+                && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
+            {
+                FreshBuildDiagnostic = "Fresh incremental build rejected by the compiler.";
+                return build;
+            }
             // The forced production compile must reach the assembly in the test output.
             if (build.Outcome == Outcome.Passed && File.Exists(snapshot.IntermediateAssembly)
                 && File.Exists(snapshot.TestProductionAssembly) && File.ReadAllBytes(snapshot.TestProductionAssembly).AsSpan()

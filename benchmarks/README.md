@@ -111,3 +111,10 @@ Rmut adopted changed-source selection. Stryker loaded its own baseline and found
 outcomes. Its since filter reported 275 edits as ignored that its fresh
 control reported as killed (83), survived (191), or timed out (1).
 The seeded comparison failed the outcome gate.
+
+
+The follow-up seeded run on `f4fa753` matched all 396 reported outcomes
+and both independent fresh controls. The eight changed-file mutants ran
+through Rmut's isolated fallback. There were 332 raw `notRun` edits and
+56 required compatibility builds. Neither tool reused an outcome.
+This was one instrumented pair and produced no performance verdict.
