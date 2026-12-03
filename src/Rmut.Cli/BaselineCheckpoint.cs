@@ -1,4 +1,5 @@
 using System.Collections;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,7 +8,7 @@ namespace Rmut.Cli;
 
 // Scoped to the audited, two-project fixture layout. The working directory is
 // disposable even when its absolute name persists between invocations.
-internal sealed class BaselineCheckpoint(string directory, FileStream lease) : IDisposable
+internal sealed class BaselineCheckpoint(string directory, FileStream lease, bool combineCopy, Action<string>? log) : IDisposable
 {
     private sealed record Manifest(string Inputs, string Build, CacheAttribution Attribution);
     private string? restoredInputs;
@@ -23,7 +24,7 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
     private string SavedPath => Path.Combine(directory, "checkpoint");
 
     public static BaselineCheckpoint? TryOpen(string root, Workspace snapshot, string project, string testProject,
-        OutcomeCacheOptions options)
+        OutcomeCacheOptions options, Action<string>? log)
     {
         if (!OperatingSystem.IsLinux() || snapshot.SkippedLinks ||
             Path.GetRelativePath(root, project) != Files[1] || Path.GetRelativePath(root, testProject) != Files[2])
@@ -73,7 +74,7 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
                 }
                 if (File.ReadAllText(owner) != root)
                     return null;
-                var checkpoint = new BaselineCheckpoint(directory, lease);
+                var checkpoint = new BaselineCheckpoint(directory, lease, options.CombineCheckpointCopy, log);
                 lease = null!;
                 return checkpoint;
             }
@@ -100,12 +101,12 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
         try
         {
             var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(ManifestPath));
-            if (manifest is null || !server.IsSdkDirectory(Path.GetDirectoryName(manifest.Attribution.SdkPath)!) || manifest.Build != Digest([SavedPath], cancellation) ||
-                manifest.Inputs != Inputs(snapshot, manifest.Attribution, SavedPath, cancellation))
+            if (manifest is null || !server.IsSdkDirectory(Path.GetDirectoryName(manifest.Attribution.SdkPath)!) ||
+                (!combineCopy && manifest.Build != Digest([SavedPath], cancellation, "restore build digest")))
                 return false;
-
-            using var saved = CopyBuild(SavedPath, cancellation);
-            if (saved.SkippedLinks)
+            using var saved = CopyBuild(SavedPath, cancellation, "restore", out var copiedDigest);
+            if (saved.SkippedLinks || (combineCopy && copiedDigest != manifest.Build) ||
+                manifest.Inputs != Inputs(snapshot, manifest.Attribution, saved.Root, cancellation, "restore inputs"))
                 return false;
             Directory.Delete(WorkingPath, recursive: true);
             Directory.Move(saved.Root, WorkingPath);
@@ -125,7 +126,7 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
     {
         try
         {
-            return attribution is not null && restoredInputs == Inputs(snapshot, attribution, WorkingPath, cancellation);
+            return attribution is not null && restoredInputs == Inputs(snapshot, attribution, WorkingPath, cancellation, "post-build inputs");
         }
         catch (Exception ex) when (Unavailable(ex))
         {
@@ -137,11 +138,12 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
     {
         try
         {
-            var inputs = Inputs(snapshot, attribution, WorkingPath, cancellation);
-            using var copy = CopyBuild(WorkingPath, cancellation);
+            var inputs = Inputs(snapshot, attribution, WorkingPath, cancellation, "save inputs");
+            using var copy = CopyBuild(WorkingPath, cancellation, "save", out var copiedDigest);
             if (copy.SkippedLinks)
                 return;
-            var manifest = new Manifest(inputs, Digest([copy.Root], cancellation), attribution);
+            var manifest = new Manifest(inputs, copiedDigest ?? Digest([copy.Root], cancellation, "save build digest"), attribution);
+            using var publication = new Phase(log, "publish");
             // Readers hold the same lease. A crash before publishing the replacement
             // manifest leaves either a missing checkpoint or a digest mismatch.
             File.Delete(ManifestPath);
@@ -149,7 +151,9 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
                 Directory.Delete(SavedPath, recursive: true);
             Directory.Move(copy.Root, SavedPath);
             var pending = ManifestPath + ".tmp";
-            File.WriteAllBytes(pending, JsonSerializer.SerializeToUtf8Bytes(manifest));
+            var manifestBytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+            File.WriteAllBytes(pending, manifestBytes);
+            publication.AddFile(manifestBytes.Length);
             File.Move(pending, ManifestPath, overwrite: true);
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -158,11 +162,33 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
         }
     }
 
-    private Workspace CopyBuild(string path, CancellationToken cancellation) =>
-        new(path, cancellation, includeBuildOutputs: true,
-            destination: Path.Combine(directory, "stage-" + Guid.NewGuid().ToString("N")));
+    private Workspace CopyBuild(string path, CancellationToken cancellation, string stage, out string? digest)
+    {
+        var destination = Path.Combine(directory, "stage-" + Guid.NewGuid().ToString("N"));
+        digest = null;
+        if (!combineCopy)
+        {
+            using var phase = new Phase(log, stage + " copy");
+            return new Workspace(path, cancellation, includeBuildOutputs: true, destination: destination,
+                copied: phase.AddFile);
+        }
 
-    private string Inputs(Workspace snapshot, CacheAttribution attribution, string buildRoot, CancellationToken cancellation)
+        // Hash the exact bytes that are written into the staging workspace.
+        var workspace = new Workspace(path, cancellation, destination: destination, empty: true);
+        try
+        {
+            digest = Digest([path], cancellation, stage + " verified copy", destination: workspace.Root);
+            return workspace;
+        }
+        catch
+        {
+            workspace.Dispose();
+            throw;
+        }
+    }
+
+    private string Inputs(Workspace snapshot, CacheAttribution attribution, string buildRoot, CancellationToken cancellation,
+        string phase)
     {
         if (!Workspace.Contains(WorkingPath, attribution.AssetsPath))
             throw new IOException("Restore graph is outside the checkpoint workspace.");
@@ -177,8 +203,8 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
             .Append(CaptureTarget)
             .Concat(packages).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
         // Package and SDK contents participate, including targets and runtime files.
-        var dependencies = Digest(paths, cancellation, includeRootNames: true);
-        var source = Digest(Files.Skip(1).Select(name => Path.Combine(snapshot.Root, name)), cancellation);
+        var dependencies = Digest(paths, cancellation, phase + " dependencies", includeRootNames: true);
+        var source = Digest(Files.Skip(1).Select(name => Path.Combine(snapshot.Root, name)), cancellation, phase + " source");
         var environment = Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
             .OrderBy(item => (string)item.Key, StringComparer.Ordinal);
         return dependencies + source + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(assets.RootElement.GetRawText()))) +
@@ -186,40 +212,104 @@ internal sealed class BaselineCheckpoint(string directory, FileStream lease) : I
             JsonSerializer.SerializeToUtf8Bytes(environment.Select(item => new[] { item.Key, item.Value }))));
     }
 
-    private static string Digest(IEnumerable<string> paths, CancellationToken cancellation, bool includeRootNames = false)
+    private string Digest(IEnumerable<string> paths, CancellationToken cancellation, string label,
+        bool includeRootNames = false, string? destination = null)
     {
+        using var phase = new Phase(log, label);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var buffer = destination is null ? null : new byte[64 * 1024];
         void Add(string text) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
-        void Visit(FileSystemInfo item, bool root = false)
+        void Visit(FileSystemInfo item, string? target, bool root = false)
         {
             cancellation.ThrowIfCancellationRequested();
             if (item.LinkTarget is not null)
                 throw new IOException("Linked checkpoint input.");
             Add(root ? "" : item.Name);
-            if (!OperatingSystem.IsWindows())
-                Add(((int)File.GetUnixFileMode(item.FullName)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            UnixFileMode? mode = OperatingSystem.IsWindows() ? null : File.GetUnixFileMode(item.FullName);
+            if (mode is { } permissions)
+                Add(((int)permissions).ToString(System.Globalization.CultureInfo.InvariantCulture));
             if (item is DirectoryInfo directory)
             {
                 Add("directory");
+                if (target is not null)
+                    Directory.CreateDirectory(target);
                 foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(x => x.Name, StringComparer.Ordinal))
-                    Visit(child);
+                    Visit(child, target is null ? null : Path.Combine(target, child.Name));
                 Add("end");
             }
             else
             {
                 Add("file");
                 using var file = File.OpenRead(item.FullName);
-                hash.AppendData(SHA256.HashData(file));
+                if (target is null)
+                {
+                    hash.AppendData(SHA256.HashData(file));
+                    phase.AddFile(file.Position);
+                }
+                else
+                {
+                    using var contents = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+                    using (var output = File.Open(target, FileMode.CreateNew))
+                    {
+                        int length;
+                        while ((length = file.Read(buffer!)) != 0)
+                        {
+                            cancellation.ThrowIfCancellationRequested();
+                            contents.AppendData(buffer.AsSpan(0, length));
+                            output.Write(buffer, 0, length);
+                        }
+                    }
+                    hash.AppendData(contents.GetHashAndReset());
+                    phase.AddFile(file.Position);
+                    File.SetLastWriteTimeUtc(target, item.LastWriteTimeUtc);
+                }
             }
+            if (!OperatingSystem.IsWindows() && target is not null && mode is { } targetMode)
+                File.SetUnixFileMode(target, targetMode);
         }
 
         foreach (var path in paths)
         {
             if (includeRootNames)
                 Add(path);
-            Visit(Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path), root: true);
+            Visit(Directory.Exists(path) ? new DirectoryInfo(path) : new FileInfo(path), destination, root: true);
         }
         return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    private sealed class Phase : IDisposable
+    {
+        private readonly Process process = Process.GetCurrentProcess();
+        private readonly long started = Stopwatch.GetTimestamp();
+        private readonly TimeSpan cpu;
+        private readonly Action<string>? log;
+        private readonly string name;
+        private long files;
+        private long bytes;
+
+        public Phase(Action<string>? log, string name)
+        {
+            this.log = log;
+            this.name = name;
+            cpu = process.TotalProcessorTime;
+        }
+
+        public void AddFile(long length)
+        {
+            files++;
+            bytes += length;
+        }
+
+        public void Dispose()
+        {
+            using (process)
+            {
+                var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
+                var used = (process.TotalProcessorTime - cpu).TotalSeconds;
+                log?.Invoke(FormattableString.Invariant(
+                    $"Baseline checkpoint phase {name}: {elapsed:F6} s wall, {used:F6} s cpu, {files} files, {bytes} bytes"));
+            }
+        }
     }
 
     private static bool Matches(string path, string expected) =>

@@ -12,7 +12,7 @@ internal sealed class Workspace : IDisposable
     public string SourceRoot { get; }
     public string Root { get; }
 
-    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null)
+    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null, Action<long>? copied = null, bool empty = false)
     {
         SourceRoot = sourceRoot;
         Root = destination ?? Directory.CreateTempSubdirectory("rmut-").FullName;
@@ -21,7 +21,8 @@ internal sealed class Workspace : IDisposable
         {
             if (Contains(SourceRoot, Root))
                 throw new IOException("The temporary directory is inside the input workspace.");
-            CopyDirectory(SourceRoot, Root, cancellation, includeBuildOutputs);
+            if (!empty)
+                CopyDirectory(SourceRoot, Root, cancellation, includeBuildOutputs, copied);
         }
         catch
         {
@@ -70,7 +71,7 @@ internal sealed class Workspace : IDisposable
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
+    private void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs, Action<long>? copied)
     {
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
         {
@@ -87,11 +88,13 @@ internal sealed class Workspace : IDisposable
             if (entry is DirectoryInfo)
             {
                 Directory.CreateDirectory(target);
-                CopyDirectory(entry.FullName, target, cancellation, includeBuildOutputs);
+                CopyDirectory(entry.FullName, target, cancellation, includeBuildOutputs, copied);
             }
             else if (entry.Name != ".git")
             {
                 File.Copy(entry.FullName, target);
+                if (copied is not null)
+                    copied(((FileInfo)entry).Length);
             }
         }
     }

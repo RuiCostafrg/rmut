@@ -2,7 +2,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Rmut.Cli;
 
-internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, bool CaptureAttribution = false, bool OverlapValidation = false, bool BuildCheckpoint = false);
+internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, bool CaptureAttribution = false, bool OverlapValidation = false, bool BuildCheckpoint = false, bool CombineCheckpointCopy = false);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
@@ -79,12 +79,12 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var checkpoint = paths.GetValueOrDefault("--baseline-checkpoint");
-        if (checkpoint is not null && (checkpoint != "true" || attribution != "capture" ||
+        if (checkpoint is not null && (checkpoint is not ("true" or "combined") || attribution != "capture" ||
             replayProcess != "before-baseline-test" || baseline != "direct-all"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
-            cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap", checkpoint is not null), compiler == "private-server-replay",
+            cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap", checkpoint is not null, checkpoint == "combined"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all");
         return true;

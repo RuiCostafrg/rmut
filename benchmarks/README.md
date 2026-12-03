@@ -447,3 +447,19 @@ It captures the original build before any tests or replay can write to it.
 The harness checks that production edits retain test compilation and
 test-only edits trigger a clean build. Both tools still run the original
 baseline and must agree with independent fresh outcomes.
+
+### Checkpoint verification and copy
+
+The combined-copy trial hashes each file while writing it to a private
+staging directory. On restore it verifies the staged digest before
+promoting the directory. On publication it records the digest of the bytes
+written. Both arms still check external dependencies before and after the
+build. The SDK, host, shared runtimes, packs and resolved NuGet packages
+also participate in outcome-cache validation. Those reads occur across
+different phases and include mutable dependencies, so the trial keeps
+them independent.
+
+The paired harness compares combined copy against the original checkpoint
+path and records checkpoint phase wall time, process CPU time, file count
+and bytes. Seed elapsed time includes publication and is recorded separately from
+the measured sample for both tools.
