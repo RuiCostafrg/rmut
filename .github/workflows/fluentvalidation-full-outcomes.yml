@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/fluentvalidation-full-outcomes.yml'
       - 'benchmarks/full_outcomes.py'
+      - 'benchmarks/outcome_batches.py'
 
 permissions:
   contents: read

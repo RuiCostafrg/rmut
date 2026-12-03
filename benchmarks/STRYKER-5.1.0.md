@@ -262,3 +262,13 @@ return and its last statement permits a fallthrough. This accounts for
 the getter example above. Rmut's direct edit has no such return.
 Changing warning severity alone would leave these control-flow errors,
 and neither change explains the reverse compile-error mismatches.
+
+The next full diagnostic repeats stock Stryker with the same configuration.
+For Rmut, the full batch harness disables blanket warning promotion during
+mutant builds to model Stryker 5.1.0's compiler options. The SDK baseline
+still uses the pinned settings. Per-ID `WarningsAsErrors` and `NoWarn`
+settings remain in effect. The override applies to the mutation build
+graph, including its test project, and the batch provenance records it.
+Compare this run separately from the original SDK-strict run before
+drawing conclusions about the 70 warning-only build failures. Neither
+report is a timing comparison.

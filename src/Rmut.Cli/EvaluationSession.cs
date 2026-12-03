@@ -208,7 +208,12 @@ internal sealed class EvaluationSession : IDisposable
 
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
-        var build = await BuildAsync(testProject, cancellation);
+        // The stock Stryker 5.1 comparator omits blanket warning promotion
+        // when constructing its mutation compilation. Keep the SDK baseline strict.
+        string[]? compilerArguments = Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_WARNING_POLICY") == "1"
+            ? ["-p:TreatWarningsAsErrors=false"]
+            : null;
+        var build = await BuildAsync(testProject, cancellation, additionalArguments: compilerArguments);
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
     }
 

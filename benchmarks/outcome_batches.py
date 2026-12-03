@@ -39,6 +39,7 @@ def run_batch(args):
     signature = {
         "workload": WORKLOAD, "source_sha256": run.source_hash(workspace),
         "index": args.index, "plan": plan, "tool_revision": args.tool_revision,
+        "mutation_build_warning_policy": "stryker-5.1",
         "dotnet": subprocess.check_output(["dotnet", "--info"], cwd=workspace, env=run.ENV, text=True),
     }
     checkpoint = args.output / "outcomes.jsonl"
@@ -59,7 +60,8 @@ def run_batch(args):
     report = args.output / "rmut.json"
     command = [args.rmut, "run", "--project", spec["project"], "--test-project", spec["test_project"],
                "--json", report]
-    env = {**run.ENV, "RMUT_OUTCOME_FILES": str(files), "RMUT_OUTCOME_CHECKPOINT": str(checkpoint)}
+    env = {**run.ENV, "RMUT_OUTCOME_FILES": str(files), "RMUT_OUTCOME_CHECKPOINT": str(checkpoint),
+           "RMUT_BENCHMARK_STRYKER_WARNING_POLICY": "1"}
     result = {}
     try:
         # Keep the output directory available even if the timeout interrupts Rmut.
