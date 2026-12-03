@@ -8,6 +8,7 @@ internal sealed class CompilerReplay : IDisposable
 {
     private readonly DirectoryInfo capture = Directory.CreateTempSubdirectory("rmut-compiler-plan-");
     private readonly string project;
+    private readonly string targetPath;
     private readonly string framework;
     private readonly string testAssembly;
     private readonly string testProject;
@@ -15,7 +16,7 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string projectContents;
     private readonly bool directBaseline;
 
-    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline)
+    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline, string? stableTarget)
     {
         this.project = project;
         this.framework = framework;
@@ -53,7 +54,15 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)' And " + BaselineTestPlan.CaptureCondition),
                     new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureBaselineTest)"),
                         new XAttribute("Lines", BaselineTestPlan.CaptureLines), new XAttribute("Overwrite", "true"))));
-            target.Save(Path.Combine(capture.FullName, "capture.targets"));
+            if (stableTarget is not null)
+                target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestCompilation"),
+                    new XAttribute("AfterTargets", "CoreCompile"),
+                    new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                    new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureTestCompilation)"),
+                        new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true"))));
+            targetPath = stableTarget ?? Path.Combine(capture.FullName, "capture.targets");
+            if (!File.Exists(targetPath) || File.ReadAllText(targetPath) != target.ToString())
+                File.WriteAllText(targetPath, target.ToString());
         }
         catch
         {
@@ -70,17 +79,23 @@ internal sealed class CompilerReplay : IDisposable
 
     public string BaselineTestPath => Path.Combine(capture.FullName, "baseline-test.txt");
 
+    private string TestCompilationPath => Path.Combine(capture.FullName, "test-arguments.txt");
+
+    public bool TestCompilationSkipped => File.Exists(TestCompilationPath) &&
+        new FileInfo(TestCompilationPath).Length == 0;
+
     private string AttributionPath => Path.Combine(capture.FullName, "attribution.txt");
 
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
-        $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
+        $"-p:CustomAfterMicrosoftCommonTargets={targetPath}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
         $"-p:RmutCaptureDiscovery={DiscoveryPath}",
         .. (testProjectContents is not null || directBaseline ? new[] { $"-p:RmutCaptureTestProject={testProject}" } : []),
         .. (testProjectContents is not null ? new[] { $"-p:RmutCaptureAttribution={AttributionPath}" } : []),
-        .. (directBaseline ? new[] { $"-p:RmutCaptureBaselineTest={BaselineTestPath}" } : [])];
+        .. (directBaseline ? new[] { $"-p:RmutCaptureBaselineTest={BaselineTestPath}" } : []),
+        $"-p:RmutCaptureTestCompilation={TestCompilationPath}"];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, out string? rejection)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, out string? rejection, string? stableTarget = null)
     {
         rejection = "Project settings are outside the supported compiler replay scope.";
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
@@ -144,7 +159,7 @@ internal sealed class CompilerReplay : IDisposable
             if (expectedTest != testAssembly)
                 return null;
             rejection = null;
-            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline);
+            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline, stableTarget);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {

@@ -319,7 +319,7 @@ internal sealed class OutcomeCache
         return Convert.ToHexString(hash.GetHashAndReset());
     }
 
-    private static IEnumerable<string> Packages(JsonElement assets, string baselineRoot, string baselineProduction)
+    internal static IEnumerable<string> Packages(JsonElement assets, string baselineRoot, string baselineProduction)
     {
         var restore = assets.GetProperty("project").GetProperty("restore");
         var projectDirectory = Path.GetDirectoryName(restore.GetProperty("projectPath").GetString()!)!;

@@ -26,6 +26,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
+    private readonly BaselineCheckpoint? buildCheckpoint;
     private readonly bool captureCacheAttribution;
     private CacheAttribution? cachedAttribution;
     private readonly bool separateRestore;
@@ -83,10 +84,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
             inputSnapshot = new Workspace(root, cancellation);
         try
         {
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            if (inputSnapshot is { } snapshot && options.OutcomeCache is { BuildCheckpoint: true } checkpoint)
+            {
+                buildCheckpoint = BaselineCheckpoint.TryOpen(root, snapshot, project, testProject, checkpoint);
+                if (buildCheckpoint is null)
+                    log?.Invoke("Baseline checkpoint unavailable. Using a private clean build.");
+            }
+            baselineWorkspace = buildCheckpoint is not null
+                ? buildCheckpoint.CreateWorkspace(inputSnapshot!, cancellation)
+                : new Workspace(inputSnapshot?.Root ?? root, cancellation);
         }
         catch
         {
+            buildCheckpoint?.Dispose();
             inputSnapshot?.Dispose();
             throw;
         }
@@ -108,7 +118,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
-            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection);
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection, buildCheckpoint?.CaptureTarget);
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
@@ -117,19 +127,47 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         compilerServer = server;
         replayCompilerSdk = server;
+        var restored = buildCheckpoint is not null && buildCheckpoint.TryRestore(inputSnapshot!, server, cancellation);
+        if (buildCheckpoint is not null && !restored)
+        {
+            using var clean = new Workspace(inputSnapshot!.Root, cancellation, destination: BaselineStagePath());
+            baselineWorkspace.RestoreSnapshot(clean);
+        }
         var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
+        if (restored && build.Outcome == Outcome.Passed)
+        {
+            var attribution = await compilerReplay.TryReadCacheAttributionAsync(server, cancellation);
+            if (!buildCheckpoint!.Revalidate(inputSnapshot!, attribution, cancellation))
+            {
+                RetryWithFreshExecution = true;
+                return new RunResult(Outcome.RunnerError, "Baseline checkpoint inputs changed during the build.");
+            }
+            log?.Invoke("Baseline checkpoint restored.");
+            if (compilerReplay.TestCompilationSkipped)
+                log?.Invoke("Baseline test compilation skipped.");
+        }
+
         if (build.Outcome != Outcome.Passed)
         {
             CompilerReplayRejection = "The baseline capture build failed.";
             await TryStopCompilerAsync();
-            using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: BaselineStagePath());
             baselineWorkspace.RestoreSnapshot(clean);
             return await EvaluateAsync(privateProject, cancellation);
         }
 
+        if (buildCheckpoint is not null && !restored &&
+            await compilerReplay.TryReadCacheAttributionAsync(server, cancellation) is { } checkpointAttribution &&
+            await BaselineTestPlan.TryReadAsync(compilerReplay, server, privateProject,
+                baselineWorkspace.Map(InputPath(switchedTestAssembly)), _ => { }, cancellation) is not null)
+        {
+            // Publish the uninstrumented build before any test can modify it.
+            buildCheckpoint.Save(inputSnapshot!, checkpointAttribution, cancellation);
+        }
+
         if (!standaloneReplay || await TryStopCompilerAsync())
         {
-            replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true, destination: BaselineStagePath());
             if (standaloneReplay)
                 log?.Invoke("Private compiler stopped before baseline tests.");
         }
@@ -251,6 +289,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    private string? BaselineStagePath() => buildCheckpoint is null ? null :
+        Path.Combine(Path.GetDirectoryName(buildCheckpoint.WorkingPath)!, "stage-" + Guid.NewGuid().ToString("N"));
+
     private string InputPath(string path) => inputSnapshot?.Map(path) ?? path;
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -354,7 +395,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (pendingCacheValidation is not null)
                     replayStarted = Stopwatch.GetTimestamp();
                 if (baselinePending)
-                    original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true, destination: BaselineStagePath());
                 bool? replayed;
                 bool compilerStopped;
                 try
@@ -377,7 +418,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     CompilerReplayRejection = "The private compiler did not shut down before validation.";
                 if (replayed == true && compilerStopped && original is not null)
                 {
-                    staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true, destination: BaselineStagePath());
                     baselineWorkspace.RestoreSnapshot(original);
                     original = null;
                     log?.Invoke("Shared compiler replay completed before baseline tests.");
@@ -504,6 +545,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var checkpoint = buildCheckpoint;
         using var snapshot = inputSnapshot;
         using var baseline = baselineWorkspace;
         using var replayInputs = replaySnapshot;
