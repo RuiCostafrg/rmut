@@ -86,7 +86,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             if (inputSnapshot is { } snapshot && options.OutcomeCache is { BuildCheckpoint: true } checkpoint)
             {
-                buildCheckpoint = BaselineCheckpoint.TryOpen(root, snapshot, project, testProject, checkpoint);
+                buildCheckpoint = BaselineCheckpoint.TryOpen(root, snapshot, project, testProject, checkpoint, log);
                 if (buildCheckpoint is null)
                     log?.Invoke("Baseline checkpoint unavailable. Using a private clean build.");
             }

@@ -107,10 +107,12 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
         with log.open("w") as stream:
             # Match the shell environment of the cgroup launcher, including PWD.
             launcher = ["/bin/sh", "-c", 'exec "$@"', "attach-cgroup", *command]
+            started = time.monotonic()
             with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
-                    return {"exit_code": process.wait(timeout=timeout)}
+                    exit_code = process.wait(timeout=timeout)
+                    return {"exit_code": exit_code, "elapsed_seconds": time.monotonic() - started}
                 except (subprocess.TimeoutExpired, KeyboardInterrupt):
                     os.killpg(process.pid, signal.SIGKILL)
                     raise
@@ -369,6 +371,16 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 r"(Original baseline restore|Original baseline build|Switched compiler invocation): ([0-9.]+) s", line))]
             if phases:
                 result["build_phase_seconds"] = {phase: float(seconds) for phase, seconds in phases}
+            checkpoint_phases = {}
+            for line in log:
+                phase = re.fullmatch(r"Baseline checkpoint phase (.+): ([0-9.]+) s wall, "
+                                     r"([0-9.]+) s cpu, (\d+) files, (\d+) bytes", line)
+                if phase:
+                    name, wall, cpu, files, size = phase.groups()
+                    checkpoint_phases[name] = dict(wall=float(wall), cpu=float(cpu),
+                                                   files=int(files), bytes=int(size))
+            if checkpoint_phases:
+                result["checkpoint_phases"] = checkpoint_phases
             if spec.get("verify_baseline_checkpoint") and not fresh:
                 restored = "Baseline checkpoint restored." in log
                 skipped = "Baseline test compilation skipped." in log
@@ -551,7 +563,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-baseline-checkpoint"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-baseline-checkpoint", "incremental-switched-checkpoint-copy"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

@@ -857,5 +857,80 @@
         "provider": "Disk"
       }
     }
+  },
+  "incremental-switched-checkpoint-copy": {
+    "source": "fixtures/Conformance",
+    "project": "Subject/Subject.csproj",
+    "test_project": "Subject.Tests/Subject.Tests.csproj",
+    "shared_operators": true,
+    "verify_outcome_reuse": true,
+    "require_switched": true,
+    "require_compiler_replay": true,
+    "require_replay_before_baseline": true,
+    "require_two_worker_batches": true,
+    "require_captured_attribution": true,
+    "require_captured_discovery": true,
+    "require_direct_baseline": true,
+    "require_direct_switched_tests": true,
+    "verify_cache_overlap": true,
+    "verify_baseline_checkpoint": true,
+    "rmut_seed_args": [
+      "--execution", "switched",
+      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler", "private-server-replay",
+      "--switched-restore", "integrated",
+      "--switched-replay-process", "before-baseline-test",
+      "--switched-workers", "2",
+      "--switched-tests-isolated", "true",
+      "--cache-attribution", "capture",
+      "--baseline-checkpoint", "combined",
+      "--cache-validation", "overlap",
+      "--switched-baseline", "direct-all",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json"
+    ],
+    "rmut_args": [
+      "--execution", "switched",
+      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler", "private-server-replay",
+      "--switched-restore", "integrated",
+      "--switched-replay-process", "before-baseline-test",
+      "--switched-workers", "2",
+      "--switched-tests-isolated", "true",
+      "--cache-attribution", "capture",
+      "--baseline-checkpoint", "combined",
+      "--cache-validation", "overlap",
+      "--switched-baseline", "direct-all",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json"
+    ],
+    "stryker_seed_config": {
+      "concurrency": 2,
+      "project-info": {"version": "benchmark-base"},
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "stryker_config": {
+      "concurrency": 2,
+      "project-info": {"version": "benchmark-base"},
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    }
   }
 }
