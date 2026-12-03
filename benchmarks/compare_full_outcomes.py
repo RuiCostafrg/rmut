@@ -29,6 +29,7 @@ def compare(args):
         reference[identity][STATUS.get(status, status)] += 1
         details[identity].append({"id": mutant["id"], "status": status, "reason": mutant.get("statusReason")})
     observed = defaultdict(Counter)
+    observed_details = {}
     metadata = None
     batch_indices = set()
     with tempfile.TemporaryDirectory() as temp:
@@ -56,10 +57,11 @@ def compare(args):
                 if identity[0] not in signature["plan"][index]:
                     raise ValueError(f"Batch {index} contains an edit outside its file list")
                 observed[identity][entry["outcome"]] += 1
+                observed_details[identity] = {"batch": index, "reason": entry["reason"]}
     finished = {"killed", "survived", "buildFailed", "ignored", "noCoverage"}
     differences = [
         {"identity": list(key), "stryker": dict(reference[key]), "rmut": dict(observed[key]),
-         "stryker_records": details[key]}
+         "stryker_records": details[key], "rmut_record": observed_details.get(key)}
         for key in sorted(reference.keys() | observed.keys()) if reference[key] != observed[key]
     ]
     unfinished = [

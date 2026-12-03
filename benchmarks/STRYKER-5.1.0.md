@@ -247,3 +247,18 @@ requires checking the code emitted for the switched branch against the
 direct edit, as well as identifying the edits affected by whole-project
 compiler rollback. The full-project outcomes still fail the equivalence
 gate.
+
+The differential includes the Rmut batch number and raw diagnostic for
+each mismatch. Of the 89 Rmut build failures in the differential, 70
+report warnings promoted to errors by the pinned SDK build, including
+33 CS0642 empty-statement and 25 CS0649 unassigned-field diagnostics.
+The remaining 19 report CS0161 (16) or CS1643 (3), which are C#
+control-flow errors. The pinned project sets `TreatWarningsAsErrors`.
+
+Stryker 5.1.0's function orchestrator instruments control flow before
+compilation. Its [ending-return engine](https://github.com/stryker-mutator/stryker-net/blob/7052fa6/src/Stryker.Core/Stryker.Core/Instrumentation/EndingReturnEngine.cs)
+can append a typed default return when the body contains an explicit
+return and its last statement permits a fallthrough. This accounts for
+the getter example above. Rmut's direct edit has no such return.
+Changing warning severity alone would leave these control-flow errors,
+and neither change explains the reverse compile-error mismatches.
