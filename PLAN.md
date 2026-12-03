@@ -36,6 +36,10 @@ The [Noda Time compile-once run](https://github.com/RuiCostafrg/rmut/actions/run
 
 ## Next implementation tasks
 
+The seeded SmartEnum production-edit trial matched edit identities but stopped before measuring performance. All 275 differing reported outcomes correspond to edits Stryker marked “Removed by since filter”. The pair recorded zero reused outcomes for either tool. Implement and verify the same changed-source selection before retrying this comparison. [Seeded trial and fresh controls](https://github.com/RuiCostafrg/rmut/actions/runs/47110926112#artifacts)
+
+The Noda Time private compiler server matched outcomes in five clean and five incremental pairs. Median elapsed, CPU and peak memory ratios were 0.789, 0.758 and 1.015 clean and 0.884, 0.833 and 1.130 incremental. Only clean CPU met its target. The standalone compiler used less peak memory in both scenarios. Keep the private server experimental while reducing compiler and testhost costs. [Compiler comparison](https://github.com/RuiCostafrg/rmut/actions/runs/47112645961#artifacts)
+
 The 22-edit RegexValidator benchmark exercised 927 upstream tests and produced equivalent clean and production-edit results. Across five measured pairs per scenario, peak memory passed, elapsed time failed and CPU was inconclusive. The separate test-only comparison produced zero equivalent measured pairs. The next performance experiment targets repeated testhost startup while preserving isolated mutant outcomes and a full-suite check for survivors. [Paired benchmark artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/47063592907#artifacts)
 
 | Scenario | Elapsed ratio, median (range) | CPU ratio, median (range) | Peak memory ratio, median (range) |
