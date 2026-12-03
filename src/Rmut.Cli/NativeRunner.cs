@@ -69,7 +69,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, AttributeCoverage = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, AttributeCoverage = false, DirectAssemblyLaunch = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally

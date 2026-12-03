@@ -893,7 +893,9 @@
       "--operators",
       "all",
       "--coverage",
-      "attributed"
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
     ],
     "stryker_config": {
       "mutate": [
@@ -903,7 +905,8 @@
       "concurrency": 1
     },
     "verify_all_operators": true,
-    "verify_coverage_attribution": true
+    "verify_coverage_attribution": true,
+    "verify_direct_assembly_launch": true
   },
   "incremental-fluentvalidation-regex-all-scoped": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",
@@ -1021,7 +1024,9 @@
       "--operators",
       "all",
       "--coverage",
-      "attributed"
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
     ],
     "stryker_config": {
       "mutate": [
@@ -1089,9 +1094,12 @@
       "--operators",
       "all",
       "--coverage",
-      "attributed"
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
     ],
     "verify_all_operators": true,
-    "verify_coverage_attribution": true
+    "verify_coverage_attribution": true,
+    "verify_direct_assembly_launch": true
   }
 }

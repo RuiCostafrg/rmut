@@ -186,7 +186,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-assembly-launch"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -481,6 +481,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 }
                 if selected and result["coverage_test_phases"].get("filtered control", {}).get("launches") != 1:
                     raise ValueError("Expected one shared filtered control")
+                if spec.get("verify_direct_assembly_launch"):
+                    result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
+                    if not hits and result["direct_assembly_launches"] != len(selected) + 1:
+                        raise ValueError("Expected the direct launcher for each selected mutant and the shared control")
                 if not hits and not selected:
                     raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):

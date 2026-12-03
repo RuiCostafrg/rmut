@@ -28,6 +28,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly string? coveragePath;
+    private readonly bool directAssemblyLaunch;
+    private AssemblyTestLauncher? assemblyLauncher;
     private readonly List<ExecutedTest> baselineTests = [];
     private Dictionary<string, IReadOnlyList<ExecutedTest>>? coveringTests;
     private IReadOnlyList<ExecutedTest>? sharedCoverageTests;
@@ -65,6 +67,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
         allOperators = options.AllOperators;
+        directAssemblyLaunch = options.DirectAssemblyLaunch;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
@@ -93,6 +96,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":all-operators";
         if (options.AttributeCoverage)
             execution += ":attributed-coverage";
+        if (directAssemblyLaunch)
+            execution += ":direct-assembly-launch";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -474,6 +479,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (build.Outcome != Outcome.Passed)
                 return false;
 
+            if (directAssemblyLaunch)
+                assemblyLauncher = await AssemblyTestLauncher.TryCreateAsync(
+                    Path.GetDirectoryName(template.Map(InputPath(testProject)))!, timeout, cancellation);
+
             // Run a control with every switch off in the same kind of private copy
             // used for mutants. Keep the compiled template pristine.
             using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
@@ -797,7 +806,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests, filter, failedTests);
+        var launcher = filter is not null && privateAssembly is not null && coveragePhase != "coverage complement"
+            ? assemblyLauncher : null;
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
+            filter, failedTests, launcher);
+        if (launcher is not null && result.Outcome is Outcome.RunnerError or Outcome.TimedOut)
+            assemblyLauncher = null;
         var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
         if (coveragePath is not null)
         {
@@ -819,7 +833,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
         KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
-        List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null)
+        List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null,
+        AssemblyTestLauncher? launcher = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -837,7 +852,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
         if (filter is not null)
             arguments = [.. arguments, "--filter", filter];
-        var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
+        var test = launcher is null
+            ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
+            : await launcher.RunAsync(directory, assembly!, results, filter!, selection, timeout, cancellation);
+        if (launcher is not null)
+            log?.Invoke("Direct assembly test launched.");
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 
