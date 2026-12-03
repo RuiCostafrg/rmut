@@ -1,0 +1,90 @@
+name: FluentValidation cache mutation probe
+
+on:
+  push:
+    branches: [bench/fluentvalidation-11-12]
+    paths: ['.github/workflows/fluentvalidation-cache-probe.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  fresh-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        policy: [strict, stryker]
+    env:
+      WARNING_POLICY: ${{ matrix.policy }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.x
+      - name: Run fresh full-suite baseline and exact edit repetitions
+        run: |
+          git init -q "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --depth=1 https://github.com/FluentValidation/FluentValidation.git ffdfb3f9ff86a3ea75134fef01c17e195de29795
+          export PYTHONPATH="$PWD/benchmarks"
+          python3 -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          import run
+          from full_inventory import WORKLOAD
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          manifest = run.ROOT / "benchmarks/workloads.json"
+          workload = json.loads(manifest.read_text())[WORKLOAD]
+          evidence = temp / "cache-probe"
+          evidence.mkdir()
+          file = "src/FluentValidation/Internal/CollectionPropertyRule.cs"
+          original, replacement = '"FV_RuleForEach"', '""'
+          mutant_id = "27196762F70105BC0006DE8DB142A34BAE67597EC9D16170FC868C037321389D"
+          results = []
+          for trial in range(5):
+              label = "baseline" if trial == 0 else f"mutant-{trial}"
+              workspace = temp / label
+              run.extract_source(workload, workspace, temp / "upstream", manifest)
+              flags = []
+              if trial:
+                  path = workspace / file
+                  data = path.read_bytes()
+                  source = data.decode("utf-8-sig")
+                  assert source.count(original) == 1
+                  offset = len(source[:source.index(original)].encode("utf-16-le")) // 2
+                  assert hashlib.sha256(f"{offset}:{original}:{replacement}:{file}".encode()).hexdigest().upper() == mutant_id
+                  path.write_bytes(data.replace(original.encode(), replacement.encode()))
+                  if os.environ["WARNING_POLICY"] == "stryker":
+                      flags = ["-p:TreatWarningsAsErrors=false"]
+              project = workspace / workload["test_project"]
+              with (evidence / f"{label}-build.log").open("w") as log:
+                  build = subprocess.run(["dotnet", "build", project, "--disable-build-servers", *flags],
+                                         cwd=project.parent, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+              test_status = None
+              if build.returncode == 0:
+                  with (evidence / f"{label}-test.log").open("w") as log:
+                      test = subprocess.run(["dotnet", "test", project, "--no-build", "--no-restore",
+                                             "--logger", f"trx;LogFileName={label}.trx", "--results-directory", evidence],
+                                            cwd=project.parent, stdout=log, stderr=subprocess.STDOUT, timeout=180)
+                  test_status = test.returncode
+              results.append({"trial": label, "build": build.returncode, "test": test_status})
+              (evidence / "results.json").write_text(json.dumps(results, indent=2))
+          print(results)
+          assert results[0]["test"] == 0 and all(row["test"] is not None for row in results)
+          PY
+      - name: Preserve build logs and individual test outcomes
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: collection-cache-probe-${{ matrix.policy }}
+          path: ${{ runner.temp }}/cache-probe/
