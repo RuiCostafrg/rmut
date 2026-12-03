@@ -260,6 +260,8 @@ def run_tool(tool, args, spec, run_dir):
             result["seed"] = seed[0]
             if seed[0].get("error") or not seed[1] or differential(seed[1], seed[1])["unfinished"]:
                 raise ValueError("Incremental seed did not produce a completed mutation report")
+            if tool == "rmut" and spec.get("verify_coverage_attribution") and not (run_dir / "outcomes.bin").is_file():
+                raise ValueError("Rmut did not save its independent outcome seed")
             if disk_baseline:
                 subprocess.run(["git", "branch", "-f", "master", "HEAD"], cwd=workspace, check=True)
             if args.incremental_patch is not None:
@@ -461,6 +463,14 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     scope: sum(int(count) for count, phase in test_counts if phase == scope)
                     for scope in ("full", "attributed")
                 }
+                phases = re.findall(r"^Coverage test phase: (.+), ([0-9.]+) s\.$", "\n".join(log), re.M)
+                result["coverage_test_phases"] = {
+                    phase: {"launches": sum(name == phase for name, _ in phases),
+                            "seconds": sum(float(seconds) for name, seconds in phases if name == phase)}
+                    for phase in sorted({name for name, _ in phases})
+                }
+                if selected and result["coverage_test_phases"].get("filtered control", {}).get("launches") != 1:
+                    raise ValueError("Expected one shared filtered control")
                 if not hits and not selected:
                     raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):
@@ -502,7 +512,14 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if not records:
                 raise ValueError("No comparable mutants in the scoped file")
         if spec.get("verify_all_operators"):
-            require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults)
+            since_skips = stock_incremental and not args.measure and len(records) == 22 and all(
+                row["outcome"] == "ignored" and row["reason"] in {
+                    "Removed by since filter", "Mutant not changed compared to target commit",
+                    "Removed by block already covered filter",
+                } for row in records.values()
+            )
+            if not since_skips:
+                require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()

@@ -21,6 +21,9 @@ jobs:
       matrix:
         scenario: [clean, incremental]
         scope: [scoped, full]
+        include:
+          - scenario: test-only
+            scope: full
     env:
       SCENARIO: ${{ matrix.scenario }}
       TEST_SCOPE: ${{ matrix.scope }}
@@ -67,6 +70,34 @@ jobs:
           common=(--checkout "$RUNNER_TEMP/upstream" --timeout 1200 --stryker-defaults
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut")
           workload="fluentvalidation-regex-all-$TEST_SCOPE"
+          if [[ "$SCENARIO" == test-only ]]; then
+            status=0
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "incremental-$workload" \
+              "${common[@]}" --scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch \
+              --output "$report/results" || status=$?
+            python3 - "$report/results/pair-01/pair.json" "$status" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              pair = json.load(stream)
+          stryker, rmut = pair["stryker"], pair["rmut"]
+          for tool in (stryker, rmut):
+              for stage in (tool, tool["seed"], tool["fresh"]):
+                  assert stage["exit_code"] == 0 and "error" not in stage, stage.get("error")
+          assert rmut["reused_outcomes"] == 0 and not any(rmut["fresh_differential"].values())
+          assert not any(rmut["seed_differential"].values())
+          assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
+          assert stryker["git_changed_files"] == 1
+          diff = pair["differential"]
+          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"]
+          assert len(diff["outcome_mismatches"]) == 19 and sys.argv[2] == "1"
+          assert all(row["stryker"]["outcome"] == "ignored" and row["stryker"]["reason"] in {
+              "Removed by since filter", "Mutant not changed compared to target commit",
+          } for row in diff["outcome_mismatches"])
+          PY
+            exit 0
+          fi
           production=()
           if [[ "$SCENARIO" == incremental ]]; then
             workload="incremental-$workload"

@@ -69,7 +69,7 @@ internal static class AttributedCoverage
         }
         """;
 
-    internal static string? ReadTests(XElement run, int executed, List<ExecutedTest> tests)
+    internal static string? ReadTests(XElement run, int executed, List<ExecutedTest> tests, List<ExecutedTest>? failedTests)
     {
         var ns = run.Name.Namespace;
         var results = run.Element(ns + "Results")?.Elements().ToArray() ?? [];
@@ -91,7 +91,10 @@ internal static class AttributedCoverage
                 .Distinct(StringComparer.Ordinal).ToArray();
             // The old xUnit adapter can report repeated IDs or theory rows.
             // Retain every row and only filter when its definitions agree.
-            tests.Add(new ExecutedTest(id, display, names is [var name] ? name : null));
+            var test = new ExecutedTest(id, display, names is [var name] ? name : null);
+            tests.Add(test);
+            if (outcome == "Failed")
+                failedTests?.Add(test);
             counted++;
         }
         return counted == executed ? null : $"TRX result count {counted} does not match executed count {executed}.";
@@ -117,6 +120,20 @@ internal static class AttributedCoverage
     internal static string Filter(IEnumerable<ExecutedTest> tests) => string.Join('|',
         tests.Select(test => test.FilterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Select(name => $"FullyQualifiedName={name}"));
+
+    internal static IReadOnlyList<ExecutedTest>? SharedControl(
+        IReadOnlyDictionary<string, IReadOnlyList<ExecutedTest>> covering, IReadOnlyList<ExecutedTest> baseline)
+    {
+        if (covering.Count < 2)
+            return null;
+
+        var names = covering.Values.SelectMany(tests => tests).Select(test => test.FilterName)
+            .ToHashSet(StringComparer.Ordinal);
+        // Select from the baseline to retain the multiplicity of xUnit theory rows.
+        var cohort = baseline.Where(test => names.Contains(test.FilterName)).ToArray();
+        var largest = covering.Values.Max(tests => tests.Count);
+        return cohort.Length < baseline.Count && cohort.Length <= 2 * largest ? cohort : null;
+    }
 
     internal static Dictionary<string, IReadOnlyList<ExecutedTest>> ReadMarkers(
         string markerPath, IReadOnlyList<ExecutedTest> baseline)
