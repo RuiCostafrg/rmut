@@ -32,6 +32,8 @@ The [second clean regex-validator run](https://github.com/RuiCostafrg/rmut/actio
 
 The [Noda Time NUnit benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/46900000867) matched all five edits in the Tokens module. Across five pairs per scenario, Rmut/Stryker median paired ratios for elapsed time, CPU seconds and peak memory were 2.898, 3.051 and 0.961 on clean runs and 3.026, 3.210 and 1.003 after a production edit. Both scenarios missed all three targets.
 
+The [Noda Time compile-once run](https://github.com/RuiCostafrg/rmut/actions/runs/46987420275) executed all five edits from one instrumented build and matched the five kills in every pair. Median paired ratios for elapsed time, CPU seconds and peak memory were 1.216, 1.284 and 0.888 on clean runs and 1.460, 1.493 and 1.057 after a production edit. Both scenarios still missed all three targets.
+
 ## Next implementation tasks
 
 The [compile-once benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/46833772474) passed all three gates against Stryker with its normal execution optimizations for RegexValidator's three selected edits. Across five equivalent clean pairs, median paired ratios were 0.355 elapsed, 0.297 CPU seconds and 0.597 peak memory. Across five production-edit pairs they were 0.423, 0.347 and 0.632 respectively. Every measured production edit executed all three mutants with zero reused outcomes. The [full discovery inventory](https://github.com/RuiCostafrg/rmut/actions/runs/46833858868) matched all 5,315 edits. The [subsequent all-operator comparison](https://github.com/RuiCostafrg/rmut/actions/runs/46881476789) matched all 22 outcomes with both test projects, recording 18 killed, one survived and three ignored. Timings above cover the three selected edits.
