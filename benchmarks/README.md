@@ -93,3 +93,17 @@ The paired configurations explicitly select Stryker coverage analysis
 workload manifest records the Rmut execution, compiler and compatibility
 options. Both tools share the same two-CPU affinity during the hosted
 benchmark.
+
+Each comparison summary includes per-pair raw and reported outcome agreement
+with stock Stryker. The transition counts include identical outcomes and
+differences for shared edits. Reference, candidate and shared edit counts
+make missing edits visible.
+
+In the original and edited-clean hosted artifacts, all six pairs in each
+scenario matched 298 of 396 raw outcomes and all 396 reported outcomes.
+The seeded trial on `6826841` verified Rmut cache invalidation with zero
+hits and complete raw and reported agreement with its fresh control.
+Stryker loaded its own baseline and found one changed file, but reused no
+outcomes. Its since filter reported 275 edits as ignored that its fresh
+control reported as killed (83), survived (191), or timed out (1).
+The seeded comparison failed the outcome gate.

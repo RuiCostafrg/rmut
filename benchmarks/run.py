@@ -266,6 +266,19 @@ def raw_records(result):
             for row in result["raw_mutants"]}
 
 
+def outcome_agreement(reference, candidate):
+    shared = reference.keys() & candidate.keys()
+    transitions = Counter((reference[key]["outcome"], candidate[key]["outcome"]) for key in shared)
+    return {
+        "reference_edits": len(reference),
+        "candidate_edits": len(candidate),
+        "shared_edits": len(shared),
+        "matching_outcomes": sum(count for (stock, rmut), count in transitions.items() if stock == rmut),
+        "transitions": [{"stryker": stock, "rmut": rmut, "count": count}
+                        for (stock, rmut), count in sorted(transitions.items())],
+    }
+
+
 def raw_control_differential(control, sample):
     raw = differential(raw_records(control), raw_records(sample))
     for label, result in (("stryker", control), ("rmut", sample)):
@@ -545,7 +558,12 @@ def main():
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
         if spec.get("reported_outcomes") and "raw_mutants" in samples["rmut"]:
-            pair["raw_differential"] = differential(records["stryker"], raw_records(samples["rmut"]))
+            raw = raw_records(samples["rmut"])
+            pair["raw_differential"] = differential(records["stryker"], raw)
+            pair["outcome_agreement"] = {
+                "raw": outcome_agreement(records["stryker"], raw),
+                "reported": outcome_agreement(records["stryker"], records["rmut"]),
+            }
         if args.scenario == "incremental":
             pair["reused_outcomes"] = {tool: samples[tool].get("reused_outcomes") for tool in TOOLS}
         write_json(pair_dir / "pair.json", pair)
@@ -561,6 +579,11 @@ def main():
         "measured_pairs": sum(not pair["warmup"] for pair in all_pairs) if args.measure else 0,
         "performance": None,
     }
+    if spec.get("reported_outcomes"):
+        summary["outcome_agreement_by_pair"] = [
+            {"pair": index, "warmup": pair["warmup"], **pair["outcome_agreement"]}
+            for index, pair in enumerate(all_pairs, start=1) if "outcome_agreement" in pair
+        ]
     if args.measure and equivalent:
         measured = [pair for pair in all_pairs if not pair["warmup"]]
         summary["performance"] = summarize(measured)

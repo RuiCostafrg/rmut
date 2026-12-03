@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, raw_control_differential, summarize
+from run import GATES, outcome_agreement, raw_control_differential, summarize
 
 
 class DifferentialTests(unittest.TestCase):
@@ -36,6 +36,17 @@ class DifferentialTests(unittest.TestCase):
             candidate = rmut_records(rmut, root)
         self.assertEqual(len(reference), 2)
         self.assertFalse(any(differential(reference, candidate).values()))
+
+    def test_outcome_agreement_counts_every_shared_transition_and_missing_edit(self):
+        stock = {1: {"outcome": "ignored"}, 2: {"outcome": "killed"}, 3: {"outcome": "survived"}}
+        raw = {1: {"outcome": "buildFailed"}, 2: {"outcome": "killed"}, 4: {"outcome": "survived"}}
+        self.assertEqual(outcome_agreement(stock, raw), {
+            "reference_edits": 3, "candidate_edits": 3, "shared_edits": 2, "matching_outcomes": 1,
+            "transitions": [
+                {"stryker": "ignored", "rmut": "buildFailed", "count": 1},
+                {"stryker": "killed", "rmut": "killed", "count": 1},
+            ],
+        })
 
     def test_raw_control_distinguishes_confirmed_crashes_from_infrastructure_errors(self):
         identity = ["Subject.cs", 10, "x", "y"]

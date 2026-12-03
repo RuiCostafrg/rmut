@@ -160,6 +160,7 @@ def main():
         reuse_workdirs = set(reuse_paths)
         reuse_compiler_calls = Counter()
         reuse_build_traces = []
+        snapshot_builds_without_restore = 0
         reuse_build_seconds = []
         clean_build_seconds = []
         clean_compiler_calls = Counter()
@@ -177,6 +178,7 @@ def main():
                     phase += " switched preparation or block probe"
                 if phase == "build" and child["cwd"] in reuse_workdirs:
                     reuse_build_traces.append(child)
+                    snapshot_builds_without_restore += "--no-restore" in arguments
                     reuse_compiler_server.update(child.get("compiler_server") or {})
                 if phase == "build" and child["cwd"] in reuse_workdirs and child["exit_code"] == 0:
                     calls = child.get("compiler_calls")
@@ -248,6 +250,7 @@ def main():
             "captured_source_discovery_rejection": next((line for line in log.splitlines()
                                                         if line.startswith("Captured source discovery skipped.")), None),
             "block_probe_builds": sum(line.startswith("Block probe ") for line in log.splitlines()),
+            "fresh_snapshot_builds_without_restore": snapshot_builds_without_restore,
             "phase_invocations": phase_counts,
             "phase_child_seconds_sum_includes_overlap": {
                 phase: round(seconds, 3) for phase, seconds in phase_child_seconds.items()

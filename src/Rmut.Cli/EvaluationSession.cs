@@ -392,7 +392,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            var build = await BuildAsync(privateTest, cancellation, server: compiler);
+            // The reset restored the validated assets and generated NuGet imports at their original paths.
+            var reuseRestore = compiler is not null && snapshot.DependenciesMatch();
+            var build = await BuildAsync(privateTest, cancellation, skipRestore: reuseRestore, server: compiler);
             if (build.Outcome == Outcome.Passed && (!snapshot.DependenciesMatch() || !snapshot.PackageFilesMatch()))
             {
                 FreshBuildDiagnostic = "Fresh incremental build retried clean: restored dependency inputs changed.";
