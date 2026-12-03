@@ -22,6 +22,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? testFramework;
     private readonly bool includeRelationalReversals;
     private readonly bool reuseProjectBuild;
+    private readonly bool useProjectCompilerServer;
     private Workspace? projectBuildSnapshot;
     private string? productionTargetPath;
     private readonly bool profilePhases = Environment.GetEnvironmentVariable("RMUT_PROFILE_PHASES") == "1";
@@ -109,6 +110,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         reuseProjectBuild = options.ReuseProjectBuild;
         if (reuseProjectBuild)
             execution += ":reuse-project-build";
+        useProjectCompilerServer = options.UseProjectCompilerServer;
+        if (useProjectCompilerServer)
+            execution += ":private-project-compiler";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -135,7 +139,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!replayCompiler || switchedTestAssembly is null)
         {
             var started = Stopwatch.GetTimestamp();
-            var buildResult = await BuildAsync(privateProject, cancellation);
+            var buildResult = useProjectCompilerServer
+                ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation)
+                : await BuildAsync(privateProject, cancellation);
             if (buildResult.Outcome != Outcome.Passed)
                 return buildResult;
 
@@ -196,6 +202,39 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return build;
         }
         return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    private async Task<RunResult> BuildProjectWithPrivateCompilerAsync(string privateProject,
+        CancellationToken cancellation)
+    {
+        compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
+        if (compilerServer is null)
+            return await BuildAsync(privateProject, cancellation);
+
+        RunResult build;
+        var stopped = false;
+        try
+        {
+            build = await BuildAsync(privateProject, cancellation, server: compilerServer);
+        }
+        finally
+        {
+            var shutdownStarted = Stopwatch.GetTimestamp();
+            stopped = await TryStopCompilerAsync();
+            LogProfilePhase("Baseline compiler shutdown", shutdownStarted);
+        }
+        if (!stopped)
+            return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
+        if (build.Outcome == Outcome.Passed)
+        {
+            log?.Invoke("MSBuild private baseline compiler stopped before tests.");
+            return build;
+        }
+
+        // A failed build may leave partially produced assets and intermediates.
+        using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+        baselineWorkspace.RestoreSnapshot(clean);
+        return await BuildAsync(privateProject, cancellation);
     }
 
     private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)

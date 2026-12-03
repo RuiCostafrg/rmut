@@ -186,7 +186,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -498,6 +498,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     "MSBuild reused baseline build for switched project."
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
+                if spec.get("require_private_project_compiler") and (
+                    log.count("MSBuild private baseline compiler stopped before tests.") != 1
+                    or any(line.startswith("Private compiler cleanup failed:") for line in log)
+                ):
+                    raise ValueError("Expected the private baseline compiler to stop before tests")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")

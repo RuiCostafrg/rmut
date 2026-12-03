@@ -20,8 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         scenario: [clean, incremental]
+        compiler: [standalone, private-server]
     env:
       SCENARIO: ${{ matrix.scenario }}
+      PROJECT_COMPILER: ${{ matrix.compiler }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -62,7 +64,18 @@ jobs:
           uptime
           git rev-parse HEAD
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          common=(--manifest benchmarks/nodatime-workloads.json --checkout "$RUNNER_TEMP/upstream"
+          manifest=benchmarks/nodatime-workloads.json
+          if [[ "$PROJECT_COMPILER" == private-server ]]; then
+            manifest=benchmarks/nodatime-private-compiler.json
+            jq 'map_values(
+              .rmut_args += ["--switched-project-compiler", "private-server"]
+              | if has("rmut_seed_args") then
+                  .rmut_seed_args += ["--switched-project-compiler", "private-server"]
+                else . end
+              | .require_private_project_compiler = true
+            )' benchmarks/nodatime-workloads.json > "$manifest"
+          fi
+          common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
             --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
             --rmut "$RUNNER_TEMP/rmut/rmut")
           workload=nodatime-tokens
@@ -105,14 +118,22 @@ jobs:
           builds = {}
           for phase, wall, output in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
               calls = re.search(r"^\s*\d+ ms\s+Csc\s+(\d+) calls?$", output, re.M)
-              products = re.findall(r'\bcsc\.dll\b[^\n]*?\s/out:"?([^\s"]+)', output)
+              compiler_lines = re.findall(r"^\s*CompilerServer: (.+)$", output, re.M)
+              products = [line.rsplit(" - ", 1)[-1] for line in compiler_lines]
               builds[phase.lower()] = {
                   "wall_seconds": float(wall),
                   "csc_calls": int(calls[1]) if calls else 0,
-                  "compiler_outputs": [Path(product).name for product in products],
+                  "compiler_projects": products,
+                  "shared_compilations": sum("server processed compilation" in line for line in compiler_lines),
               }
           if set(builds) != {"original", "switched"} or any(not row["csc_calls"] for row in builds.values()):
               raise SystemExit("Missing original or switched Csc evidence")
+          if (report / "parity/environment.json").is_file():
+              config = json.loads((report / "parity/environment.json").read_text())["spec"]
+              if config.get("require_private_project_compiler") and (
+                  builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
+              ):
+                  raise SystemExit("Baseline Csc calls did not all use the private server")
           (report / "compiler-builds.json").write_text(json.dumps(builds, indent=2) + "\n")
           PY
           parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -130,7 +151,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: nodatime-tokens-${{ matrix.scenario }}
+          name: nodatime-tokens-${{ matrix.scenario }}-${{ matrix.compiler }}
           path: |
             ${{ runner.temp }}/nodatime-evidence/**/*.json
             ${{ runner.temp }}/nodatime-evidence/**/*.log
