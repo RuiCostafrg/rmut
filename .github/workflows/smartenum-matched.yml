@@ -22,11 +22,12 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 350
+    timeout-minutes: ${{ matrix.pair == 0 && 350 || 160 }}
     strategy:
       fail-fast: false
       matrix:
         workload: ["${{ inputs.workload || 'smart-enum-matched' }}"]
+        pair: ${{ fromJSON(inputs.workload == 'smart-enum-matched-incremental' && inputs.measure_incremental && '[1,2,3,4,5,6]' || '[0]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -47,7 +48,7 @@ jobs:
       - name: Measure complete parity-gated runs
         env:
           WORKLOAD: ${{ matrix.workload }}
-          MEASURE_INCREMENTAL: ${{ inputs.measure_incremental }}
+          PAIR: ${{ matrix.pair }}
         run: |
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
@@ -59,9 +60,11 @@ jobs:
           mode=measure
           if [[ "$WORKLOAD" == smart-enum-matched-incremental ]]; then
             scenario=incremental
-            if [[ "$MEASURE_INCREMENTAL" != true ]]; then
-              mode=compare
-            fi
+            mode=compare
+          fi
+          pair_args=()
+          if [[ "$PAIR" != 0 ]]; then
+            pair_args=(--pair-index "$PAIR")
           fi
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
@@ -69,18 +72,20 @@ jobs:
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py "$mode" "$WORKLOAD" \
               --checkout "$RUNNER_TEMP/smartenum" --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" \
               --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --pairs 5 --warmups 1 \
-              --scenario "$scenario" --timeout 7200 --output "$RUNNER_TEMP/matched"
+              --scenario "$scenario" --timeout 7200 --output "$RUNNER_TEMP/matched" "${pair_args[@]}"
           )
       - name: Save raw and reported outcome evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ matrix.workload }}
+          name: ${{ matrix.pair == 0 && matrix.workload || format('{0}-pair-{1}', matrix.workload, matrix.pair) }}
           path: |
             ${{ runner.temp }}/matched/*.json
             ${{ runner.temp }}/matched/pair-*/pair.json
             ${{ runner.temp }}/matched/pair-*/*/tool.log
             ${{ runner.temp }}/matched/pair-*/*/result.json
+            ${{ runner.temp }}/matched/pair-*/*/changed-sources.json
+            ${{ runner.temp }}/matched/pair-*/*/cache-inputs.json
             ${{ runner.temp }}/matched/pair-*/*/rmut.json
             ${{ runner.temp }}/matched/pair-*/*/stryker-config.json
             ${{ runner.temp }}/matched/pair-*/stryker/reports/mutation-report.json
@@ -90,3 +95,28 @@ jobs:
             ${{ runner.temp }}/matched/pair-*/*/fresh/tool.log
             ${{ runner.temp }}/matched/pair-*/*/fresh/*.json
             ${{ runner.temp }}/matched/pair-*/stryker/fresh/reports/mutation-report.json
+
+  aggregate-incremental:
+    needs: compare
+    if: ${{ always() && inputs.workload == 'smart-enum-matched-incremental' && inputs.measure_incremental }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        continue-on-error: true
+        with:
+          pattern: smart-enum-matched-incremental-pair-*
+          path: ${{ runner.temp }}/pair-artifacts
+      - name: Gate complete matched pairs
+        run: |
+          python3 -B benchmarks/aggregate_pairs.py "$RUNNER_TEMP/pair-artifacts" \
+            --output "$RUNNER_TEMP/incremental-summary.json"
+      - name: Save combined verdict
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: smart-enum-matched-incremental-summary
+          path: ${{ runner.temp }}/incremental-summary.json
