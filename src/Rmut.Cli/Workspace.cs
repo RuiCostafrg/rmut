@@ -12,10 +12,11 @@ internal sealed class Workspace : IDisposable
     public string SourceRoot { get; }
     public string Root { get; }
 
-    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false)
+    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null)
     {
         SourceRoot = sourceRoot;
-        Root = Directory.CreateTempSubdirectory("rmut-").FullName;
+        Root = destination ?? Directory.CreateTempSubdirectory("rmut-").FullName;
+        Directory.CreateDirectory(Root);
         try
         {
             if (Contains(SourceRoot, Root))

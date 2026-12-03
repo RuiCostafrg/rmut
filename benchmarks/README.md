@@ -434,3 +434,16 @@ the same input checks, build and test hooks, worker budgets, production
 patch, and independent fresh outcome comparison. Compare the candidate's
 baseline build phase with the sum of restore and build in the control.
 The hosted measurements are pending.
+
+### Persistent pre-test baseline checkpoint
+
+`incremental-switched-baseline-checkpoint` compares the opt-in
+`--baseline-checkpoint true` path with integrated restore using independent
+seeds. The experiment is limited to the audited Conformance project layout
+and an input manifest with no external declarations. The runner holds a
+lease on the cache directory, restores build outputs at their original
+absolute path, and uses fresh capture outputs with a content-stable target.
+It captures the original build before any tests or replay can write to it.
+The harness checks that production edits retain test compilation and
+test-only edits trigger a clean build. Both tools still run the original
+baseline and must agree with independent fresh outcomes.

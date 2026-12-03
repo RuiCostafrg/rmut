@@ -177,7 +177,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
-            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
+            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation", "--baseline-checkpoint"}
             if spec.get("verify_outcome_reuse"):
                 excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
@@ -243,7 +243,16 @@ def run_tool(tool, args, spec, run_dir):
                 subprocess.run(["git", "branch", "-f", "master", "HEAD"], cwd=workspace, check=True)
             if args.incremental_patch is not None:
                 subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=workspace, check=True)
+        interrupted_write = None
+        if tool == "rmut" and spec.get("verify_baseline_checkpoint") and not args.measure:
+            # Simulate a process interrupted after writing to the mutable workspace.
+            # The committed pre-test checkpoint remains available.
+            interrupted_write = run_dir / "outcomes.bin.build/work/interrupted-write"
+            interrupted_write.parent.mkdir(parents=True, exist_ok=True)
+            interrupted_write.write_text("uncommitted")
         sample, records = invoke(tool, args, spec, workspace, run_dir)
+        if interrupted_write is not None and interrupted_write.exists():
+            raise ValueError("Rmut retained an interrupted build workspace")
         result.update(sample)
         if args.scenario == "incremental":
             fresh_dir = run_dir / "fresh"
@@ -358,6 +367,13 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 r"(Original baseline restore|Original baseline build|Switched compiler invocation): ([0-9.]+) s", line))]
             if phases:
                 result["build_phase_seconds"] = {phase: float(seconds) for phase, seconds in phases}
+            if spec.get("verify_baseline_checkpoint") and not fresh:
+                restored = "Baseline checkpoint restored." in log
+                skipped = "Baseline test compilation skipped." in log
+                expected = not seed and (not args.incremental_patch or args.incremental_patch.name == "production.patch")
+                result["baseline_checkpoint"] = {"restored": restored, "test_compilation_skipped": skipped}
+                if (restored, skipped) != (expected, expected):
+                    raise ValueError(f"Unexpected baseline checkpoint behavior: {result['baseline_checkpoint']}")
             switched_times = [match.groups() for line in log
                               if (match := re.fullmatch(r"Switched (control|mutant) test: ([0-9.]+) s", line))]
             if switched_times:
@@ -533,7 +549,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-baseline-checkpoint"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
