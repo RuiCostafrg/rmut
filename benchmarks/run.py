@@ -105,7 +105,9 @@ def sample_memory(group, stream):
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            # Match the shell environment of the cgroup launcher, including PWD.
+            launcher = ["/bin/sh", "-c", 'exec "$@"', "attach-cgroup", *command]
+            with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
