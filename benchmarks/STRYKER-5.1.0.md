@@ -272,3 +272,35 @@ graph, including its test project, and the batch provenance records it.
 Compare this run separately from the original SDK-strict run before
 drawing conclusions about the 70 warning-only build failures. Neither
 report is a timing comparison.
+
+The warning-policy diagnostic at `f7a5790` reported all 5,315 edit
+identities in both the [stock Stryker reference](https://github.com/RuiCostafrg/rmut/actions/runs/47048663141#artifacts)
+and the [12 Rmut batches](https://github.com/RuiCostafrg/rmut/actions/runs/47048663148#artifacts).
+The differential fell from 149 to 80 raw disagreements. The
+completeness checks still failed because Stryker reported seven
+timeouts and Rmut reported nine. Seven timeout identities agree.
+The remaining differences were:
+
+| Stryker | Rmut | Edits |
+| --- | --- | ---: |
+| Compile error | Ignored | 30 |
+| Compile error | Killed | 19 |
+| Killed | Build failed | 18 |
+| Compile error | Survived | 5 |
+| Survived | Killed | 5 |
+| Survived | Build failed | 1 |
+| Ignored | Timeout | 1 |
+| Killed | Timeout | 1 |
+
+The exact line 74 string edit in `CollectionPropertyRule.cs` was killed
+in the strict Rmut batch and survived in the warning-policy batch.
+Stryker mutant 489 survived in both full references. In the [fresh-process
+probe](https://github.com/RuiCostafrg/rmut/actions/runs/47063164066#artifacts),
+both baselines passed and all eight mutant builds succeeded. The same
+accessor-cache `InvalidCastException` occurred in one of four strict
+trials and two of four warning-policy trials. The other trials passed.
+The raw test logs and TRX files preserve which upstream tests failed.
+The only Stryker result that changed across the two full references
+was the analogous line 87 string edit (mutant 491), from killed to
+survived. The probe establishes intermittent behavior under both build
+policies. These raw outcomes remain part of the equivalence assessment.
