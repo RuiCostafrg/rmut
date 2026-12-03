@@ -91,10 +91,13 @@ jobs:
           assert stryker["git_changed_files"] == 1
           diff = pair["differential"]
           assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"]
-          assert len(diff["outcome_mismatches"]) == 19 and sys.argv[2] == "1"
-          assert all(row["stryker"]["outcome"] == "ignored" and row["stryker"]["reason"] in {
-              "Removed by since filter", "Mutant not changed compared to target commit",
-          } for row in diff["outcome_mismatches"])
+          [survivor] = diff["outcome_mismatches"]
+          assert survivor["identity"][1] == 1848 and survivor["rmut"]["outcome"] == "survived"
+          assert survivor["stryker"] == {"outcome": "ignored", "reason": "Removed by since filter"}
+          assert sys.argv[2] == "1"
+          scope = survivor["identity"][0]
+          executed = [row for row in stryker["mutants"] if row["identity"][0] == scope and row["outcome"] == "killed"]
+          assert len(executed) == 18 and all(row["reason"] == "One or more covering tests changed" for row in executed)
           PY
             exit 0
           fi

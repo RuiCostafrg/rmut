@@ -486,8 +486,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 {
                     try
                     {
-                        coveringTests = AttributedCoverage.ReadMarkers(coveragePath, baselineTests);
-                        sharedCoverageTests = AttributedCoverage.SharedControl(coveringTests, baselineTests);
+                        if (AttributedCoverage.ReadHits(coveragePath) is { } hits)
+                        {
+                            coveringTests = AttributedCoverage.AttributeHits(hits, baselineTests);
+                            sharedCoverageTests = AttributedCoverage.SharedControl(coveringTests, baselineTests);
+                            if (sharedCoverageTests is not null)
+                                await RefineCoverageAsync(template, coveragePath, hits, sharedCoverageTests, cancellation);
+                        }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
@@ -563,6 +568,53 @@ internal sealed class EvaluationSession : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return null;
+        }
+    }
+
+    private async Task RefineCoverageAsync(Workspace template, string markerPath,
+        Dictionary<string, HashSet<string>> initialHits, IReadOnlyList<ExecutedTest> cohort, CancellationToken cancellation)
+    {
+        var candidates = initialHits.Where(pair => !coveringTests!.ContainsKey(pair.Key) &&
+            !pair.Value.Contains("static-initialization")).Select(pair => pair.Key).ToArray();
+        if (candidates.Length < 2)
+            return;
+
+        // An unattributed hit does not establish a test identity. Only refine it
+        // after independently running both sides of the same suite partition.
+        var names = cohort.Select(test => test.FilterName).ToHashSet(StringComparer.Ordinal);
+        var complement = baselineTests.Where(test => !names.Contains(test.FilterName)).ToArray();
+        Directory.Move(markerPath, $"{markerPath}-initial");
+        using var outsideWorkspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+        var observed = new List<ExecutedTest>();
+        var outside = await TestSwitchedAsync(template, outsideWorkspace, cancellation, executedTests: observed,
+            filter: AttributedCoverage.Filter(cohort, complement: true), coveragePhase: "coverage complement");
+        if (outside.Outcome != Outcome.Passed || !AttributedCoverage.SameTests(observed, complement) ||
+            AttributedCoverage.ReadHits(markerPath) is not { } outsideHits)
+            return;
+
+        if (Directory.Exists(markerPath))
+            Directory.Move(markerPath, $"{markerPath}-complement");
+        var bounded = candidates.Where(id => !outsideHits.ContainsKey(id)).ToArray();
+        if (bounded.Length == 0)
+            return;
+
+        using var insideWorkspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+        observed.Clear();
+        var filter = AttributedCoverage.Filter(cohort);
+        var inside = await TestSwitchedAsync(template, insideWorkspace, cancellation,
+            executedTests: observed, filter: filter, coveragePhase: "filtered control");
+        if (inside.Outcome != Outcome.Passed || !AttributedCoverage.SameTests(observed, cohort) ||
+            AttributedCoverage.ReadHits(markerPath) is not { } insideHits)
+            return;
+
+        validatedFilters[filter] = true;
+        foreach (var id in bounded)
+        {
+            if (insideHits.TryGetValue(id, out var hits) && !hits.Contains("static-initialization"))
+            {
+                coveringTests!.Add(id, cohort);
+                log?.Invoke($"Coverage cohort bounded {id} to {cohort.Count} tests.");
+            }
         }
     }
 
@@ -727,7 +779,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false, List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null)
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false, List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null,
+        string? coveragePhase = null)
     {
         var privateProject = workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)));
         var privateAssembly = switchedTestAssembly is null ? null :
@@ -748,14 +801,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var elapsed = Stopwatch.GetElapsedTime(started).TotalSeconds;
         if (coveragePath is not null)
         {
-            var phase = (filter is not null, selection?.Value) switch
+            var phase = coveragePhase ?? ((filter is not null, selection?.Value) switch
             {
                 (true, "off") => "filtered control",
                 (true, _) => "filtered mutant",
                 (false, null) => "coverage control",
                 (false, "off") => "fallback control",
                 _ => "full mutant",
-            };
+            });
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
         }
         var stage = selection is null ? "control" : "mutant";

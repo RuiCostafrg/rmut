@@ -223,13 +223,18 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     )
 
 
-def require_validator_inventory(tool, records, spec, *, allow_no_coverage):
+def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow_since_skip=False):
     counts = Counter(row["outcome"] for row in records.values())
     if counts == {"killed": 18, "survived": 1, "ignored": 3}:
         return
-    if tool == "stryker" and allow_no_coverage and counts == {"killed": 18, "noCoverage": 1, "ignored": 3}:
+    if tool == "stryker" and allow_no_coverage:
         survivor = (spec["mutation_file"], 1848, "\r\n\t\t_regexFunc = x => CreateRegex(expression(x), options);\r\n\t", "")
-        if records.get(survivor, {}).get("outcome") == "noCoverage":
+        outcome = records.get(survivor, {})
+        if counts == {"killed": 18, "noCoverage": 1, "ignored": 3} and outcome.get("outcome") == "noCoverage":
+            return
+        if allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
+            "outcome": "ignored", "reason": "Removed by since filter",
+        }:
             return
     raise ValueError(f"{tool} did not match the verified 22-edit validator inventory: {dict(counts)}")
 
@@ -463,6 +468,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     scope: sum(int(count) for count, phase in test_counts if phase == scope)
                     for scope in ("full", "attributed")
                 }
+                result["coverage_cohort_bounded"] = [
+                    {"mutant_id": mutant_id, "tests": int(count)}
+                    for mutant_id, count in re.findall(
+                        r"^Coverage cohort bounded ([A-Fa-f0-9]{64}) to (\d+) tests\.$", "\n".join(log), re.M)
+                ]
                 phases = re.findall(r"^Coverage test phase: (.+), ([0-9.]+) s\.$", "\n".join(log), re.M)
                 result["coverage_test_phases"] = {
                     phase: {"launches": sum(name == phase for name, _ in phases),
@@ -484,7 +494,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not fresh:
                     log = (directory / "tool.log").read_text().splitlines()
                     result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
-                    if not hits and (result["switched_mutants"] != 18 or log.count("Switched build ready.") != 1):
+                    if not hits and (result["switched_mutants"] != 19 or log.count("Switched build ready.") != 1):
                         raise ValueError("Expected a shared switched build for eligible all-operator edits")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
@@ -519,7 +529,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 } for row in records.values()
             )
             if not since_skips:
-                require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults)
+                require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults,
+                                            allow_since_skip=stock_incremental and not args.measure)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()

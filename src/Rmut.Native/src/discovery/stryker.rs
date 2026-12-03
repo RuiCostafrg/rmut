@@ -412,6 +412,29 @@ fn statement_switch(node: Node<'_>, source: &str, replacement: &str) -> Option<S
     })
 }
 
+// Copy the complete call so overload resolution and caller-argument
+// expressions see the same literal as in a fresh source rewrite.
+fn literal_argument_switch(node: Node<'_>, source: &str) -> Option<SwitchRange> {
+    let argument = node.parent().filter(|parent| parent.kind() == "argument")?;
+    let list = argument
+        .parent()
+        .filter(|parent| parent.kind() == "argument_list")?;
+    let invocation = list
+        .parent()
+        .filter(|parent| parent.kind() == "invocation_expression")?;
+    let statement = invocation
+        .parent()
+        .filter(|parent| parent.kind() == "expression_statement")?;
+    let text = &source[statement.byte_range()];
+    if text.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        || text.contains("//")
+        || text.contains("/*")
+    {
+        return None;
+    }
+    statement_switch(statement, source, ";")
+}
+
 fn string_member<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
     let receiver = node.child_by_field_name("expression")?;
     if receiver.kind() != "predefined_type" || &source[receiver.byte_range()] != "string" {
@@ -453,7 +476,13 @@ pub(super) fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec
                 .and_then(|condition| super::switch_range(condition, source))
         };
         edits.push(Edit {
-            switch: switch.or_else(|| statement_switch(node, source, &replacement)),
+            switch: switch
+                .or_else(|| statement_switch(node, source, &replacement))
+                .or_else(|| {
+                    (node.kind() == "string_literal")
+                        .then(|| literal_argument_switch(node, source))
+                        .flatten()
+                }),
             block: node.kind() == "block",
             block_epilogue: node.kind() == "block" && needs_block_epilogue(node, source),
             range,

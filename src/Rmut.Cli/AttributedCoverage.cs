@@ -25,7 +25,8 @@ internal static class AttributedCoverage
                 try
                 {
                     var name = FindTest();
-                    var key = name.Length == 0 ? "unattributed" : global::System.Convert.ToHexString(
+                    var key = name.Length == 0 ? "unattributed" : name == "static-initialization" ? name :
+                        global::System.Convert.ToHexString(
                         global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(name)));
                     var path = global::System.IO.Path.Combine(root, id, key);
                     if (Recorded.TryAdd(path, 0))
@@ -45,8 +46,8 @@ internal static class AttributedCoverage
                 foreach (var frame in new global::System.Diagnostics.StackTrace().GetFrames())
                 {
                     var method = frame.GetMethod();
-                    if (method is { IsConstructor: true, IsStatic: true })
-                        return string.Empty;
+                    if (method?.Name == ".cctor")
+                        return "static-initialization";
                     var declaring = method?.DeclaringType;
                     if (method is null || declaring is null || declaring.Assembly.GetName().Name != {{JsonSerializer.Serialize(testAssembly)}})
                         continue;
@@ -117,9 +118,10 @@ internal static class AttributedCoverage
         return observed.Count == expected.Count && Ordered(observed).SequenceEqual(Ordered(expected));
     }
 
-    internal static string Filter(IEnumerable<ExecutedTest> tests) => string.Join('|',
-        tests.Select(test => test.FilterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
-            .Select(name => $"FullyQualifiedName={name}"));
+    internal static string Filter(IEnumerable<ExecutedTest> tests, bool complement = false) =>
+        string.Join(complement ? '&' : '|', tests.Select(test => test.FilterName)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+            .Select(name => $"FullyQualifiedName{(complement ? "!=" : "=")}{name}"));
 
     internal static IReadOnlyList<ExecutedTest>? SharedControl(
         IReadOnlyDictionary<string, IReadOnlyList<ExecutedTest>> covering, IReadOnlyList<ExecutedTest> baseline)
@@ -135,26 +137,39 @@ internal static class AttributedCoverage
         return cohort.Length < baseline.Count && cohort.Length <= 2 * largest ? cohort : null;
     }
 
-    internal static Dictionary<string, IReadOnlyList<ExecutedTest>> ReadMarkers(
-        string markerPath, IReadOnlyList<ExecutedTest> baseline)
+    internal static Dictionary<string, HashSet<string>>? ReadHits(string markerPath)
     {
-        var result = new Dictionary<string, IReadOnlyList<ExecutedTest>>(StringComparer.Ordinal);
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var root = new DirectoryInfo(markerPath);
         if (!root.Exists)
             return result;
-        var mutants = root.GetFileSystemInfos();
-        if (mutants.Any(entry => !IsMarker(entry)))
-            return result;
+        foreach (var mutant in root.GetFileSystemInfos())
+        {
+            if (!IsMarker(mutant))
+                return null;
+            var hits = ((DirectoryInfo)mutant).GetFileSystemInfos();
+            if (hits.Length == 0 || hits.Any(hit => !IsMarker(hit) &&
+                (hit is not DirectoryInfo || (hit.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    hit.Name is not ("unattributed" or "static-initialization"))))
+                return null;
+            result.Add(mutant.Name, hits.Select(hit => hit.Name).ToHashSet(StringComparer.Ordinal));
+        }
+        return result;
+    }
+
+    internal static Dictionary<string, IReadOnlyList<ExecutedTest>> AttributeHits(
+        Dictionary<string, HashSet<string>> hitsByMutant, IReadOnlyList<ExecutedTest> baseline)
+    {
+        var result = new Dictionary<string, IReadOnlyList<ExecutedTest>>(StringComparer.Ordinal);
         var tests = baseline.Where(test => test.FilterName is not null).ToLookup(
             test => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(test.FilterName!))), StringComparer.Ordinal);
-        foreach (var mutant in mutants.Cast<DirectoryInfo>())
+        foreach (var (mutant, hits) in hitsByMutant)
         {
-            var hits = mutant.GetFileSystemInfos();
-            if (hits.Length == 0 || hits.Any(hit => !IsMarker(hit) || !tests.Contains(hit.Name)))
+            if (hits.Any(hit => !tests.Contains(hit)))
                 continue;
-            var covered = hits.SelectMany(hit => tests[hit.Name]).ToArray();
+            var covered = hits.SelectMany(hit => tests[hit]).ToArray();
             if (covered.Length < baseline.Count)
-                result.Add(mutant.Name, covered);
+                result.Add(mutant, covered);
         }
         return result;
     }
