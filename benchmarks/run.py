@@ -216,6 +216,13 @@ def run_tool(tool, args, spec, run_dir):
                 raise ValueError("Rmut seed did not create an independent verified cache")
             patch = args.manifest.resolve().parent / spec["incremental_patch"]
             subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+            changed = subprocess.check_output(
+                ["git", "diff", "--name-only", "-z", "HEAD"], cwd=workspace, text=True).split("\0")[:-1]
+            if len(changed) != 1 or not changed[0].endswith(".cs"):
+                raise ValueError("The production edit must change one tracked C# source file")
+            result["changed_sources"] = changed
+            if tool == "rmut":
+                write_json(run_dir / "changed-sources.json", changed)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
         if spec.get("reported_outcomes") and not matches_authored_inputs(workspace, authored):
@@ -230,12 +237,16 @@ def run_tool(tool, args, spec, run_dir):
             control, control_records = invoke(tool, args, spec, control_workspace, control_dir, fresh=True)
             result["fresh"] = control
             result["fresh_differential"] = differential(control_records, records)
-            if control.get("error") or any(result["fresh_differential"].values()):
-                raise ValueError(f"{tool} incremental outcomes differ from its independent fresh control")
+            expected = since_projection(control_records, result["changed_sources"])
+            result["selected_control_differential"] = differential(expected, records)
+            if control.get("error") or differential(control_records, control_records)["unfinished"] or any(
+                result["selected_control_differential"].values()
+            ):
+                raise ValueError(f"{tool} outcomes differ from its fresh control after changed-source selection")
             if not matches_authored_inputs(control_workspace, authored):
                 raise ValueError("Fresh control altered authored inputs.")
             if tool == "stryker":
-                if not sample["baseline_loaded"] or sample["git_changed_files"] != 1:
+                if not sample["baseline_loaded"] or sample["git_changed_files"] != 1 or sample["reused_outcomes"]:
                     raise ValueError("Stryker did not load the independent baseline with one changed file")
                 if control["baseline_loaded"] or control["reused_outcomes"]:
                     raise ValueError("Stryker fresh control unexpectedly reused a baseline")
@@ -243,8 +254,17 @@ def run_tool(tool, args, spec, run_dir):
                 if sample["mutant_ids"] != control["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between incremental and fresh controls")
                 result["fresh_raw_differential"] = raw_control_differential(control, sample)
-                if any(result["fresh_raw_differential"].values()):
-                    raise ValueError("Rmut raw incremental outcomes differ from its fresh control")
+                result["selected_raw_differential"] = raw_control_differential(
+                    control, sample, selected_paths=result["changed_sources"])
+                if any(result["selected_raw_differential"].values()):
+                    raise ValueError("Rmut raw outcomes differ from its fresh control on changed sources")
+                raw = raw_records(sample)
+                result["not_run_outside_changed_sources"] = sum(row["outcome"] == "notRun" for row in raw.values())
+                if (not result["not_run_outside_changed_sources"] or any(
+                    row["outcome"] not in {"notRun", "buildFailed"}
+                    for key, row in raw.items() if key[0] not in result["changed_sources"]
+                )):
+                    raise ValueError("Rmut did not limit mutant tests to the changed source file")
                 if sample["cache_state"] != "invalidated" or sample["reused_outcomes"]:
                     raise ValueError("Rmut did not invalidate its cache after the production edit")
                 if control["cache_state"] is not None or control["reused_outcomes"]:
@@ -279,8 +299,18 @@ def outcome_agreement(reference, candidate):
     }
 
 
-def raw_control_differential(control, sample):
-    raw = differential(raw_records(control), raw_records(sample))
+def since_projection(records, changed_sources):
+    return {key: row if key[0] in changed_sources or row["outcome"] == "buildFailed"
+            else {"outcome": "ignored", "reason": "Removed by since filter"}
+            for key, row in records.items()}
+
+
+def raw_control_differential(control, sample, selected_paths=None):
+    raw = differential(*(
+        {key: value for key, value in raw_records(result).items()
+         if selected_paths is None or key[0] in selected_paths}
+        for result in (control, sample)
+    ))
     for label, result in (("stryker", control), ("rmut", sample)):
         reported = {tuple(row["identity"]): row["outcome"] for row in result["mutants"]}
         crashes = {tuple(row["identity"]) for row in result["raw_mutants"]
@@ -326,7 +356,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 raw = rmut_records(data, workspace)
                 result["raw_mutants"] = [{"identity": list(key), **value} for key, value in sorted(raw.items())]
                 if args.scenario == "incremental":
-                    if "Switched batch completed with 2 workers." not in log:
+                    if (seed or fresh) and "Switched batch completed with 2 workers." not in log:
                         raise ValueError("Rmut did not confirm the two-worker budget")
                     state = re.search(r"^Outcome cache: (empty|matched|invalidated|unreadable)\.$", log, re.M)
                     result["mutant_ids"] = sorted(mutant["id"] for mutant in data["mutants"])
@@ -339,7 +369,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
                     and "[" in line for line in log.splitlines()
                 )
-                if not result["switched_mutants"] or not result["required_classification_builds"]:
+                scoped = args.scenario == "incremental" and not seed and not fresh
+                if (not scoped and not result["switched_mutants"]) or not result["required_classification_builds"]:
                     raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:
                 log = (directory / "tool.log").read_text()
@@ -566,6 +597,12 @@ def main():
             }
         if args.scenario == "incremental":
             pair["reused_outcomes"] = {tool: samples[tool].get("reused_outcomes") for tool in TOOLS}
+            if all("fresh" in samples[tool] and "mutants" in samples[tool]["fresh"] for tool in TOOLS):
+                fresh_reports = [{tuple(row["identity"]): row for row in samples[tool]["fresh"]["mutants"]}
+                                 for tool in TOOLS]
+                pair["fresh_control_differential"] = differential(*fresh_reports)
+                pair["equivalent"] = same = (same and not any(pair["fresh_control_differential"].values())
+                    and samples["stryker"]["changed_sources"] == samples["rmut"]["changed_sources"])
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:

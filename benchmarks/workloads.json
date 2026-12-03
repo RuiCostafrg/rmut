@@ -213,7 +213,9 @@
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
-      "{run_dir}/cache-inputs.json"
+      "{run_dir}/cache-inputs.json",
+      "--changed-source-list",
+      "{run_dir}/changed-sources.json"
     ],
     "stryker_config": {
       "target-framework": "net10.0",

@@ -31,7 +31,7 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files, string? FirstMutant) : Request;
     private sealed record EvaluateSwitched(string[] Ids) : Request;
     private sealed record CompileBlockProbe(int Index, string Content) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource) : Request;
+    private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
     private sealed class OutcomeInputsChanged : IOException;
@@ -170,13 +170,13 @@ internal static class NativeRunner
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        var cacheKey = session.OutcomeCache is null ? null :
+                        var cacheKey = session.OutcomeCache is null || evaluation.CompileOnly ? null :
                             $"{evaluation.Index}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evaluation.MutatedSource)))}";
                         var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
                         if (fresh is null)
                         {
                             fresh = await session.EvaluateMutantAsync(
-                                evaluation.Index, evaluation.MutatedSource, cancellation);
+                                evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly);
                             if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
                                 log(freshBuildDiagnostic);
                         }

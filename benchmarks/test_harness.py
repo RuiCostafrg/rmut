@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, outcome_agreement, raw_control_differential, summarize
+from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize
 
 
 class DifferentialTests(unittest.TestCase):
@@ -36,6 +36,18 @@ class DifferentialTests(unittest.TestCase):
             candidate = rmut_records(rmut, root)
         self.assertEqual(len(reference), 2)
         self.assertFalse(any(differential(reference, candidate).values()))
+
+    def test_since_selection_keeps_failed_compilations_and_changed_file_outcomes(self):
+        changed = ("Edited.cs", 1, "x", "y")
+        unchanged = ("Other.cs", 1, "x", "y")
+        invalid = ("Other.cs", 2, "x", "y")
+        fresh = {changed: {"outcome": "killed"}, unchanged: {"outcome": "survived"},
+                 invalid: {"outcome": "buildFailed"}}
+        self.assertEqual(since_projection(fresh, ["Edited.cs"]), {
+            changed: fresh[changed],
+            unchanged: {"outcome": "ignored", "reason": "Removed by since filter"},
+            invalid: fresh[invalid],
+        })
 
     def test_outcome_agreement_counts_every_shared_transition_and_missing_edit(self):
         stock = {1: {"outcome": "ignored"}, 2: {"outcome": "killed"}, 3: {"outcome": "survived"}}

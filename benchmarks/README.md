@@ -74,13 +74,17 @@ installed tool independently, apply the same production patch once to each
 seeded checkout, then measure the second invocation. Each tool also runs an
 untimed, cache-free control from separately extracted edited inputs. The
 harness checks all 396 edit identities and reported outcomes against the
-controls and the other tool. Rmut raw outcomes are checked against its own
-fresh control. A reported timeout backed by an explicit test-host crash stays
-visible in the raw evidence.
+other tool and against the changed-source selection applied to each full
+control. Rmut preserves compilation failures outside the changed source and
+marks compile-only successes as ignored, with raw outcome `notRun`. Raw
+outcome parity is required for edits in the changed source. A reported timeout
+backed by an explicit test-host crash stays visible in the raw evidence.
 
 Stryker uses the Disk baseline, a local Git target and two test sessions.
 The harness checks that Stryker loaded its own baseline and detected one
-changed file. Rmut uses two switched workers and enables its opt-in
+changed file. The harness independently derives the same path from each
+seeded Git checkout. Rmut uses the same worker limit, with actual switched
+execution counts recorded separately. It enables its opt-in
 `--outcome-cache` and `--cache-inputs` options. Its cache fingerprints the
 entire authored workspace and dependencies. A production source edit
 invalidates cached isolated test outcomes. The harness requires an existing
@@ -102,8 +106,8 @@ make missing edits visible.
 In the original and edited-clean hosted artifacts, all six pairs in each
 scenario matched 298 of 396 raw outcomes and all 396 reported outcomes.
 The seeded trial on `6826841` verified Rmut cache invalidation with zero
-hits and complete raw and reported agreement with its fresh control.
-Stryker loaded its own baseline and found one changed file, but reused no
+hits and complete raw and reported agreement with its fresh control before
+Rmut adopted changed-source selection. Stryker loaded its own baseline and found one changed file, but reused no
 outcomes. Its since filter reported 275 edits as ignored that its fresh
 control reported as killed (83), survived (191), or timed out (1).
 The seeded comparison failed the outcome gate.

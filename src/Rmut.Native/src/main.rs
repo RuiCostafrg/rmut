@@ -18,6 +18,7 @@ enum Outcome {
     RunnerError,
     Ignored,
     HostCrashed,
+    NotRun,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -30,6 +31,7 @@ struct RunResult {
 struct Source {
     path: String,
     content: String,
+    selected: bool,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +104,7 @@ enum Request<'a> {
     Evaluate {
         index: usize,
         mutated_source: String,
+        compile_only: bool,
     },
     Log {
         text: String,
@@ -351,7 +354,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             let first = if sources.switched_workers == 2 {
                 candidates
                     .iter()
-                    .flat_map(|file| &file.mutations)
+                    .zip(&sources.paths)
+                    .filter(|(_, source)| source.selected)
+                    .flat_map(|(file, _)| &file.mutations)
                     .find(|mutant| mutant.can_switch())
                     .map(|mutant| mutant.id.as_str())
             } else {
@@ -471,7 +476,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         let ids: Vec<_> = batch
             .iter()
             .flatten()
-            .filter(|(_, _, mutant)| switched && !is_first && mutant.can_switch())
+            .filter(|(_, source, mutant)| {
+                source.selected && switched && !is_first && mutant.can_switch()
+            })
             .map(|(_, _, mutant)| mutant.id.as_str())
             .collect();
         let count = ids.len();
@@ -493,7 +500,14 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 first_mutant = None;
                 first_result.take()
             } else if switched && mutant.can_switch() {
-                switched_results.next().flatten()
+                if source.selected {
+                    switched_results.next().flatten()
+                } else {
+                    Some(RunResult {
+                        outcome: Outcome::Passed,
+                        details: None,
+                    })
+                }
             } else {
                 None
             };
@@ -508,13 +522,19 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                         } else {
                             "switched test returned no usable outcome"
                         };
+                        let phase = if source.selected {
+                            "Fresh fallback"
+                        } else {
+                            "Fresh classification"
+                        };
                         host.send(Request::Log {
-                            text: format!("Fresh fallback {}: {reason}", mutant.id),
+                            text: format!("{phase} {}: {reason}", mutant.id),
                         })?;
                     }
                     host.call(Request::Evaluate {
                         index,
                         mutated_source: mutant.apply(&source.content),
+                        compile_only: !source.selected,
                     })?
                 }
             };
@@ -531,6 +551,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     let repaired: RunResult = host.call(Request::Evaluate {
                         index,
                         mutated_source: content,
+                        compile_only: !source.selected,
                     })?;
                     log_result(
                         host,
@@ -548,10 +569,20 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 raw_outcome = Some(result.outcome);
                 result.outcome = reported;
             }
+            let logged_outcome = result.outcome;
             result.outcome = match result.outcome {
                 Outcome::Passed => Outcome::Survived,
                 Outcome::TestFailed => Outcome::Killed,
                 outcome => outcome,
+            };
+            let details = result.details.take();
+            let logged = RunResult {
+                outcome: if source.selected {
+                    result.outcome
+                } else {
+                    logged_outcome
+                },
+                details,
             };
             log_result(
                 host,
@@ -559,8 +590,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     "{} {}:{} {} → {}",
                     mutant.id, source.path, mutant.line, mutant.original, mutant.replacement
                 ),
-                &result,
+                &logged,
             )?;
+            result.details = logged.details;
             report.mutants.push(MutantResult {
                 id: mutant.id.clone(),
                 path: source.path.clone(),
@@ -631,6 +663,30 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 compiled,
                 uncertain,
             );
+        }
+        if !source.selected {
+            for result in &mut report.mutants[first..end] {
+                if matches!(
+                    result.result.outcome,
+                    Outcome::Killed | Outcome::Survived | Outcome::Ignored
+                ) {
+                    if !matches!(result.raw_outcome, Some(Outcome::BuildFailed)) {
+                        result.raw_outcome = Some(Outcome::NotRun);
+                        result.raw_details = None;
+                    }
+                    result.result = RunResult {
+                        outcome: Outcome::Ignored,
+                        details: Some("Removed by since filter".to_owned()),
+                    };
+                } else if matches!(
+                    result.raw_outcome,
+                    Some(Outcome::Killed | Outcome::Survived)
+                ) {
+                    // A compile-only success was used as the witness for a compatibility probe.
+                    result.raw_outcome = Some(Outcome::NotRun);
+                    result.raw_details = None;
+                }
+            }
         }
         first = end;
     }

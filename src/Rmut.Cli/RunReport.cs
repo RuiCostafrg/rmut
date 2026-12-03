@@ -4,7 +4,7 @@ namespace Rmut.Cli;
 
 internal enum Outcome
 {
-    Passed, TestFailed, Killed, Survived, BuildFailed, TimedOut, RunnerError, Ignored, HostCrashed
+    Passed, TestFailed, Killed, Survived, BuildFailed, TimedOut, RunnerError, Ignored, HostCrashed, NotRun
 }
 
 internal sealed record RunResult(Outcome Outcome, string? Details = null);
