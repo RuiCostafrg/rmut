@@ -45,7 +45,7 @@ jobs:
           sudo mkdir "$parent/harness"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
-            sudo sh -c 'printf "%s" "$$" > "$1/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
               --checkout "$RUNNER_TEMP/smartenum" --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" \
               --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --pairs 5 --warmups 1 \
