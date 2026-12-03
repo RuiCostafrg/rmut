@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Rmut.Cli;
 
@@ -23,6 +24,9 @@ internal sealed class EvaluationSession : IDisposable
     private readonly List<string> originals = [];
     private readonly string? selector;
     private Workspace? switchedWorkspace;
+    private CSharpParseOptions? parseOptions;
+    private readonly bool useStrykerGetterReturns =
+        Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_GETTER_RETURNS") == "1";
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
     {
@@ -61,7 +65,8 @@ internal sealed class EvaluationSession : IDisposable
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
-        var (result, paths, parseOptions) = await DiscoverSourcesAsync(cancellation);
+        var (result, paths, options) = await DiscoverSourcesAsync(cancellation);
+        parseOptions = options;
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -96,13 +101,65 @@ internal sealed class EvaluationSession : IDisposable
         try
         {
             using var workspace = new Workspace(root, cancellation);
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return await EvaluateAsync(workspace.Map(testProject), cancellation);
+            var path = workspace.Map(originals[index]);
+            var original = useStrykerGetterReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
+            await File.WriteAllTextAsync(path, mutatedSource, cancellation);
+            var test = workspace.Map(testProject);
+            var direct = await EvaluateAsync(test, cancellation);
+            if (original is null || direct.Outcome != Outcome.BuildFailed ||
+                direct.Details?.Contains("error CS0161:", StringComparison.Ordinal) != true)
+                return direct;
+
+            var completed = CompleteDeletedGetterBranch(original, mutatedSource, cancellation);
+            if (completed == mutatedSource)
+                return direct;
+
+            await File.WriteAllTextAsync(path, completed, cancellation);
+            var instrumented = await EvaluateAsync(test, cancellation);
+            return instrumented with
+            {
+                Details = $"Stryker getter fallback applied after direct build failed.\n{direct.Details}\n{instrumented.Details}"
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return new RunResult(Outcome.RunnerError, ex.Message);
         }
+    }
+
+    private string CompleteDeletedGetterBranch(string original, string mutant, CancellationToken cancellation)
+    {
+        var deleted = original.Length - mutant.Length;
+        if (deleted <= 0)
+            return mutant;
+
+        var start = 0;
+        while (start < mutant.Length && original[start] == mutant[start])
+            start++;
+
+        if (!original.AsSpan(start + deleted).SequenceEqual(mutant.AsSpan(start)))
+            return mutant;
+
+        // Only handle deletions within
+        // a getter whose original control flow returned or threw on every branch.
+        var root = CSharpSyntaxTree.ParseText(original, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
+        var getter = root.FindToken(start).Parent?.AncestorsAndSelf().OfType<AccessorDeclarationSyntax>().FirstOrDefault();
+        if (getter is null || getter.Kind() != SyntaxKind.GetAccessorDeclaration ||
+            getter.Body is not { Statements.Count: > 0 } body || body.Statements.Last() is not IfStatementSyntax ||
+            start < body.OpenBraceToken.Span.End || start + deleted > body.CloseBraceToken.SpanStart)
+            return mutant;
+
+        var statements = body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax);
+        if (!statements.OfType<ReturnStatementSyntax>().Any() || statements.OfType<YieldStatementSyntax>().Any())
+            return mutant;
+
+        var updated = CSharpSyntaxTree.ParseText(mutant, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
+        var changedGetter = updated.FindToken(getter.Keyword.SpanStart).Parent as AccessorDeclarationSyntax;
+        if (changedGetter?.Body is not { } changedBody || changedBody.CloseBraceToken.IsMissing ||
+            changedBody.CloseBraceToken.SpanStart != body.CloseBraceToken.SpanStart - deleted)
+            return mutant;
+
+        return mutant.Insert(changedBody.CloseBraceToken.SpanStart, "return default!; ");
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
