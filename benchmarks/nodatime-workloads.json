@@ -31,7 +31,9 @@
       "--switched-workers",
       "1",
       "--relational-operators",
-      "boundary-and-reversal"
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
     ],
     "stryker_config": {
       "mutate": [
@@ -47,7 +49,8 @@
       "Linq method mutation (Count() to Sum())"
     ],
     "require_switched": true,
-    "require_msbuild_project_switch": true
+    "require_msbuild_project_switch": true,
+    "require_reused_project_build": true
   },
   "incremental-nodatime-tokens": {
     "repository": "https://github.com/nodatime/nodatime.git",
@@ -85,7 +88,9 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--relational-operators",
-      "boundary-and-reversal"
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
     ],
     "stryker_config": {
       "mutate": [
@@ -127,7 +132,9 @@
       "--cache-inputs",
       "{workspace}/cache-inputs.json",
       "--relational-operators",
-      "boundary-and-reversal"
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
     ],
     "stryker_seed_config": {
       "mutate": [
@@ -162,6 +169,7 @@
       "Linq method mutation (Count() to Sum())"
     ],
     "require_switched": true,
-    "require_msbuild_project_switch": true
+    "require_msbuild_project_switch": true,
+    "require_reused_project_build": true
   }
 }

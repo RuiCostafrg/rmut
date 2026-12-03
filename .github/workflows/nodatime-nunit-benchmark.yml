@@ -100,6 +100,20 @@ jobs:
           if not durations:
               raise SystemExit("No complete testhost process captured")
           (report / "testhost-wall.json").write_text(json.dumps(durations, indent=2) + "\n")
+          log = (report / "parity/pair-01/rmut/tool.log").read_text()
+          sections = re.split(r"^Profile (Original|Switched) MSBuild: ([0-9.]+) s$", log, flags=re.M)
+          builds = {}
+          for phase, wall, output in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
+              calls = re.search(r"^\s*\d+ ms\s+Csc\s+(\d+) calls?$", output, re.M)
+              products = re.findall(r'\bcsc\.dll\b[^\n]*?\s/out:"?([^\s"]+)', output)
+              builds[phase.lower()] = {
+                  "wall_seconds": float(wall),
+                  "csc_calls": int(calls[1]) if calls else 0,
+                  "compiler_outputs": [Path(product).name for product in products],
+              }
+          if set(builds) != {"original", "switched"} or any(not row["csc_calls"] for row in builds.values()):
+              raise SystemExit("Missing original or switched Csc evidence")
+          (report / "compiler-builds.json").write_text(json.dumps(builds, indent=2) + "\n")
           PY
           parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
