@@ -2,7 +2,7 @@
 """Compare launcher overhead on the pinned full test assembly outside timed mutation pairs."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import re
@@ -31,10 +31,16 @@ def sample(mode, directory, assembly, sdk, *, trace):
         diag_option = [f"--diag:{diag}"]
     if trace:
         cmd.extend(diag_option)
-    epoch = time.time()
     start = time.monotonic()
-    with (directory / "tool.log").open("w") as log:
-        subprocess.run(cmd, cwd=assembly.parent, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=60, check=True)
+    with (directory / "tool.log").open("w") as log, subprocess.Popen(
+        cmd, cwd=assembly.parent, env=env, stdout=log, stderr=subprocess.STDOUT
+    ) as process:
+        try:
+            if process.wait(timeout=60) != 0:
+                raise subprocess.CalledProcessError(process.returncode, cmd)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            raise
     wall = time.monotonic() - start
     trx = ET.parse(directory / "cases.trx")
     cases = sorted((row.attrib["testId"], row.attrib["outcome"])
@@ -46,13 +52,17 @@ def sample(mode, directory, assembly, sdk, *, trace):
         host_logs = list(directory.glob("vstest.host.*.log"))
         if len(host_logs) != 1:
             raise ValueError("Expected one fresh testhost diagnostic log")
-        for key, path in (("console_start", diag), ("host_start", host_logs[0])):
+        def first_event(path):
             line = path.read_text().splitlines()[0]
-            match = re.search(r"(\d{4}/\d{2}/\d{2}, \d{2}:\d{2}:\d{2}\.\d+)", line)
-            if match:
-                stamp = datetime.strptime(match[1], "%Y/%m/%d, %H:%M:%S.%f").replace(tzinfo=timezone.utc)
-                timing[f"{key}_seconds"] = stamp.timestamp() - epoch
-        timing["testhost_pid"] = int(host_logs[0].read_text().splitlines()[0].split(",")[0].rsplit(" ", 1)[-1])
+            match = re.search(r": (\d+), \d+, (\d{4}/\d{2}/\d{2}, \d{2}:\d{2}:\d{2}\.\d+)", line)
+            if match is None:
+                raise ValueError(f"Unrecognized VSTest trace header: {path}")
+            return int(match[1]), datetime.strptime(match[2], "%Y/%m/%d, %H:%M:%S.%f")
+
+        console_pid, console_start = first_event(diag)
+        testhost_pid, host_start = first_event(host_logs[0])
+        timing.update(command_pid=process.pid, console_pid=console_pid, testhost_pid=testhost_pid,
+                      console_to_testhost_seconds=(host_start - console_start).total_seconds())
     return timing
 
 
