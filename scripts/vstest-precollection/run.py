@@ -10,6 +10,8 @@ import shutil
 import subprocess
 import sys
 
+RUNS_PER_LANE = 9
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 from run import ENV, execute, extract_source, preflight, write_json  # noqa: E402
@@ -25,7 +27,7 @@ def drive(output, helper, console, baseline, mutant, mode, trace):
             with (evidence / "controller.log").open("w") as log:
                 subprocess.run(
                     ["dotnet", str(helper), str(console), mode, str(baseline), str(output / f"lane-{index}"),
-                     str(evidence), str(mutant), "trace" if trace else "untraced"],
+                     str(evidence), str(mutant), "trace" if trace else "untraced", str(RUNS_PER_LANE)],
                     cwd=baseline, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=120, check=True,
                 )
         list(workers.map(lane, range(2)))
@@ -35,7 +37,7 @@ def launch_cases(output, mode, traced):
     expected = None
     pids = set()
     for worker in sorted(output.glob("worker-*")):
-        runs = [json.loads((worker / f"{index}.json").read_text()) for index in range(3)]
+        runs = [json.loads((worker / f"{index}.json").read_text()) for index in range(RUNS_PER_LANE)]
         cases = [run["actual"] for run in runs]
         if expected is not None and cases != expected:
             raise ValueError("Worker results differ")

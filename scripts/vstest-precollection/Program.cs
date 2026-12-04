@@ -9,6 +9,7 @@ using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
 var (console, mode, built, lane, evidence) = (args[0], args[1], args[2], args[3], args[4]);
 var mutantBuild = args[5];
 var traced = args[6] == "trace";
+var runsPerLane = int.Parse(args[7]);
 const string assembly = "FluentValidation.Tests.dll";
 const string testClass = "FluentValidation.Tests.RegularExpressionValidatorTests.";
 var source = Path.Combine(lane, assembly);
@@ -43,9 +44,10 @@ try
     }
 
     var pids = new HashSet<int>();
-    for (var index = 0; index < 3; index++)
+    for (var index = 0; index < runsPerLane; index++)
     {
-        CopyBuild(index == 1 ? mutantBuild : built);
+        var mutated = index > 0 && index < runsPerLane - 1;
+        CopyBuild(mutated ? mutantBuild : built);
         var token = Guid.NewGuid().ToString("N");
         var marker = Path.Combine(lane, "isolation.log");
         var results = Path.Combine(lane, "results");
@@ -90,7 +92,7 @@ try
             outcome = (string)node.Attribute("outcome")!
         }).OrderBy(test => test.id).ToArray();
         if (actual.Length != 15 || actual.Any(test => test.outcome is not ("Passed" or "Failed")) ||
-            (actual.Any(test => test.outcome == "Failed") != (index == 1)) ||
+            (actual.Any(test => test.outcome == "Failed") != mutated) ||
             (mode == "case" && !actual.Select(test => test.id).ToHashSet().SetEquals(cases.Select(test => test.Id))))
             throw new InvalidOperationException("The TRX test identities or outcomes differ from the selected cases.");
         File.WriteAllText(Path.Combine(evidence, $"{index}.json"),
