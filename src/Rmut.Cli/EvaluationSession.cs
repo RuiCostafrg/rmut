@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -38,6 +39,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
     public string? FreshBuildDiagnostic { get; private set; }
+    private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
+
+    public void RecordPhase(string phase, long started)
+    {
+        if (changedSources is null)
+            return;
+
+        var prior = phaseTimings.GetValueOrDefault(phase);
+        phaseTimings[phase] = (prior.Count + 1, prior.Elapsed + Stopwatch.GetElapsedTime(started));
+    }
+
+    public IEnumerable<string> PhaseTimings => phaseTimings.Select(entry =>
+        FormattableString.Invariant($"Incremental phase {entry.Key}: {entry.Value.Count} calls, {entry.Value.Elapsed.TotalSeconds:F3} elapsed seconds."));
+
     private readonly List<string> originals = [];
     private readonly string? selector;
     private readonly bool strykerDiscovery;
@@ -273,7 +288,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (initializeFreshBuild)
             {
                 initializeFreshBuild = false;
-                freshBuildSnapshot = await SeedFreshBuildAsync(cancellation);
+                var seedStarted = Stopwatch.GetTimestamp();
+                freshBuildSnapshot = await SeedFreshBuildAsync(compileOnly || changedSources is not null, cancellation);
+                RecordPhase("snapshot seed", seedStarted);
             }
             if (freshBuildSnapshot is { } snapshot)
             {
@@ -284,8 +301,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             using var workspace = new Workspace(root, cancellation);
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return compileOnly ? await BuildAsync(workspace.Map(testProject), cancellation)
+            var cleanStarted = Stopwatch.GetTimestamp();
+            var clean = compileOnly ? await BuildAsync(workspace.Map(testProject), cancellation)
                 : await EvaluateAsync(workspace.Map(testProject), cancellation);
+            RecordPhase(compileOnly ? "clean classification" : "clean selected evaluation", cleanStarted);
+            return clean;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -293,7 +313,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(CancellationToken cancellation)
+    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(bool captureCompileOnly, CancellationToken cancellation)
     {
         Workspace? workspace = null;
         try
@@ -324,7 +344,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 FreshBuildDiagnostic = "Fresh incremental build skipped: unverified SDK paths or hooks.";
                 return null;
             }
-            var build = await BuildAsync(privateTest, cancellation);
+            char[] unsafePropertyCharacters = [';', '\'', '$', '%'];
+            using var capture = captureCompileOnly && useFreshCompilerServer &&
+                privateProject.IndexOfAny(unsafePropertyCharacters) < 0 && privateTest.IndexOfAny(unsafePropertyCharacters) < 0
+                ? CompilerReplay.CaptureFreshBuild(privateProject, privateTest) : null;
+            var build = await BuildAsync(privateTest, cancellation, capture: capture);
+            if (build.Outcome != Outcome.Passed && capture is not null)
+            {
+                workspace.Dispose();
+                workspace = new Workspace(root, cancellation);
+                privateProject = workspace.Map(project);
+                privateTest = workspace.Map(testProject);
+                build = await BuildAsync(privateTest, cancellation);
+            }
             if (build.Outcome != Outcome.Passed ||
                 !fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(workspace.Root, cancellation)))
                 return null;
@@ -352,8 +384,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
+            var compilation = capture is null ? null :
+                await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
-                dependencies, packageFiles);
+                dependencies, packageFiles) { Compilation = compilation };
             freshCompilerServer = useFreshCompilerServer ? sdk : null;
             workspace = null;
             FreshBuildDiagnostic = null;
@@ -380,7 +414,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var privateProject = workspace.Map(project);
             var privateTest = workspace.Map(testProject);
             var compiler = freshCompilerServer;
-            if (!snapshot.Reset(root, cancellation))
+            var resetStarted = Stopwatch.GetTimestamp();
+            var reset = snapshot.Reset(root, cancellation);
+            RecordPhase("snapshot reset", resetStarted);
+            if (!reset)
             {
                 FreshBuildDiagnostic = "Fresh incremental build skipped: authored inputs changed.";
                 freshBuildSnapshot = null;
@@ -403,10 +440,35 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
+            var source = workspace.Map(originals[index]);
+            await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
+                snapshot.DependenciesMatch())
+            {
+                var replayStarted = Stopwatch.GetTimestamp();
+                var verified = await compilation.PreservesReferenceAsync(compiler, source, timeout, cancellation) &&
+                    snapshot.DependenciesMatch() && snapshot.PackageFilesMatch();
+                RecordPhase(verified ? "verified compiler replay" : "compiler replay fallback", replayStarted);
+                if (verified)
+                {
+                    FreshBuildDiagnostic = "Fresh compile-only classification reused the verified test reference.";
+                    return new RunResult(Outcome.Passed);
+                }
+
+                // Replay can leave compiler outputs behind, including after a failure.
+                resetStarted = Stopwatch.GetTimestamp();
+                reset = snapshot.Reset(root, cancellation);
+                RecordPhase("snapshot reset after replay", resetStarted);
+                if (!reset)
+                    return null;
+                await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            }
+
             // The reset restored the validated assets and generated NuGet imports at their original paths.
             var reuseRestore = compiler is not null && snapshot.DependenciesMatch();
+            var buildStarted = Stopwatch.GetTimestamp();
             var build = await BuildAsync(privateTest, cancellation, skipRestore: reuseRestore, server: compiler);
+            RecordPhase(compileOnly ? "snapshot classification build" : "snapshot selected build", buildStarted);
             if (build.Outcome == Outcome.Passed && (!snapshot.DependenciesMatch() || !snapshot.PackageFilesMatch()))
             {
                 FreshBuildDiagnostic = "Fresh incremental build retried clean: restored dependency inputs changed.";

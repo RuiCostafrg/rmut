@@ -73,9 +73,9 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     }
 
     public Task<ProcessResult> ReplayAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
-        string[] arguments) => DotnetProcess.RunAsync(directory, timeout, cancellation,
+        string[] arguments, bool rejectFrameworkTypeConflicts = true) => DotnetProcess.RunAsync(directory, timeout, cancellation,
             ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
-                "/noconfig", .. arguments, "/warnaserror+:0436"]);
+                "/noconfig", .. arguments, .. (rejectFrameworkTypeConflicts ? new[] { "/warnaserror+:0436" } : [])]);
 
     public async ValueTask DisposeAsync()
     {
