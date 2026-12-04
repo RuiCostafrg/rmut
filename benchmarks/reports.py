@@ -67,7 +67,7 @@ def relative_path(path, root, project):
     return (Path(project).parent / path).as_posix()
 
 
-def stryker_records(report, root, project):
+def stryker_records(report, root, project, *, configured_exclusions=()):
     records = {}
     for filename, file in report["files"].items():
         path = relative_path(filename, root, project)
@@ -78,6 +78,8 @@ def stryker_records(report, root, project):
         if mutants and (root / path).read_bytes().decode("utf-8-sig") != source:
             raise ValueError(f"Stryker report source differs from the workspace: {path}")
         for mutant in mutants:
+            if mutant["status"] == "Ignored" and mutant.get("statusReason") in configured_exclusions:
+                continue
             start = source_offset(source, mutant["location"]["start"])
             end = source_offset(source, mutant["location"]["end"])
             if end < start:
@@ -85,6 +87,33 @@ def stryker_records(report, root, project):
             identity = canonical_edit(path, source, start, source[start:end], mutant["replacement"])
             unique(records, identity, STATUS[mutant["status"]], mutant.get("statusReason"))
     return records
+
+
+def audit_stryker_scope(report, root, spec):
+    """Classify every raw report record before restricting the differential."""
+    included = spec["mutation_file"]
+    excluded_names = set(spec["excluded_mutator_names"])
+    entries = []
+    for filename, file in report["files"].items():
+        path = relative_path(filename, root, spec["project"])
+        if file.get("language") == "none":
+            if path == included:
+                raise ValueError(f"Stryker excluded the scoped file: {path}")
+            entries.append({"path": path, "scope": "outside file", "status": "Excluded file"})
+        for mutant in file.get("mutants", []):
+            status = mutant["status"]
+            name = mutant["mutatorName"]
+            scope = "included"
+            if path != included:
+                if status not in {"Ignored", "CompileError"}:
+                    raise ValueError(f"Stryker reported an executed mutant outside the scoped file: {path}")
+                scope = "outside file"
+            elif (status == "Ignored" and mutant.get("statusReason") == "Removed by mutation type filter"
+                  and name in excluded_names):
+                scope = "excluded operator"
+            entries.append({"path": path, "scope": scope, "id": mutant["id"],
+                            "name": name, "status": status, "reason": mutant.get("statusReason")})
+    return entries
 
 
 def rmut_records(report, root):
@@ -111,7 +140,9 @@ def rmut_records(report, root):
             lines = source.splitlines(keepends=True)
             start = sum(map(len, lines[:line]))
             candidates = []
-            for match in re.finditer(f"(?={re.escape(original)})", lines[line]):
+            for match in re.finditer(f"(?={re.escape(original)})", source[start:]):
+                if match.start() >= len(lines[line]):
+                    break
                 position = start + match.start()
                 value = f"{utf16_length(source[:position])}:{original}:{replacement}:{path}"
                 if hashlib.sha256(value.encode()).hexdigest().lower() == mutant["id"].lower():

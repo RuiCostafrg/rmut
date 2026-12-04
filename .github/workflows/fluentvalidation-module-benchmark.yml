@@ -1,0 +1,139 @@
+name: FluentValidation RegexValidator benchmark
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, incremental]
+        profile: [diagnostic, optimized]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      PROFILE: ${{ matrix.profile }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Install tools and fetch pinned upstream source
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          python3 -B -m unittest discover -s benchmarks -v
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark \
+            --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" \
+            --add-source "$RUNNER_TEMP/feed"
+          python3 - "$RUNNER_TEMP/upstream" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          with open("benchmarks/workloads.json") as stream:
+              spec = json.load(stream)["fluentvalidation-regex"]
+          path = sys.argv[1]
+          subprocess.run(["git", "init", "--quiet", path], check=True)
+          subprocess.run(["git", "-C", path, "fetch", "--depth=1", spec["repository"], spec["revision"]], check=True)
+          PY
+      - name: Compare and measure installed tools
+        run: |
+          report="$RUNNER_TEMP/benchmark-evidence"
+          mkdir -p "$report"
+          exec > >(tee "$report/runner.log") 2>&1
+          lscpu
+          uptime
+          git rev-parse HEAD
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          common=(--checkout "$RUNNER_TEMP/upstream" --timeout 300
+            --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut")
+          if [[ "$PROFILE" == optimized ]]; then
+            common+=(--stryker-defaults)
+          fi
+          workload=fluentvalidation-regex
+          production=()
+          status=0
+          if [[ "$SCENARIO" == incremental ]]; then
+            workload=incremental-fluentvalidation-regex
+            for edit in unchanged test-only; do
+              patch=()
+              if [[ "$edit" == test-only ]]; then
+                patch=(--incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch)
+              fi
+              compare_status=0
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+                "${common[@]}" --scenario incremental "${patch[@]}" --output "$report/$edit" || compare_status=$?
+              python3 - "$report/$edit" "$edit" "$compare_status" <<'PY' || status=1
+          import json
+          from pathlib import Path
+          import sys
+
+          output, edit, status = sys.argv[1:]
+          directory = Path(output)
+          pair = json.loads((directory / "pair-01/pair.json").read_text())
+          scope = json.loads((directory / "environment.json").read_text())["spec"]["mutation_file"]
+          stryker, rmut = pair["stryker"], pair["rmut"]
+          for tool in (stryker, rmut):
+              assert all(stage.get("exit_code") == 0 and "error" not in stage
+                         for stage in (tool, tool["seed"], tool["fresh"])), tool
+
+          def outcomes(sample):
+              return {tuple(row["identity"]): row["outcome"] for row in sample["mutants"]
+                      if row["identity"][0] == scope}
+
+          assert outcomes(stryker["seed"]) == outcomes(rmut["seed"])
+          assert outcomes(stryker["fresh"]) == outcomes(rmut["fresh"]) == outcomes(rmut["seed"])
+          assert not any(rmut["fresh_differential"].values())
+          assert rmut["reused_outcomes"] == (len(outcomes(rmut)) if edit == "unchanged" else 0)
+          assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
+          assert stryker["git_changed_files"] == (0 if edit == "unchanged" else 1)
+
+          diff = pair["differential"]
+          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"], diff
+          assert len(diff["outcome_mismatches"]) == len(outcomes(rmut)), diff
+          for row in diff["outcome_mismatches"]:
+              assert row["stryker"]["outcome"] == "ignored" and row["stryker"]["reason"] in {
+                  "Mutant not changed compared to target commit", "Removed by since filter",
+              }, diff
+          assert status == "1", status
+          print(f"{edit}: Rmut matched fresh with {rmut['reused_outcomes']} cache hits. "
+                f"Stryker loaded its baseline and skipped {len(diff['outcome_mismatches'])} mutants.")
+          PY
+            done
+            production=(--scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-production.patch)
+          fi
+          parent="/sys/fs/cgroup/rmut-fluentvalidation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          sudo mkdir "$parent"
+          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
+          sudo mkdir "$parent/harness"
+          (
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+              "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+          ) || status=1
+          exit "$status"
+      - name: Save raw reports and benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: regex-validator-${{ matrix.scenario }}-${{ matrix.profile }}
+          path: |
+            ${{ runner.temp }}/benchmark-evidence/**/*.json
+            ${{ runner.temp }}/benchmark-evidence/**/*.log
+            !${{ runner.temp }}/benchmark-evidence/**/source/**
+            !${{ runner.temp }}/benchmark-evidence/**/input/**
