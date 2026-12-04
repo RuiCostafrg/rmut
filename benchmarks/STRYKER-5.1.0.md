@@ -315,3 +315,22 @@ return. The changed execution path is enabled only in the full outcome
 diagnostic. Batch 4 still reports all 443 identities and repeats its
 three `Internal/Extensions.cs` test timeouts. These remain raw timeouts
 in the outcome report.
+
+The [nested-function rerun](https://github.com/RuiCostafrg/rmut/actions/runs/47221688314#artifacts)
+at `f9bab0b` matched all five targeted `DefaultValidatorOptions.cs`
+outcomes. The two emptied `WithState` lambdas were killed, and the
+three emptied `SeverityProvider` local functions yielded two kills
+and one survivor. A runnable probe using the installed Stryker 5.1.0
+orchestrator showed the active branches falling through to a default
+return. The Rmut reports retain the original compiler diagnostics
+alongside the test outcomes after applying the fallback.
+
+All 12 batches reported the full set of 5,315 identities. Compared
+with the same stock Stryker reference, 67 raw outcome differences
+remain. Of these, 54 have a Stryker compile error: Rmut ignored 30,
+killed 19, and reported five survived. The other differences were six
+Stryker kills with Rmut build failures, five Stryker survivors with
+Rmut kills, and two Rmut-only timeouts. Seven timeout identities still
+agree. Batches 4, 8, and 9 failed the completeness gate with exactly
+the same three, four, and two timeout identities as in the
+warning-policy rerun.
