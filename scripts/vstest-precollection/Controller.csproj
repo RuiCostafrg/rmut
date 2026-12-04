@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.TestPlatform.VsTestConsole.TranslationLayer"
+               HintPath="$(ProbeSdk)/Microsoft.TestPlatform.VsTestConsole.TranslationLayer.dll" />
+    <Reference Include="Microsoft.VisualStudio.TestPlatform.ObjectModel"
+               HintPath="$(ProbeSdk)/Microsoft.VisualStudio.TestPlatform.ObjectModel.dll" />
+  </ItemGroup>
+</Project>
