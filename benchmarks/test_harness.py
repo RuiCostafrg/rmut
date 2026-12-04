@@ -1,8 +1,10 @@
 import hashlib
+import json
 from pathlib import Path
 import tempfile
 import unittest
 
+from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize
 
@@ -116,6 +118,50 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(summary["elapsed_seconds"]["verdict"], "inconclusive")
         self.assertEqual(summary["elapsed_seconds"]["ratio_of_medians"], 0.45)
         self.assertEqual(summary["cpu_seconds"]["verdict"], "pass")
+
+
+class ShardedBenchmarkTests(unittest.TestCase):
+    def test_only_complete_stable_pairs_get_a_verdict(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            for index in range(1, 7):
+                directory = root / f"smart-enum-matched-incremental-pair-{index}"
+                pair_dir = directory / f"pair-{index:02d}"
+                pair_dir.mkdir(parents=True)
+                environment = {
+                    "scenario": "incremental", "workload": "smart-enum-matched-incremental",
+                    "cgroup": "/test", "affinity": [0, 1], "spec": {"expected_edits": 1},
+                    "source_sha256": "source", "tool_payload_sha256": {},
+                    "dotnet_environment": {},
+                }
+                (directory / "environment.json").write_text(json.dumps(environment))
+                (directory / "edited-source.json").write_text('{"sha256":"edited"}')
+                report = {"mutants": [{"identity": ["A.cs", 0, "x", "y"], "outcome": "killed"}]}
+                pair = {
+                    "index": index, "warmup": index == 1, "equivalent": True,
+                    "order": ["stryker", "rmut"] if index % 2 else ["rmut", "stryker"],
+                    "differential": {}, "fresh_control_differential": {},
+                    "outcome_agreement": {}, "complete_pair_elapsed_seconds": 200,
+                }
+                for tool, cost in (("stryker", 100), ("rmut", 40)):
+                    pair[tool] = {**report, **dict.fromkeys(GATES, cost), "seed": report,
+                                  "fresh": report, "selected_control_differential": {}}
+                pair_file = pair_dir / "pair.json"
+                pair_file.write_text(json.dumps(pair))
+            summary = aggregate(root)
+            self.assertTrue(summary["equivalent"])
+            self.assertEqual(summary["measured_pairs"], 5)
+            self.assertEqual(summary["performance"]["elapsed_seconds"]["verdict"], "pass")
+
+            pair["rmut"]["fresh"] = {"mutants": [{**report["mutants"][0], "outcome": "survived"}]}
+            pair_file.write_text(json.dumps(pair))
+            summary = aggregate(root)
+            self.assertFalse(summary["equivalent"])
+            self.assertIsNone(summary["performance"])
+            self.assertIn("reported outcomes changed", summary["errors"][0])
+
+            pair_file.unlink()
+            self.assertIsNone(aggregate(root)["performance"])
 
 
 if __name__ == "__main__":

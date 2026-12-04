@@ -118,3 +118,17 @@ and both independent fresh controls. The eight changed-file mutants ran
 through Rmut's isolated fallback. There were 332 raw `notRun` edits and
 56 required compatibility builds. Neither tool reused an outcome.
 This was one instrumented pair and produced no performance verdict.
+
+Dispatch the matched SmartEnum workflow with workload
+`smart-enum-matched-incremental` and `measure_incremental=true` to run six
+bounded jobs, one per independent pair. Pair 1 is the warmup and the
+remaining five feed the resource gates. Tool order alternates by pair index.
+Each job uploads its seed, fresh control, measured reports and cgroup
+results. The aggregate also records the full elapsed cost of each pair,
+including seeding and controls. It withholds performance verdicts if a
+pair is missing, fails parity, changes outcomes across runs, or differs
+in frozen inputs, tool payloads or required measurement settings.
+
+The prior single-pair step took 81 minutes 31 seconds, from 19:08:59 to
+20:30:30 UTC on 2026-12-03. Six pairs at that pace would exceed the original
+350-minute job limit.

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import uuid
+import zipfile
 
 from reports import differential, rmut_records, stryker_block_filter_audit, stryker_records
 
@@ -473,6 +474,16 @@ def package_hash(launcher, package, version):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
+def package_payload_hash(launcher, package, version):
+    archive = launcher.parent / ".store" / package / version / package / version / f"{package}.{version}.nupkg"
+    with zipfile.ZipFile(archive) as contents:
+        files = [(name, hashlib.sha256(contents.read(name)).hexdigest())
+                 for name in sorted(contents.namelist()) if name.startswith("tools/") and not name.endswith("/")]
+    if not files:
+        raise ValueError(f"No tool payload in {archive.name}")
+    return hashlib.sha256(json.dumps(files).encode()).hexdigest()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["compare", "measure"])
@@ -484,6 +495,7 @@ def main():
     parser.add_argument("--cgroup", type=Path)
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
+    parser.add_argument("--pair-index", type=int, choices=range(1, 7))
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
@@ -491,6 +503,8 @@ def main():
     args.measure = args.mode == "measure"
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
+    if args.pair_index is not None and (args.measure or args.scenario != "incremental" or args.cgroup is None):
+        parser.error("--pair-index requires incremental compare mode with cgroup measurement")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.stryker = args.stryker.resolve(strict=True)
@@ -546,6 +560,10 @@ def main():
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
+        "tool_payload_sha256": {
+            "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
+            "rmut": package_payload_hash(args.rmut, "rmut", candidate_version[1]),
+        },
         "package_sha256": {
             "stryker": package_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
             "rmut": package_hash(args.rmut, "rmut", candidate_version[1]),
@@ -573,7 +591,9 @@ def main():
     reference = None
     warmups = args.warmups if args.measure else 0
     repeats = args.pairs if args.measure else 1
-    for index in range(warmups + repeats):
+    indices = range(warmups + repeats) if args.pair_index is None else [args.pair_index - 1]
+    for index in indices:
+        pair_started = time.monotonic()
         pair_dir = args.output / f"pair-{index + 1:02d}"
         pair_dir.mkdir()
         order = TOOLS if index % 2 == 0 else tuple(reversed(TOOLS))
@@ -586,7 +606,8 @@ def main():
             for tool in TOOLS
         )
         same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
-        pair = {"warmup": index < warmups, "order": order, "equivalent": same,
+        pair = {"index": index + 1, "warmup": index < warmups or args.pair_index == 1,
+                "complete_pair_elapsed_seconds": time.monotonic() - pair_started, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
         if spec.get("reported_outcomes") and "raw_mutants" in samples["rmut"]:
             raw = raw_records(samples["rmut"])
@@ -618,8 +639,8 @@ def main():
     }
     if spec.get("reported_outcomes"):
         summary["outcome_agreement_by_pair"] = [
-            {"pair": index, "warmup": pair["warmup"], **pair["outcome_agreement"]}
-            for index, pair in enumerate(all_pairs, start=1) if "outcome_agreement" in pair
+            {"pair": pair["index"], "warmup": pair["warmup"], **pair["outcome_agreement"]}
+            for pair in all_pairs if "outcome_agreement" in pair
         ]
     if args.measure and equivalent:
         measured = [pair for pair in all_pairs if not pair["warmup"]]
