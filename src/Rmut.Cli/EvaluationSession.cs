@@ -33,6 +33,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly List<ExecutedTest> baselineTests = [];
     private Dictionary<string, IReadOnlyList<ExecutedTest>>? coveringTests;
     private IReadOnlyList<ExecutedTest>? sharedCoverageTests;
+    private readonly HashSet<string> sharedCoverageWitnesses = new(StringComparer.Ordinal);
     private readonly Dictionary<string, bool> validatedFilters = new(StringComparer.Ordinal);
     private readonly bool replayCompiler;
     private readonly bool captureCacheAttribution;
@@ -505,7 +506,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                             coveringTests = AttributedCoverage.AttributeHits(hits, baselineTests);
                             sharedCoverageTests = AttributedCoverage.SharedControl(coveringTests, baselineTests);
                             if (sharedCoverageTests is not null)
-                                await RefineCoverageAsync(template, coveragePath, hits, sharedCoverageTests, cancellation);
+                                await FindSharedCoverageWitnessesAsync(template, coveragePath, hits, sharedCoverageTests, cancellation);
                         }
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -545,7 +546,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
-        coveringTests is not null ? coveringTests.Keys.ToArray() : [];
+        coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
     public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation,
         bool filteredOnly = false, bool skipCoverage = false)
@@ -555,14 +556,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
-            if (!skipCoverage && coveringTests?.GetValueOrDefault(id) is { } covered)
+            var covered = coveringTests?.GetValueOrDefault(id);
+            var witness = sharedCoverageWitnesses.Contains(id) ? sharedCoverageTests : null;
+            if (!skipCoverage && (covered ?? witness) is { } eligible)
             {
-                var selected = sharedCoverageTests ?? covered;
+                var selected = sharedCoverageTests ?? eligible;
                 var filter = AttributedCoverage.Filter(selected);
                 var validated = filteredOnly
                     ? sharedCoverageTests is not null && validatedFilters.GetValueOrDefault(filter)
                     : await ValidateCoverageControlAsync(template, selected, filter, cancellation);
-                if (!validated && !filteredOnly && sharedCoverageTests is not null)
+                if (!validated && !filteredOnly && sharedCoverageTests is not null && covered is not null)
                 {
                     selected = covered;
                     filter = AttributedCoverage.Filter(selected);
@@ -575,10 +578,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     var failed = new List<ExecutedTest>();
                     var filtered = await TestSwitchedAsync(template, filteredWorkspace, cancellation, new(selector, id),
                         executedTests: observed, filter: filter, failedTests: failed);
-                    // The shared filter runs every covering case. Accept the kill
-                    // only if a covering case failed and the adapter ran the exact set.
+                    // The unchanged filtered control passed this exact cohort. A
+                    // witnessed failure is enough for a kill. All other outcomes
+                    // still require the full suite.
                     if (filtered.Outcome == Outcome.TestFailed && AttributedCoverage.SameTests(observed, selected) &&
-                        failed.Any(covered.Contains))
+                        failed.Any(eligible.Contains))
                     {
                         log?.Invoke($"Selected {selected.Count} of {baselineTests.Count} tests for {id}");
                         return filtered;
@@ -600,49 +604,34 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task RefineCoverageAsync(Workspace template, string markerPath,
+    private async Task FindSharedCoverageWitnessesAsync(Workspace template, string markerPath,
         Dictionary<string, HashSet<string>> initialHits, IReadOnlyList<ExecutedTest> cohort, CancellationToken cancellation)
     {
         var candidates = initialHits.Where(pair => !coveringTests!.ContainsKey(pair.Key) &&
             !pair.Value.Contains("static-initialization")).Select(pair => pair.Key).ToArray();
-        if (candidates.Length < 2)
+        if (candidates.Length == 0)
             return;
 
-        // An unattributed hit does not establish a test identity. Only refine it
-        // after independently running both sides of the same suite partition.
-        var names = cohort.Select(test => test.FilterName).ToHashSet(StringComparer.Ordinal);
-        var complement = baselineTests.Where(test => !names.Contains(test.FilterName)).ToArray();
+        // Read a fresh set of markers from the filtered control. Hits here only
+        // establish that the cohort exercises the mutant, so a passing filtered
+        // mutation run still falls through to the full suite.
         Directory.Move(markerPath, $"{markerPath}-initial");
-        using var outsideWorkspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
         var observed = new List<ExecutedTest>();
-        var outside = await TestSwitchedAsync(template, outsideWorkspace, cancellation, executedTests: observed,
-            filter: AttributedCoverage.Filter(cohort, complement: true), coveragePhase: "coverage complement");
-        if (outside.Outcome != Outcome.Passed || !AttributedCoverage.SameTests(observed, complement) ||
-            AttributedCoverage.ReadHits(markerPath) is not { } outsideHits)
-            return;
-
-        if (Directory.Exists(markerPath))
-            Directory.Move(markerPath, $"{markerPath}-complement");
-        var bounded = candidates.Where(id => !outsideHits.ContainsKey(id)).ToArray();
-        if (bounded.Length == 0)
-            return;
-
         using var insideWorkspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-        observed.Clear();
         var filter = AttributedCoverage.Filter(cohort);
         var inside = await TestSwitchedAsync(template, insideWorkspace, cancellation,
-            executedTests: observed, filter: filter, coveragePhase: "filtered control");
+            executedTests: observed, filter: filter);
         if (inside.Outcome != Outcome.Passed || !AttributedCoverage.SameTests(observed, cohort) ||
             AttributedCoverage.ReadHits(markerPath) is not { } insideHits)
             return;
 
         validatedFilters[filter] = true;
-        foreach (var id in bounded)
+        foreach (var id in candidates)
         {
             if (insideHits.TryGetValue(id, out var hits) && !hits.Contains("static-initialization"))
             {
-                coveringTests!.Add(id, cohort);
-                log?.Invoke($"Coverage cohort bounded {id} to {cohort.Count} tests.");
+                sharedCoverageWitnesses.Add(id);
+                log?.Invoke($"Coverage cohort hit {id} ({cohort.Count} test cases).");
             }
         }
     }
@@ -808,8 +797,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false, List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null,
-        string? coveragePhase = null)
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false, List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null)
     {
         var privateProject = workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)));
         var privateAssembly = switchedTestAssembly is null ? null :
@@ -826,7 +814,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        var launcher = filter is not null && privateAssembly is not null && coveragePhase != "coverage complement"
+        var launcher = filter is not null && privateAssembly is not null
             ? assemblyLauncher : null;
         var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
             filter, failedTests, launcher);
@@ -836,14 +824,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var elapsed = Stopwatch.GetElapsedTime(started, finished).TotalSeconds;
         if (coveragePath is not null)
         {
-            var phase = coveragePhase ?? ((filter is not null, selection?.Value) switch
+            var phase = (filter is not null, selection?.Value) switch
             {
-                (true, "off") => "filtered control",
+                (true, null or "off") => "filtered control",
                 (true, _) => "filtered mutant",
                 (false, null) => "coverage control",
                 (false, "off") => "fallback control",
                 _ => "full mutant",
-            });
+            };
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
             if (phase == "filtered mutant" && selection is { } mutant)
                 log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));

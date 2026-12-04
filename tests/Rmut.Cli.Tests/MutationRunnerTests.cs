@@ -150,6 +150,54 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task PassingFilteredAttemptStillRunsOutsideTests()
+    {
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int First() => 3 + 2;
+                public static int Second() => 4 + 2;
+                public static int Shared() => 5 + 2;
+            }
+            """, """
+            using System.Threading;
+            using Xunit;
+
+            public sealed class CalculatorTests
+            {
+                [Fact]
+                public void Cohort()
+                {
+                    Assert.Equal(5, Calculator.First());
+                    Assert.Equal(6, Calculator.Second());
+                    var thread = new Thread(() => { _ = Calculator.Shared(); });
+                    thread.Start();
+                    thread.Join();
+                }
+
+                [Fact]
+                public void Outside() => Assert.Equal(7, Calculator.Shared());
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var attributed = await fixture.RunNativeAsync(switched: true, log: log.Add,
+            switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll", attributeCoverage: true);
+
+        Assert.Equal(Outcome.Passed, attributed.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), attributed.Mutants.Select(Identity));
+        Assert.Equal(3, attributed.Mutants.Count);
+        Assert.All(attributed.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        var shared = Assert.Single(attributed.Mutants, mutant => mutant.Line == 5);
+        Assert.Contains($"Coverage cohort hit {shared.Id} (1 test cases).", log);
+        Assert.Contains(log, line => line.StartsWith($"Filtered test window: {shared.Id},", StringComparison.Ordinal));
+        Assert.Single(log, line => line.StartsWith("Coverage test phase: full mutant,", StringComparison.Ordinal));
+        Assert.Single(log, line => line.StartsWith("Coverage test phase: filtered control,", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, line => line.StartsWith("Coverage test phase: coverage complement,", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task FailedSwitchedBuildFallsBackToFreshForTheWholeBatch()
     {
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
@@ -290,7 +338,7 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source)
+        public Fixture(string assertion, string source = Source, string? testSource = null)
         {
             inputs = new()
             {
@@ -315,7 +363,7 @@ public sealed class MutationRunnerTests
                       </ItemGroup>
                     </Project>
                     """,
-                ["test/CalculatorTests.cs"] = $$"""
+                ["test/CalculatorTests.cs"] = testSource ?? $$"""
                     using Xunit;
                     public sealed class CalculatorTests
                     {
@@ -344,9 +392,9 @@ public sealed class MutationRunnerTests
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
-            OutcomeCacheOptions? outcomeCache = null) =>
+            OutcomeCacheOptions? outcomeCache = null, bool attributeCoverage = false) =>
             NativeRunner.RunAsync(options with
-                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
+                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache, AttributeCoverage = attributeCoverage },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 
