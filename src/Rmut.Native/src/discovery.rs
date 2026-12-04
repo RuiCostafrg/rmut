@@ -24,6 +24,7 @@ pub struct Mutation<'a> {
 #[derive(Clone)]
 enum Switch {
     Expression(Range<usize>),
+    IfCondition(Range<usize>),
     SkipStatement,
     SkipBlock,
 }
@@ -207,7 +208,41 @@ fn comparison_operator_switch(
     .then(|| node.byte_range())
 }
 
-// Restrict switching to whole expression-bodied methods with built-in integer
+fn is_single_line_expression(expression: &str) -> bool {
+    !expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        && !expression.contains("//")
+        && !expression.contains("/*")
+}
+
+// Duplicate the entire condition so the edited token retains its precedence
+// relative to the surrounding operators. Bindings and assignments can affect
+// flow outside the condition, and callbacks can contain their own switches.
+fn if_condition_switch(node: Node<'_>, source: &str) -> Option<Switch> {
+    let statement = ancestors(node).find(|parent| parent.kind() == "if_statement")?;
+    let condition = statement.child_by_field_name("condition")?;
+    let range = condition.byte_range();
+    if node.start_byte() < range.start || node.end_byte() > range.end {
+        return None;
+    }
+    let unsafe_syntax = [
+        "anonymous_method_expression",
+        "assignment_expression",
+        "declaration_expression",
+        "declaration_pattern",
+        "lambda_expression",
+        "list_pattern",
+        "out",
+        "recursive_pattern",
+        "ref",
+        "switch_expression",
+        "var_pattern",
+    ];
+    (is_single_line_expression(&source[range.clone()])
+        && !contains_syntax(condition, &unsafe_syntax))
+    .then_some(Switch::IfCondition(range))
+}
+
+// Restrict arrow-body switching to whole expressions with built-in integer
 // operands. Other contexts can depend on constant folding or contextual typing.
 fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     let arrow = node
@@ -215,11 +250,7 @@ fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
         .filter(|parent| parent.kind() == "arrow_expression_clause")?;
     let method = arrow.parent()?;
     let text = |node: Node<'_>| &source[node.byte_range()];
-    let expression = text(node);
-    if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-        || expression.contains("//")
-        || expression.contains("/*")
-    {
+    if !is_single_line_expression(text(node)) {
         return None;
     }
     if method.kind() == "operator_declaration" {
@@ -254,13 +285,16 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
     let mut end = 0;
     let mut instrumented = String::new();
     let mut block_ends = Vec::new();
-    // Discovery keeps all alternatives for one operator adjacent. Emit one
-    // conditional chain for its expression so only the selected alternative runs.
+    // Group alternatives for the same expression into one conditional chain
+    // so only the selected alternative runs.
     let switchable: Vec<_> = mutations
         .iter()
         .filter(|mutant| mutant.can_switch())
         .collect();
-    for alternatives in switchable.chunk_by(|a, b| a.start == b.start) {
+    for alternatives in switchable.chunk_by(|a, b| match (&a.switch, &b.switch) {
+        (Some(Switch::IfCondition(left)), Some(Switch::IfCondition(right))) => left == right,
+        _ => a.start == b.start,
+    }) {
         let first = alternatives[0];
         while let Some(&block_end) = block_ends.last() {
             if block_end > first.start {
@@ -272,7 +306,7 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             block_ends.pop();
         }
         let range = match &first.switch {
-            Some(Switch::Expression(range)) => range,
+            Some(Switch::Expression(range) | Switch::IfCondition(range)) => range,
             Some(kind @ (Switch::SkipStatement | Switch::SkipBlock)) => {
                 instrumented.push_str(&source[end..first.start]);
                 // Braces preserve the original else binding and lexical scope.
@@ -294,6 +328,11 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             }
             None => continue,
         };
+        let condition = matches!(first.switch, Some(Switch::IfCondition(_)));
+        // A ternary condition performs the same contextual boolean conversion
+        // as an if condition, including user-defined truth operators.
+        let branch_end = if condition { ") ? true : false)" } else { ")" };
+        let branch_start = if condition { "((" } else { "(" };
         instrumented.push_str(&source[end..range.start]);
         instrumented.push('(');
         for mutant in alternatives {
@@ -304,14 +343,15 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             let after = token_separator(replacement, right);
             write!(
                 instrumented,
-                "(global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") ? ({left}{before}{replacement}{after}{right}) : ",
+                "(global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") ? {branch_start}{left}{before}{replacement}{after}{right}{branch_end} : ",
                 mutant.id
             )
             .expect("writing to a String cannot fail");
         }
-        instrumented.push('(');
+        instrumented.push_str(branch_start);
         instrumented.push_str(&source[range.clone()]);
-        instrumented.push_str("))");
+        instrumented.push_str(branch_end);
+        instrumented.push(')');
         end = range.end;
     }
     if instrumented.is_empty() {
@@ -420,7 +460,9 @@ pub fn discover<'a>(
                     replacements(token)
                 };
                 if !alternatives.is_empty() {
-                    let switch = switch_range(node, source).map(Switch::Expression);
+                    let switch = switch_range(node, source)
+                        .map(Switch::Expression)
+                        .or_else(|| if_condition_switch(node, source));
                     for &replacement in alternatives {
                         edits.push(Edit {
                             block: false,
@@ -1371,8 +1413,53 @@ mod tests {
             "{{ if (global::System.Environment.GetEnvironmentVariable(\"MUTANT\") != \"{}\") System.GC.KeepAlive(\"value\"); }}",
             removal.id
         )));
-        assert!(instrumented.contains("if (input is null || enabled)"));
+        assert!(instrumented.contains("(input is null || enabled) ? true : false"));
+        assert!(instrumented.contains("(input is null && enabled) ? true : false"));
     }
+    #[test]
+    fn if_condition_switching_leaves_bindings_assignments_and_callbacks_fresh() {
+        let source = r#"
+            class C {
+                void M(object value, int i, bool flag) {
+                    if (i > 0) Call();
+                    if (value is string text && text.Length > 0) Call();
+                    if (Try(out var result) && result > 0) Call();
+                    if ((i = 1) > 0) Call();
+                    if (Test(() => { if (i > 1) Call(); return true; }) && flag) Call();
+                    if (i /* keep this trivia */ > 0) Call();
+                    if (i >
+                        0) Call();
+                    while (i > 0) Call();
+                }
+            }
+        "#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let relational = edits.iter().filter(|edit| edit.original == ">");
+        let lines: Vec<_> = relational.clone().map(|edit| edit.line).collect();
+        assert_eq!(lines, [4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 12, 12]);
+        let switched: Vec<_> = relational
+            .filter(|edit| edit.can_switch())
+            .map(|edit| edit.line)
+            .collect();
+        assert_eq!(switched, [4, 4, 8, 8]);
+        assert!(edits
+            .iter()
+            .filter(|edit| edit.original == "&&")
+            .all(|edit| !edit.can_switch()));
+        let instrumented = instrument(source, &edits, "SELECTOR").unwrap();
+        assert!(!parser
+            .parse(&instrumented, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+
     #[test]
     fn replacements_preserve_adjacent_binary_and_unary_tokens() {
         let mut parser = Parser::new();
