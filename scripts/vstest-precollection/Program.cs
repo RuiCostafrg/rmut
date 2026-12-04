@@ -54,8 +54,6 @@ try
             new XElement("EnvironmentVariables",
                 new XElement("RMUT_PRECOLLECTION_TOKEN", token),
                 new XElement("RMUT_PRECOLLECTION_MARKER", marker)));
-        if (mode == "source")
-            runConfiguration.Add(new XElement("TestCaseFilter", $"FullyQualifiedName~{testClass}"));
         var runsettings = new XElement("RunSettings", runConfiguration,
             new XElement("LoggerRunSettings", new XElement("Loggers", new XElement("Logger",
                 new XAttribute("friendlyName", "trx"), new XAttribute("enabled", "true"),
@@ -65,7 +63,8 @@ try
         if (mode == "case")
             controller.RunTests(cases, runsettings.ToString(), events);
         else
-            controller.RunTests([source], runsettings.ToString(), events);
+            controller.RunTests([source], runsettings.ToString(),
+                new TestPlatformOptions { TestCaseFilter = $"FullyQualifiedName~{testClass}" }, events);
         var milliseconds = elapsed.Elapsed.TotalMilliseconds;
         if (events.Error || events.Count != 15)
             throw new InvalidOperationException($"Unexpected VSTest execution ({events.Count} cases).");
