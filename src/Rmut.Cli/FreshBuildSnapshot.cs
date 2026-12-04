@@ -22,6 +22,8 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
         "IsAnalyzersProject", "IsShipping", "ManagePackageVersionsCentrally", "EFCoreVersion"
     };
 
+    public CompilerReplay.FreshCompilation? Compilation { get; init; }
+
     public Workspace Workspace => workspace;
     public string IntermediateAssembly => intermediateAssembly;
     public string TestProductionAssembly => testProductionAssembly;

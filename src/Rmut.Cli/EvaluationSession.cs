@@ -273,7 +273,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (initializeFreshBuild)
             {
                 initializeFreshBuild = false;
-                freshBuildSnapshot = await SeedFreshBuildAsync(cancellation);
+                freshBuildSnapshot = await SeedFreshBuildAsync(compileOnly || changedSources is not null, cancellation);
             }
             if (freshBuildSnapshot is { } snapshot)
             {
@@ -293,7 +293,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(CancellationToken cancellation)
+    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(bool captureCompileOnly, CancellationToken cancellation)
     {
         Workspace? workspace = null;
         try
@@ -324,7 +324,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 FreshBuildDiagnostic = "Fresh incremental build skipped: unverified SDK paths or hooks.";
                 return null;
             }
-            var build = await BuildAsync(privateTest, cancellation);
+            char[] unsafePropertyCharacters = [';', '\'', '$', '%'];
+            using var capture = captureCompileOnly && useFreshCompilerServer &&
+                privateProject.IndexOfAny(unsafePropertyCharacters) < 0 && privateTest.IndexOfAny(unsafePropertyCharacters) < 0
+                ? CompilerReplay.CaptureFreshBuild(privateProject, privateTest) : null;
+            var build = await BuildAsync(privateTest, cancellation, capture: capture);
+            if (build.Outcome != Outcome.Passed && capture is not null)
+            {
+                workspace.Dispose();
+                workspace = new Workspace(root, cancellation);
+                privateProject = workspace.Map(project);
+                privateTest = workspace.Map(testProject);
+                build = await BuildAsync(privateTest, cancellation);
+            }
             if (build.Outcome != Outcome.Passed ||
                 !fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(workspace.Root, cancellation)))
                 return null;
@@ -352,8 +364,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
+            var compilation = capture is null ? null :
+                await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
-                dependencies, packageFiles);
+                dependencies, packageFiles) { Compilation = compilation };
             freshCompilerServer = useFreshCompilerServer ? sdk : null;
             workspace = null;
             FreshBuildDiagnostic = null;
@@ -403,7 +417,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
+            var source = workspace.Map(originals[index]);
+            await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
+                snapshot.DependenciesMatch())
+            {
+                if (await compilation.PreservesReferenceAsync(compiler, source, timeout, cancellation) &&
+                    snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
+                {
+                    FreshBuildDiagnostic = "Fresh compile-only classification reused the verified test reference.";
+                    return new RunResult(Outcome.Passed);
+                }
+
+                // Replay can leave compiler outputs behind, including after a failure.
+                if (!snapshot.Reset(root, cancellation))
+                    return null;
+                await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            }
+
             // The reset restored the validated assets and generated NuGet imports at their original paths.
             var reuseRestore = compiler is not null && snapshot.DependenciesMatch();
             var build = await BuildAsync(privateTest, cancellation, skipRestore: reuseRestore, server: compiler);
