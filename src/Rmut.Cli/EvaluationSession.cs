@@ -39,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? coveragePath;
     private readonly bool directAssemblyLaunch;
     private AssemblyTestLauncher? assemblyLauncher;
+    private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
     private Dictionary<string, IReadOnlyList<ExecutedTest>>? coveringTests;
     private IReadOnlyList<ExecutedTest>? sharedCoverageTests;
@@ -739,8 +740,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
-            if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation)).Outcome != Outcome.Passed)
+            var tests = directAssemblyLaunch ? new List<ExecutedTest>() : null;
+            if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation, executedTests: tests)).Outcome != Outcome.Passed)
                 return false;
+            if (tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
+                    Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
+            {
+                assemblyLauncher = launcher;
+                projectTestSuite = (testTarget, tests);
+            }
 
             log?.Invoke("MSBuild reused baseline build for switched project.");
             log?.Invoke("MSBuild switched project control passed.");
@@ -1044,6 +1052,31 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
+        if (selection is not null && projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
+        {
+            var observed = new List<ExecutedTest>();
+            var assembly = workspace.Map(suite.Assembly);
+            if (File.Exists(assembly) && File.Exists(Path.ChangeExtension(assembly, ".deps.json")) &&
+                File.Exists(Path.ChangeExtension(assembly, ".runtimeconfig.json")))
+            {
+                var launched = await TestAsync(privateProject, cancellation, selection, assembly,
+                    executedTests: observed, launcher: projectLauncher, launchFramework: ".NETCoreApp,Version=v10.0");
+                if (launched.Outcome is Outcome.Passed or Outcome.TestFailed &&
+                    AttributedCoverage.SameTests(observed, suite.Tests))
+                {
+                    log?.Invoke("Direct project mutant matched the complete switched control suite.");
+                    LogSwitchedTestTime(selection, started);
+                    return launched;
+                }
+            }
+
+            // A direct run can have written files. Retry through the project in
+            // a new copy, and use the project path for subsequent mutants.
+            projectTestSuite = null;
+            using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            return await TestSwitchedAsync(template, clean, cancellation, selection);
+        }
+
         var launcher = filter is not null && privateAssembly is not null
             ? assemblyLauncher : null;
         var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
@@ -1066,16 +1099,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (phase == "filtered mutant" && selection is { } mutant)
                 log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));
         }
-        var stage = selection is null ? "control" : "mutant";
-        log?.Invoke(FormattableString.Invariant(
-            $"Switched {stage} test: {elapsed:F6} s"));
+        LogSwitchedTestTime(selection, started, finished);
         return result;
+    }
+
+    private void LogSwitchedTestTime(KeyValuePair<string, string>? selection, long started, long? finished = null)
+    {
+        var stage = selection is null ? "control" : "mutant";
+        var elapsed = Stopwatch.GetElapsedTime(started, finished ?? Stopwatch.GetTimestamp()).TotalSeconds;
+        log?.Invoke(FormattableString.Invariant($"Switched {stage} test: {elapsed:F6} s"));
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
         KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
         List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null,
-        AssemblyTestLauncher? launcher = null)
+        AssemblyTestLauncher? launcher = null, string? launchFramework = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -1098,7 +1136,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var started = Stopwatch.GetTimestamp();
         var test = launcher is null
             ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
-            : await launcher.RunAsync(directory, assembly!, results, filter!, selection, timeout, cancellation);
+            : await launcher.RunAsync(directory, assembly!, results, filter, selection, timeout, cancellation, launchFramework);
         if (launcher is not null)
             log?.Invoke("Direct assembly test launched.");
         LogProfilePhase("VSTest command", started);

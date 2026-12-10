@@ -559,6 +559,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     "MSBuild reused baseline build for switched project."
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
+                if spec.get("require_direct_project_mutants"):
+                    accepted = log.count("Direct project mutant matched the complete switched control suite.")
+                    result["direct_project_mutants"] = accepted
+                    if accepted != len(switched_ids):
+                        raise ValueError("Expected complete direct test results for every switched mutant")
                 if spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)

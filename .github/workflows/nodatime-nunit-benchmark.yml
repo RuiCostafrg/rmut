@@ -21,6 +21,9 @@ jobs:
       matrix:
         scenario: [clean, incremental]
         compiler: [standalone, private-server, seeded-artifacts]
+        include:
+          - scenario: incremental
+            compiler: seeded-direct
         exclude:
           - scenario: clean
             compiler: seeded-artifacts
@@ -36,7 +39,7 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.404
-            ${{ matrix.compiler == 'seeded-artifacts' && '10.0.403' || '' }}
+            ${{ startsWith(matrix.compiler, 'seeded-') && '10.0.403' || '' }}
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Install tools and fetch pinned upstream source
@@ -79,13 +82,22 @@ jobs:
               | .require_private_project_compiler = true
             )' benchmarks/nodatime-workloads.json > "$manifest"
           fi
-          if [[ "$PROJECT_COMPILER" == seeded-artifacts ]]; then
+          if [[ "$PROJECT_COMPILER" == seeded-* ]]; then
             manifest=benchmarks/nodatime-seeded-artifacts.json
             jq '(."incremental-nodatime-tokens" |= (
               .rmut_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
               | .rmut_seed_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
               | .verify_seed_project_artifacts = true
             ))' benchmarks/nodatime-workloads.json > "$manifest"
+            if [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
+              reference="$manifest"
+              manifest=benchmarks/nodatime-seeded-direct.json
+              jq '(."incremental-nodatime-tokens" |= (
+                .rmut_args += ["--switched-assembly-launch", "direct"]
+                | .rmut_seed_args += ["--switched-assembly-launch", "direct"]
+                | .require_direct_project_mutants = true
+              ))' "$reference" > "$manifest"
+            fi
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
             --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
@@ -162,10 +174,14 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-seeded-project"
             fi
           )
       - name: Verify artifact invalidation against fresh builds
-        if: matrix.compiler == 'seeded-artifacts'
+        if: startsWith(matrix.compiler, 'seeded-')
         run: |
           python3 -B benchmarks/nodatime-artifact-controls.py \
             "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/nodatime-evidence/controls"
