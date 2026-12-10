@@ -115,6 +115,70 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task SwitchedIfConditionsPreservePrecedenceShortCircuitingAndTruthOperators()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal(1, Calculator.Evaluate(true, false, false));
+            Assert.Equal(1, Calculator.Evaluate(false, true, true));
+            Assert.Equal(0, Calculator.Evaluate(false, false, true));
+            Assert.Equal(0, Calculator.Evaluate(false, true, false));
+            Assert.Equal(2, Calculator.Calls);
+            Assert.Equal(0, Calculator.Compare(4));
+            Assert.Equal(1, Calculator.Compare(5));
+            Assert.Equal(1, Calculator.Compare(6));
+            Assert.Equal(0, Calculator.Custom());
+            Assert.Equal(2, Calculator.Calls);
+            """, """
+            public static class Calculator
+            {
+                public static int Calls { get; private set; }
+
+                public static int Evaluate(bool first, bool second, bool third)
+                {
+                    if (first || second && Probe() && third) return 1;
+                    return 0;
+                }
+
+                public static int Compare(int value)
+                {
+                    if (value >= 5) return 1;
+                    return 0;
+                }
+
+                public static int Custom()
+                {
+                    if (new Truth(false) && CustomProbe()) return 1;
+                    return 0;
+                }
+
+                private static bool Probe() { Calls++; return true; }
+                private static Truth CustomProbe() => new Truth(Probe());
+
+                private sealed class Truth(bool value)
+                {
+                    private bool Value => value;
+                    public static bool operator true(Truth input) => input.Value;
+                    public static bool operator false(Truth input) => !input.Value;
+                    public static Truth operator &(Truth left, Truth right) => right;
+                    public static Truth operator |(Truth left, Truth right) => right;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        Assert.Equal(6, switched.Mutants.Count);
+        Assert.All(switched.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task SwitchedInvocationRemovalPreservesEvaluationAndNestedElseBinding()
     {
         using var fixture = new Fixture("""
