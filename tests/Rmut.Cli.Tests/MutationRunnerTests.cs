@@ -270,6 +270,51 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task CompileOnlyReplayChecksTestsAfterProductionReferenceChanges()
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string renamed = "public static class Calculator { public static int Renamed() => 5; }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession();
+        var discovery = await session.DiscoverAsync(default);
+        Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        Assert.Equal(Outcome.Passed,
+            (await session.EvaluateMutantAsync(index, baseline, default, compileOnly: true)).Outcome);
+        Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
+        var result = await session.EvaluateMutantAsync(index, renamed, default, compileOnly: true);
+
+        Assert.Equal(Outcome.BuildFailed, result.Outcome);
+        Assert.Contains("CalculatorTests.cs", result.Details);
+        Assert.Contains("CS0117", result.Details);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task CompileOnlyReplayReportsProductionErrorsAndRecoversForNextCandidate()
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string invalid = "public static class Calculator { public static int Tested() { } }";
+        const string valid = "public static class Calculator { public static int Tested() => 6; }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession();
+        var discovery = await session.DiscoverAsync(default);
+        Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        var result = await session.EvaluateMutantAsync(index, invalid, default, compileOnly: true);
+        Assert.Equal(Outcome.BuildFailed, result.Outcome);
+        Assert.Contains("CS0161", result.Details);
+        Assert.Equal("Fresh compile-only classification rejected by the production compiler.", session.FreshBuildDiagnostic);
+        Assert.Equal(Outcome.Passed,
+            (await session.EvaluateMutantAsync(index, valid, default, compileOnly: true)).Outcome);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task FreshSnapshotRebuildsChangedReferencesAndInvalidatesChangedProps()
     {
         using var fixture = new Fixture("""

@@ -446,14 +446,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.DependenciesMatch())
             {
                 var replayStarted = Stopwatch.GetTimestamp();
-                var verified = await compilation.PreservesReferenceAsync(compiler, source, timeout, cancellation) &&
-                    snapshot.DependenciesMatch() && snapshot.PackageFilesMatch();
-                RecordPhase(verified ? "verified compiler replay" : "compiler replay fallback", replayStarted);
-                if (verified)
+                var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation);
+                if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
-                    FreshBuildDiagnostic = "Fresh compile-only classification reused the verified test reference.";
-                    return new RunResult(Outcome.Passed);
+                    var passed = classification.Outcome == Outcome.Passed;
+                    RecordPhase(passed ? "verified compiler replay" : "compiler replay rejection", replayStarted);
+                    FreshBuildDiagnostic = passed
+                        ? "Fresh compile-only classification reused the verified test reference."
+                        : "Fresh compile-only classification rejected by the production compiler.";
+                    return classification;
                 }
+                RecordPhase("compiler replay fallback", replayStarted);
 
                 // Replay can leave compiler outputs behind, including after a failure.
                 resetStarted = Stopwatch.GetTimestamp();
