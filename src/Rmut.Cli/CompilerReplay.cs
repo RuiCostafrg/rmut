@@ -1,4 +1,5 @@
 using System.Diagnostics.CodeAnalysis;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -103,17 +104,44 @@ internal sealed class CompilerReplay : IDisposable
     internal sealed record FreshCompilation(string Directory, string Assembly, string Reference, byte[] BaselineReference,
         string[] Arguments, HashSet<string> Sources)
     {
-        public async Task<bool> PreservesReferenceAsync(CompilerServer server, string source, TimeSpan timeout,
+        public async Task<RunResult?> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
             CancellationToken cancellation)
         {
             if (!Sources.Contains(source))
-                return false;
+                return null;
 
             File.Delete(Reference);
             var build = await server.ReplayAsync(Directory, timeout, cancellation, Arguments,
                 rejectFrameworkTypeConflicts: false);
-            return build.ExitCode == 0 && File.Exists(Assembly) && File.Exists(Reference) &&
-                BaselineReference.AsSpan().SequenceEqual(File.ReadAllBytes(Reference));
+            if (build.TimedOut)
+                return null;
+
+            var emittedAssembly = File.Exists(Assembly);
+            var emittedReference = File.Exists(Reference);
+            if (build.ExitCode == 0 && emittedAssembly && emittedReference &&
+                BaselineReference.AsSpan().SequenceEqual(File.ReadAllBytes(Reference)))
+                return new RunResult(Outcome.Passed);
+
+            // A source error in the production compile prevents the test project from building.
+            // Missing inputs, tool failures, and unfamiliar diagnostics need the full build.
+            if (build.ExitCode == 1 && !emittedAssembly && !emittedReference &&
+                ReportsSourceErrors(build.Diagnostics, source))
+                return new RunResult(Outcome.BuildFailed, build.Diagnostics);
+
+            return null;
+        }
+
+        private bool ReportsSourceErrors(string diagnostics, string source)
+        {
+            var errors = diagnostics.Split('\n').Where(line => line.StartsWith("error ", StringComparison.Ordinal)
+                || line.Contains(": error ", StringComparison.Ordinal)).ToArray();
+            if (errors.Length == 0)
+                return false;
+
+            var absolute = Regex.Escape(source);
+            var relative = Regex.Escape(Path.GetRelativePath(Directory, source));
+            return errors.All(line => Regex.IsMatch(line,
+                $@"\A(?:{absolute}|{relative})\([0-9]+,[0-9]+\): error CS[0-9]+:"));
         }
     }
 
