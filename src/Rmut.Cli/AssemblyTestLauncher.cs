@@ -32,13 +32,18 @@ internal sealed class AssemblyTestLauncher(string console, IReadOnlyDictionary<s
         });
     }
 
-    internal async Task<ProcessResult> RunAsync(string directory, string assembly, string results, string filter,
-        KeyValuePair<string, string>? selection, TimeSpan timeout, CancellationToken cancellation)
+    internal async Task<ProcessResult> RunAsync(string directory, string assembly, string results, string? filter,
+        KeyValuePair<string, string>? selection, TimeSpan timeout, CancellationToken cancellation,
+        string? framework = null)
     {
         var correlation = $"{Environment.ProcessId}_{Guid.NewGuid()}";
         string[] arguments = ["exec", console, assembly, "--logger:trx;LogFilePrefix=rm",
-            $"--resultsdirectory:{results}", $"--testcasefilter:{filter}",
+            $"--resultsdirectory:{results}",
             "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{correlation}"];
+        if (filter is not null)
+            arguments = [.. arguments, $"--testcasefilter:{filter}"];
+        if (framework is not null)
+            arguments = [.. arguments, $"--framework:{framework}", "--logger:Console;Verbosity=minimal", "--nologo"];
         if (selection is { } selector)
             arguments = [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
         var result = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);

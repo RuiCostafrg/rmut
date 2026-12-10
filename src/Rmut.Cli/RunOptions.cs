@@ -98,13 +98,14 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (operators == "all" && workers == "2" && coverage != "attributed"))
             return false;
 
-        var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");
-        if (launcher is not ("sdk" or "direct") || (launcher == "direct" && coverage != "attributed"))
-            return false;
-
         var projectBuild = paths.GetValueOrDefault("--switched-project-build", "clean");
         if (projectBuild is not ("clean" or "reuse-baseline") ||
             (projectBuild == "reuse-baseline" && (execution != "switched" || assembly is not null)))
+            return false;
+
+        var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");
+        if (launcher is not ("sdk" or "direct") || (launcher == "direct" && coverage != "attributed" &&
+            (projectBuild != "reuse-baseline" || testFramework != "net10.0")))
             return false;
 
         var projectCompiler = paths.GetValueOrDefault("--switched-project-compiler", "standalone");
