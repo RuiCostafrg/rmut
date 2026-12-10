@@ -12,6 +12,12 @@ Use a frozen corpus of small and large real projects plus conformance fixtures. 
 
 For each agreed workload, require median elapsed time at most 0.50 times Stryker.NET, peak process-tree memory at most 0.80 times, and total user plus system CPU seconds at most 0.80 times. Use isolated Linux cgroups for peak memory and CPU accounting including short-lived child processes. Record average CPU utilization separately. Report an inconclusive result if noise crosses a gate. These are release targets pending measurement.
 
+### Production-edit benchmark evidence
+
+The seeded Noda Time Tokens run matched all five NUnit mutant outcomes in five measured pairs. Rmut used 0.688× the elapsed time (range 0.681–0.715), 0.564× the CPU seconds (0.543–0.598) and 0.706× the peak memory (0.695–0.730) of Stryker.NET. CPU and memory passed. Elapsed time still exceeded the 0.50× target. The same-host standalone control took 0.967× the elapsed time. [Noda Time benchmark and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/48549945344)
+
+On the SmartEnum matched edit, all five measured pairs agreed on 298 of 396 raw outcomes and 396 of 396 compatibility-reported outcomes. Rmut used 7.229× the elapsed time (6.955–7.473), 4.865× the CPU seconds (4.811–4.937) and 1.721× the peak memory (1.676–1.753). All three exceed their targets. Keep the 98 raw differences visible when evaluating compiler and test-runner optimizations. [SmartEnum benchmark and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/48549847846)
+
 ## Performance evidence
 
 The figures below are median paired Rmut/Stryker.NET 5.1.0 ratios. Each hosted Linux x64 run used two workers, one warmup pair and five measured pairs. The harness compared individual mutant outcomes and measured the whole process tree.
