@@ -125,3 +125,212 @@ reproduced the standalone failure and captured the same failure on pinned
 FluentValidation. Rmut passed its baseline and logged outcomes for 202
 mutants before the 50-minute harness deadline. The workflow now allows two
 hours per tool on FluentValidation to capture the slower fresh-build run.
+
+### FluentValidation 11.12.0
+
+The separately named `fluent-validation-11.12.0` workload uses the exact
+source revision named in the published
+[11.12.0 NuGet package](https://www.nuget.org/packages/FluentValidation/11.12.0).
+This release has no Zomp dependency. The
+[upstream changelog](https://github.com/FluentValidation/FluentValidation/blob/ffdfb3f9ff86a3ea75134fef01c17e195de29795/Changelog.txt)
+records the release, and the 12.0.0 release introduced Zomp.
+
+The harness patch selects a single .NET 8 build, uses the .NET 10 SDK for
+Rmut's compiler-input capture, and adds a direct reference so Stryker selects
+the production project. It preserves all production C# and upstream test
+sources. The run covers the full production project and upstream test suite.
+It remains comparison-only pending per-mutant equivalence.
+
+The full-release run exceeded the two-hour limit per tool. Stryker enumerated
+5,315 mutants, and Rmut logged 400 outcomes before the timeout. Neither
+completed a report.
+
+The separate `fluent-validation-11.12.0-regex-validator` run limits both tools
+to `RegularExpressionValidator.cs`, the shared operator set, and the 15
+upstream tests in `RegularExpressionValidatorTests`. The full project is
+still compiled. Raw reports retain Stryker exclusions. The differential
+omits explicit file and operator exclusions for this scoped run.
+
+The first scoped run kept the original test project and passed an identical
+VSTest filter. Rmut ran 15 tests and killed all three edits. Stryker aborted
+its filtered baseline without a report. The scoped workload now links the
+unchanged test class and four upstream helpers into a dedicated test project.
+Both tools discover the same test assembly without a runtime filter.
+[First scoped run](https://github.com/RuiCostafrg/rmut/actions/runs/46639621815)
+
+The [linked-test run](https://github.com/RuiCostafrg/rmut/actions/runs/46695338163)
+produced the same three edits and kills. The 115 excluded-file markers and
+25 compile-error records in its differential all belong to other files.
+The raw report also contains 549 ignored mutations outside the file and 19
+explicitly disabled operator mutations within it. The comparison now
+publishes the raw report, a per-record scope audit, the unscoped
+differential, and the scoped differential. Compile errors and unexpected
+exclusions inside the validator still block equivalence.
+
+The clean measurement applies only to this module and these 15 tests.
+Incremental performance still requires an Rmut build with verified cache
+reuse for the scoped workload. The installed package on this branch does
+not provide that feature.
+
+The [full inventory and unfiltered validator run](https://github.com/RuiCostafrg/rmut/actions/runs/46833858868)
+matched all 5,315 discovery records. In the 22-edit validator slice, 17
+outcomes matched. Three block deletions were redundant under Stryker's
+block filter, and two value-returning method blocks failed Rmut's fresh
+build without a default return. The original reports retain all five
+disagreements. The follow-up run only suppresses a block when it can cite an
+enclosed edit that was built and tested, and it records that edit's ID in
+the report. Once the 15-test run agrees, the same mutation scope runs against
+the full upstream test project before any expanded performance claim.
+
+### Whole-project FluentValidation outcome verification
+
+The 22-edit validator matched for both the linked test assembly and the
+full upstream suite in [run 46881476789](https://github.com/RuiCostafrg/rmut/actions/runs/46881476789).
+That same run verified the 5,315 identities used in the full outcome jobs.
+
+The Stryker reference uses stock 5.1.0 with four test hosts, coverage
+analysis off, and the original full 11.12.0 test project. It performs one
+whole-project compilation and rollback. Its final report must contain the
+verified inventory. The workflow retains raw reports, logs and exit
+status, including when a run cannot complete.
+
+Rmut evaluates 12 file batches with the full upstream test project. The
+verified inventory balances them at 442–444 edits each. Keeping a file
+together preserves the evidence used to skip redundant blocks. Each batch
+writes an append-only outcome journal and can resume matching inputs from
+the preceding GitHub attempt. Failed infrastructure runs and timeouts are
+retained as evidence and retried on resume.
+
+To compare downloaded batch artifacts with the complete Stryker reference,
+pass the original checkout and each batch directory to
+`benchmarks/compare_full_outcomes.py` using repeated `--batch` arguments.
+The comparison retains missing and unfinished edits. The module performance
+results remain separate from this full-project outcome verification.
+
+The [whole-project Stryker artifact](https://github.com/RuiCostafrg/rmut/actions/runs/46933700133/artifacts/15646684876)
+contains all 5,315 identities from one invocation. Stryker exited zero
+with 4,187 killed, 471 survived, 138 compile errors, 512 ignored, and
+seven timeouts. The workflow failed its completeness gate because of
+the timeouts.
+
+All 12 [Rmut batch artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46933700119#artifacts)
+also contained their full identity lists. Batches 4, 8, and 9 failed
+the same gate with one, four, and two test timeouts respectively.
+Six timeouts match by edit identity across tools. The other Stryker
+timeout is an `Extensions.cs` break deletion that Rmut classifies as
+a build failure. The other Rmut timeout is the `>=` to `<` change
+in the precision loop in `ScalePrecisionValidator.cs`, which Stryker
+classifies as killed. At zero that changed loop condition stays true
+while dividing by ten.
+
+Running the comparison script over both artifact sets produced
+5,166 equal raw outcomes, including the six shared timeouts, and
+149 differences. The counts below retain the original classifications.
+
+| Stryker | Rmut | Edits |
+| --- | --- | ---: |
+| Killed | Build failed | 58 |
+| Compile error | Ignored | 30 |
+| Survived | Build failed | 28 |
+| Compile error | Killed | 19 |
+| Survived | Killed | 6 |
+| Compile error | Survived | 3 |
+| Ignored | Build failed | 2 |
+| Killed | Survived | 1 |
+| Timeout | Build failed | 1 |
+| Killed | Timeout | 1 |
+
+For example, Stryker killed the edit that empties the first return block
+in `AbstractValidator<T>.CascadeMode.get`. Rmut's direct source edit
+fails with CS0161 because the getter can fall through. Reconciliation
+requires checking the code emitted for the switched branch against the
+direct edit, as well as identifying the edits affected by whole-project
+compiler rollback. The full-project outcomes still fail the equivalence
+gate.
+
+The differential includes the Rmut batch number and raw diagnostic for
+each mismatch. Of the 89 Rmut build failures in the differential, 70
+report warnings promoted to errors by the pinned SDK build, including
+33 CS0642 empty-statement and 25 CS0649 unassigned-field diagnostics.
+The remaining 19 report CS0161 (16) or CS1643 (3), which are C#
+control-flow errors. The pinned project sets `TreatWarningsAsErrors`.
+
+Stryker 5.1.0's function orchestrator instruments control flow before
+compilation. Its [ending-return engine](https://github.com/stryker-mutator/stryker-net/blob/7052fa6/src/Stryker.Core/Stryker.Core/Instrumentation/EndingReturnEngine.cs)
+can append a typed default return when the body contains an explicit
+return and its last statement permits a fallthrough. This accounts for
+the getter example above. Rmut's direct edit has no such return.
+Changing warning severity alone would leave these control-flow errors,
+and neither change explains the reverse compile-error mismatches.
+
+The next full diagnostic repeats stock Stryker with the same configuration.
+For Rmut, the full batch harness disables blanket warning promotion during
+mutant builds to model Stryker 5.1.0's compiler options. The SDK baseline
+still uses the pinned settings. Per-ID `WarningsAsErrors` and `NoWarn`
+settings remain in effect. The override applies to the mutation build
+graph, including its test project, and the batch provenance records it.
+Compare this run separately from the original SDK-strict run before
+drawing conclusions about the 70 warning-only build failures. Neither
+report is a timing comparison.
+
+The warning-policy diagnostic at `f7a5790` reported all 5,315 edit
+identities in both the [stock Stryker reference](https://github.com/RuiCostafrg/rmut/actions/runs/47048663141#artifacts)
+and the [12 Rmut batches](https://github.com/RuiCostafrg/rmut/actions/runs/47048663148#artifacts).
+The differential fell from 149 to 80 raw disagreements. The
+completeness checks still failed because Stryker reported seven
+timeouts and Rmut reported nine. Seven timeout identities agree.
+The remaining differences were:
+
+| Stryker | Rmut | Edits |
+| --- | --- | ---: |
+| Compile error | Ignored | 30 |
+| Compile error | Killed | 19 |
+| Killed | Build failed | 18 |
+| Compile error | Survived | 5 |
+| Survived | Killed | 5 |
+| Survived | Build failed | 1 |
+| Ignored | Timeout | 1 |
+| Killed | Timeout | 1 |
+
+The exact line 74 string edit in `CollectionPropertyRule.cs` was killed
+in the strict Rmut batch and survived in the warning-policy batch.
+Stryker mutant 489 survived in both full references. In the [fresh-process
+probe](https://github.com/RuiCostafrg/rmut/actions/runs/47063164066#artifacts),
+both baselines passed and all eight mutant builds succeeded. The same
+accessor-cache `InvalidCastException` occurred in one of four strict
+trials and two of four warning-policy trials. The other trials passed.
+The raw test logs and TRX files preserve which upstream tests failed.
+The only Stryker result that changed across the two full references
+was the analogous line 87 string edit (mutant 491), from killed to
+survived. The probe establishes intermittent behavior under both build
+policies. These raw outcomes remain part of the equivalence assessment.
+
+The [getter-instrumentation rerun](https://github.com/RuiCostafrg/rmut/actions/runs/47112533442#artifacts)
+at `8d67fb3` confirmed six fixes in batches 1 and 7. The three
+`CascadeMode` getter deletions in each of `AbstractValidator.cs` and
+`ValidatorOptions.cs` now build and are killed, matching the second
+whole-project Stryker reference. Each record retains the direct CS0161
+diagnostic and the result of testing the same edit with a default
+return. The changed execution path is enabled only in the full outcome
+diagnostic. Batch 4 still reports all 443 identities and repeats its
+three `Internal/Extensions.cs` test timeouts. These remain raw timeouts
+in the outcome report.
+
+The [nested-function rerun](https://github.com/RuiCostafrg/rmut/actions/runs/47221688314#artifacts)
+at `f9bab0b` matched all five targeted `DefaultValidatorOptions.cs`
+outcomes. The two emptied `WithState` lambdas were killed, and the
+three emptied `SeverityProvider` local functions yielded two kills
+and one survivor. A runnable probe using the installed Stryker 5.1.0
+orchestrator showed the active branches falling through to a default
+return. The Rmut reports retain the original compiler diagnostics
+alongside the test outcomes after applying the fallback.
+
+All 12 batches reported the full set of 5,315 identities. Compared
+with the same stock Stryker reference, 67 raw outcome differences
+remain. Of these, 54 have a Stryker compile error: Rmut ignored 30,
+killed 19, and reported five survived. The other differences were six
+Stryker kills with Rmut build failures, five Stryker survivors with
+Rmut kills, and two Rmut-only timeouts. Seven timeout identities still
+agree. Batches 4, 8, and 9 failed the completeness gate with exactly
+the same three, four, and two timeout identities as in the
+warning-policy rerun.
