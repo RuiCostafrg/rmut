@@ -11,6 +11,7 @@ enum Outcome {
     Passed,
     TestFailed,
     Killed,
+    Ignored,
     Survived,
     BuildFailed,
     TimedOut,
@@ -44,6 +45,14 @@ struct Sources {
     switched_cache: bool,
     #[serde(default)]
     switched_workers: usize,
+    #[serde(default)]
+    selector_guard_sources: Option<Vec<String>>,
+    #[serde(default)]
+    all_operators: bool,
+    #[serde(default)]
+    attribute_coverage: bool,
+    #[serde(default)]
+    include_relational_reversals: bool,
 }
 
 #[derive(Serialize)]
@@ -52,7 +61,8 @@ struct MutantResult {
     path: String,
     line: usize,
     original: String,
-    replacement: &'static str,
+    replacement: String,
+    offset: usize,
     #[serde(flatten)]
     result: RunResult,
 }
@@ -81,6 +91,7 @@ enum Request<'a> {
     Prepare {
         files: Vec<InstrumentedSource>,
     },
+    CoverageBatchIds,
     EvaluateSwitchedBatch {
         ids: Vec<String>,
     },
@@ -163,7 +174,13 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
     let mut candidates = Vec::new();
     for source in &sources.paths {
-        match discovery::discover(&mut parser, &source.path, &source.content) {
+        match discovery::discover(
+            &mut parser,
+            &source.path,
+            &source.content,
+            sources.all_operators,
+            sources.include_relational_reversals,
+        ) {
             Ok(discovery) => candidates.push(discovery),
             Err(error) => {
                 let result = RunResult {
@@ -177,7 +194,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     let mut reused: Option<HashMap<String, RunResult>> = None;
-    if sources.switched_cache {
+    if sources.switched_cache && !sources.all_operators {
         let ids: Vec<_> = candidates
             .iter()
             .flat_map(|file| file.mutations.iter().map(|mutant| mutant.id.clone()))
@@ -187,18 +204,29 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
     }
     let mut switched = false;
-    if let Some(selector) = sources
-        .selector
-        .filter(|_| reused.is_none() && candidates.iter().all(|file| file.can_instrument))
-    {
+    if let Some(selector) = sources.selector.filter(|_| {
+        reused.is_none()
+            && candidates.iter().all(|file| file.can_instrument)
+            && sources
+                .selector_guard_sources
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .all(|source| discovery::allows_selector(&mut parser, source))
+    }) {
         let files: Vec<_> = sources
             .paths
             .iter()
             .zip(&candidates)
             .enumerate()
             .filter_map(|(index, (source, file))| {
-                discovery::instrument(&source.content, &file.mutations, &selector)
-                    .map(|content| InstrumentedSource { index, content })
+                discovery::instrument(
+                    &source.content,
+                    &file.mutations,
+                    &selector,
+                    sources.attribute_coverage,
+                )
+                .map(|content| InstrumentedSource { index, content })
             })
             .collect();
         if !files.is_empty() {
@@ -215,10 +243,23 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     let mut parallel = HashMap::new();
     if switched && sources.switched_workers == 2 {
+        let eligible: Option<Vec<String>> = if sources.attribute_coverage {
+            Some(host.call(Request::CoverageBatchIds)?)
+        } else {
+            None
+        };
         let ids: Vec<_> = candidates
             .iter()
-            .flat_map(|file| &file.mutations)
-            .filter(|mutant| mutant.can_switch())
+            .flat_map(|file| file.mutations.iter().filter(|mutant| {
+                mutant.can_switch()
+                    && eligible.as_ref().is_none_or(|ids| ids.contains(&mutant.id))
+                    // A block with an enclosed edit may later receive a witness.
+                    && !(sources.all_operators && mutant.block && file.mutations.iter().any(|other| {
+                        other.id != mutant.id && other.offset >= mutant.offset
+                            && other.offset + other.original.encode_utf16().count()
+                                <= mutant.offset + mutant.original.encode_utf16().count()
+                    }))
+            }))
             .map(|mutant| mutant.id.clone())
             .collect();
         for batch in ids.chunks_exact(2) {
@@ -231,9 +272,28 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             parallel.extend(batch.iter().cloned().zip(results));
         }
     }
-    for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
+    for (index, (source, mut file)) in sources.paths.iter().zip(candidates).enumerate() {
+        if sources.all_operators {
+            file.mutations
+                .sort_by_key(|mutant| (mutant.block, mutant.original.len()));
+        }
+        let mut executed: Vec<(usize, usize, String)> = Vec::new();
         for mutant in file.mutations {
-            let switched_result = if let Some(outcomes) = reused.as_mut() {
+            let end = mutant.offset + mutant.original.encode_utf16().count();
+            let witness = mutant
+                .block
+                .then(|| {
+                    executed
+                        .iter()
+                        .find(|(start, stop, _)| mutant.offset <= *start && *stop <= end)
+                })
+                .flatten();
+            let switched_result = if let Some((_, _, id)) = witness {
+                Some(RunResult {
+                    outcome: Outcome::Ignored,
+                    details: Some(format!("Enclosed executable mutant: {id}")),
+                })
+            } else if let Some(outcomes) = reused.as_mut() {
                 host.send(Request::Log {
                     text: format!("Reused outcome {}", mutant.id),
                 })?;
@@ -265,6 +325,11 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 Outcome::TestFailed => Outcome::Killed,
                 outcome => outcome,
             };
+            if sources.all_operators
+                && matches!(result.outcome, Outcome::Killed | Outcome::Survived)
+            {
+                executed.push((mutant.offset, end, mutant.id.clone()));
+            }
             log_result(
                 host,
                 &format!(
@@ -278,7 +343,8 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 path: source.path.clone(),
                 line: mutant.line,
                 original: mutant.original.to_owned(),
-                replacement: mutant.replacement,
+                replacement: mutant.replacement.into_owned(),
+                offset: mutant.offset,
                 result,
             });
         }

@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import sys
 import time
 import uuid
 
-from reports import differential, rmut_records, stryker_records
+from reports import audit_stryker_scope, differential, rmut_records, stryker_records
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,10 +103,20 @@ def sample_memory(group, stream):
                       "processes": processes}), file=stream)
 
 
+def process_launcher(command, group=None):
+    # The shell must present the same build environment for seeds, fresh
+    # controls, and measured samples. Shells can normalize PWD on startup.
+    return [
+        "/bin/sh", "-c",
+        'if [ -n "$1" ]; then printf "%s" "$$" > "$1/cgroup.procs" || exit 125; fi; shift; exec "$@"',
+        "attach-cgroup", "" if group is None else str(group), *command,
+    ]
+
+
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(process_launcher(command), cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -114,10 +125,7 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                     raise
     with Cgroup(parent) as group, log.open("w") as stream:
         # Join before exec so all child work, including startup, inherits the cgroup.
-        launcher = [
-            "/bin/sh", "-c", 'printf "%s" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"',
-            "attach-cgroup", str(group.path), *command,
-        ]
+        launcher = process_launcher(command, group.path)
         start = time.monotonic()
         deadline = start + timeout
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
@@ -152,7 +160,7 @@ def preflight(parent, output):
         raise ValueError(f"Cgroup probe failed, see {output / 'cgroup-probe.log'}")
 
 
-def extract_source(spec, workspace, checkout):
+def extract_source(spec, workspace, checkout, manifest=None):
     if "source" in spec:
         shutil.copytree(ROOT / spec["source"], workspace, symlinks=True, ignore=shutil.ignore_patterns(
             "bin", "obj", "TestResults", "StrykerOutput", ".git",
@@ -168,6 +176,12 @@ def extract_source(spec, workspace, checkout):
                 raise ValueError(f"Unable to extract pinned revision {spec['revision']}")
 
 
+    if "source_patch" in spec:
+        patch = manifest.resolve().parent / spec["source_patch"]
+        subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+    if "cache_inputs" in spec:
+        write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
+
 def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     run_dir = directory if fresh else workspace.parent
     if tool == "rmut":
@@ -178,8 +192,8 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
-            if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
+            if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -200,6 +214,9 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     }
     if spec.get("shared_operators"):
         config["ignore-mutations"] = [*IGNORED_MUTATORS, *spec.get("additional_ignored_mutators", [])]
+    if getattr(args, "stryker_defaults", False):
+        for key in ("coverage-analysis", "disable-mix-mutants", "disable-bail"):
+            del config[key]
     config.update(spec.get("stryker_seed_config" if seed else "stryker_config", {}))
     if fresh:
         config.pop("since", None)
@@ -211,6 +228,22 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         (workspace / spec["test_project"]).parent,
         None,
     )
+
+
+def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow_since_skip=False):
+    counts = Counter(row["outcome"] for row in records.values())
+    if counts == {"killed": 18, "survived": 1, "ignored": 3}:
+        return
+    if tool == "stryker" and allow_no_coverage:
+        survivor = (spec["mutation_file"], 1848, "\r\n\t\t_regexFunc = x => CreateRegex(expression(x), options);\r\n\t", "")
+        outcome = records.get(survivor, {})
+        if counts == {"killed": 18, "noCoverage": 1, "ignored": 3} and outcome.get("outcome") == "noCoverage":
+            return
+        if allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
+            "outcome": "ignored", "reason": "Removed by since filter",
+        }:
+            return
+    raise ValueError(f"{tool} did not match the verified 22-edit validator inventory: {dict(counts)}")
 
 
 def run_tool(tool, args, spec, run_dir):
@@ -239,13 +272,17 @@ def run_tool(tool, args, spec, run_dir):
             result["seed"] = seed[0]
             if seed[0].get("error") or not seed[1] or differential(seed[1], seed[1])["unfinished"]:
                 raise ValueError("Incremental seed did not produce a completed mutation report")
+            if tool == "rmut" and spec.get("verify_coverage_attribution") and not (run_dir / "outcomes.bin").is_file():
+                raise ValueError("Rmut did not save its independent outcome seed")
             if disk_baseline:
                 subprocess.run(["git", "branch", "-f", "master", "HEAD"], cwd=workspace, check=True)
             if args.incremental_patch is not None:
                 subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=workspace, check=True)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
-        if args.scenario == "incremental":
+        incremental = args.scenario == "incremental"
+        scoped_switched = tool == "rmut" and spec.get("require_switched") and "mutation_file" in spec
+        if incremental or scoped_switched or spec.get("verify_fresh_control") or (tool == "rmut" and spec.get("verify_all_operators")):
             fresh_dir = run_dir / "fresh"
             fresh_dir.mkdir()
             # Recreate the source to exclude build outputs from either incremental stage.
@@ -255,25 +292,29 @@ def run_tool(tool, args, spec, run_dir):
                 subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=fresh_workspace, check=True)
             fresh_sample, fresh_records = invoke(tool, args, spec, fresh_workspace, fresh_dir, fresh=True)
             result["fresh"] = fresh_sample
-            result["seed_differential"] = differential(seed[1], records)
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
-            if tool == "rmut" and any(result["fresh_differential"].values()):
-                raise ValueError("Rmut incremental outcomes differ from fresh execution")
+            if (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
+                raise ValueError(f"{tool} outcomes differ from fresh execution")
+        if incremental:
+            result["seed_differential"] = differential(seed[1], records)
             if tool == "rmut" and spec.get("verify_outcome_reuse"):
                 if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between cached and fresh execution")
-                expected = 0 if args.incremental_patch is not None else len(records)
+                expected = 0 if args.incremental_patch is not None else sum(
+                    row["outcome"] != "ignored" for row in records.values()
+                )
                 if seed[0]["reused_outcomes"] != 0 or sample["reused_outcomes"] != expected:
                     raise ValueError(f"Expected {expected} Rmut cache hits after an independent seed")
             if args.measure:
-                if any(result["fresh_differential"].values()) or any(
+                if any(result["fresh_differential"].values()) or (not spec.get("verify_all_operators") and any(
                     row["outcome"] not in {"killed", "survived"} for row in records.values()
-                ) or sample["reused_outcomes"] != 0:
+                )) or sample["reused_outcomes"] != 0:
                     raise ValueError("Production benchmark requires fresh parity and execution of every mutant")
                 if tool == "stryker" and (sample.get("git_changed_files") != 1 or any(
                     row["reason"] != "Mutant changed compared to target commit" for row in records.values()
+                    if row["outcome"] not in {"ignored", "noCoverage"}
                 )):
                     raise ValueError("Stryker did not execute every mutant because of the production edit")
             if tool == "stryker" and spec.get("verify_outcome_reuse"):
@@ -301,9 +342,25 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if seed:
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
-            records = stryker_records(data, workspace, spec["project"])
+            exclusions = ()
+            excluded_compile_errors = set()
+            if "mutation_file" in spec:
+                audit = audit_stryker_scope(data, workspace, spec)
+                write_json(directory / "scope-audit.json", audit)
+                excluded_compile_errors = {(row["path"], row["id"]) for row in audit
+                                           if row["scope"] == "excluded operator" and row["status"] == "CompileError"}
+                exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
+                if any(row["scope"] == "included" and row["status"] == "Ignored" and
+                       row["reason"] in exclusions for row in audit):
+                    raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
+            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions,
+                                     excluded_compile_errors=excluded_compile_errors)
+            log = (directory / "tool.log").read_text()
+            if "mutation_file" in spec:
+                workers = 2 if spec.get("verify_filtered_overlap") else 1
+                if f"max of {workers} parallel testsessions" not in log:
+                    raise ValueError(f"Stryker did not confirm the matched {workers}-worker budget")
             if args.scenario == "incremental":
-                log = (directory / "tool.log").read_text()
                 result["baseline_loaded"] = "Found baseline report for current branch" in log
                 if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
                     raise ValueError("Stryker did not confirm the two-worker budget")
@@ -413,6 +470,77 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
+            if spec.get("verify_coverage_attribution") and not fresh:
+                selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
+                result["attributed_test_selection"] = [
+                    {"selected": int(count), "baseline": int(total), "mutant_id": mutant_id}
+                    for count, total, mutant_id in selected
+                ]
+                test_counts = re.findall(r"^Test cases executed: (\d+) \((full|attributed)\)\.$", "\n".join(log), re.M)
+                result["test_cases_executed"] = {
+                    scope: sum(int(count) for count, phase in test_counts if phase == scope)
+                    for scope in ("full", "attributed")
+                }
+                result["coverage_cohort_bounded"] = [
+                    {"mutant_id": mutant_id, "tests": int(count)}
+                    for mutant_id, count in re.findall(
+                        r"^Coverage cohort bounded ([A-Fa-f0-9]{64}) to (\d+) tests\.$", "\n".join(log), re.M)
+                ]
+                result["coverage_cohort_hits"] = [
+                    {"mutant_id": mutant_id, "tests": int(count)}
+                    for mutant_id, count in re.findall(
+                        r"^Coverage cohort hit ([A-Fa-f0-9]{64}) \((\d+) test cases\)\.$", "\n".join(log), re.M)
+                ]
+                phases = re.findall(r"^Coverage test phase: (.+), ([0-9.]+) s\.$", "\n".join(log), re.M)
+                result["coverage_test_phases"] = {
+                    phase: {"launches": sum(name == phase for name, _ in phases),
+                            "seconds": sum(float(seconds) for name, seconds in phases if name == phase)}
+                    for phase in sorted({name for name, _ in phases})
+                }
+                if selected and result["coverage_test_phases"].get("filtered control", {}).get("launches") != 1:
+                    raise ValueError("Expected one shared filtered control")
+                if spec.get("verify_direct_assembly_launch"):
+                    result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
+                    if not hits and result["direct_assembly_launches"] != (
+                        result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
+                    ):
+                        raise ValueError("Expected the direct launcher for each filtered mutant attempt and the shared control")
+                if spec.get("verify_filtered_overlap") and not hits:
+                    windows = re.findall(r"^Filtered test window: ([0-9A-Fa-f]{64}), (\d+), (\d+), (\d+)\.$",
+                                         "\n".join(log), re.M)
+                    events = sorted((int(tick), delta) for _, start, end, _ in windows
+                                    for tick, delta in ((start, 1), (end, -1)))
+                    active = peak = overlap_ticks = 0
+                    previous = events[0][0] if events else 0
+                    for tick, delta in events:
+                        if active == 2:
+                            overlap_ticks += tick - previous
+                        active += delta
+                        peak = max(active, peak)
+                        previous = tick
+                    frequencies = {int(frequency) for _, _, _, frequency in windows}
+                    if (len(windows) != 18 or len({row[0] for row in windows}) != 18
+                        or len(frequencies) != 1 or peak != 2 or not overlap_ticks
+                        or log.count("Switched batch: 2.") != 9):
+                        raise ValueError("Expected nine overlapping pairs of filtered mutant runs")
+                    result["filtered_test_overlap"] = {
+                        "launches": len(windows), "peak": peak, "seconds": overlap_ticks / frequencies.pop()
+                    }
+                if not hits and not selected:
+                    raise ValueError("Coverage attribution did not select tests for any mutant")
+            if spec.get("verify_all_operators"):
+                by_id = {mutant["id"]: mutant for mutant in data["mutants"]}
+                for mutant in data["mutants"]:
+                    if mutant["outcome"] != "ignored":
+                        continue
+                    witness = (mutant.get("details") or "").removeprefix("Enclosed executable mutant: ")
+                    if by_id.get(witness, {}).get("outcome") not in {"killed", "survived"}:
+                        raise ValueError("An ignored block has no executable witness")
+                if not fresh:
+                    log = (directory / "tool.log").read_text().splitlines()
+                    result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
+                    if not hits and (result["switched_mutants"] != 19 or log.count("Switched build ready.") != 1):
+                        raise ValueError("Expected a shared switched build for eligible all-operator edits")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
@@ -421,6 +549,26 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 reused_ids = hits if args.scenario == "incremental" else []
                 if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
+                if "mutation_file" in spec and log.count("Switched build ready.") != int(bool(switched_ids)):
+                    raise ValueError("Expected one shared mutant build for scoped switched execution")
+                if spec.get("require_msbuild_project_switch") and log.count(
+                    "MSBuild switched project control passed."
+                ) != int(bool(switched_ids)):
+                    raise ValueError("Expected the MSBuild switched project route")
+                if spec.get("require_reused_project_build") and log.count(
+                    "MSBuild reused baseline build for switched project."
+                ) != int(bool(switched_ids)):
+                    raise ValueError("Expected the incremental MSBuild switched project route")
+                if spec.get("require_private_project_compiler") and (
+                    log.count("MSBuild private baseline compiler stopped before tests.") != 1
+                    or any(line.startswith("Private compiler cleanup failed:") for line in log)
+                ):
+                    raise ValueError("Expected the private baseline compiler to stop before tests")
+            if spec.get("verify_seed_project_artifacts"):
+                restored = "MSBuild reused seed compilation artifacts for the edited baseline." in log
+                result["seed_artifacts_restored"] = restored
+                if restored != (not seed and not fresh):
+                    raise ValueError("Unexpected seed artifact reuse route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
@@ -430,6 +578,27 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         result["mutants"] = [
             {"identity": list(key), **record} for key, record in sorted(records.items())
         ]
+        if mutation_file := spec.get("mutation_file"):
+            if tool == "rmut" and any(key[0] != mutation_file for key in records):
+                raise ValueError("Rmut reported mutants outside the scoped file")
+            records = {key: row for key, row in records.items() if key[0] == mutation_file}
+            if not records:
+                raise ValueError("No comparable mutants in the scoped file")
+        if spec.get("verify_all_operators"):
+            since_skips = stock_incremental and not args.measure and len(records) == 22 and all(
+                row["outcome"] == "ignored" and row["reason"] in {
+                    "Removed by since filter", "Mutant not changed compared to target commit",
+                    "Removed by block already covered filter",
+                } for row in records.values()
+            )
+            if not since_skips:
+                require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults,
+                                            allow_since_skip=stock_incremental and not args.measure)
+        # Stock Stryker can skip unchanged mutants after loading a baseline.
+        if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
+            row["outcome"] not in {"killed", "survived"} for row in records.values()
+        ):
+            raise ValueError("Scoped workload requires a killed or survived outcome for every comparable mutant")
         if result["exit_code"]:
             result["error"] = f"Tool exited with status {result['exit_code']}"
     except (OSError, ValueError, KeyError, IndexError, TypeError, TimeoutError,
@@ -496,6 +665,10 @@ def main():
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
     parser.add_argument("--incremental-patch", type=Path)
+    parser.add_argument("--stryker-defaults", action="store_true",
+                        help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
+                        help="Set both tools to two workers on the full attributed validator workload")
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
@@ -515,6 +688,18 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.worker_budget == 2:
+        if not spec.get("verify_direct_assembly_launch"):
+            parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
+        for key in ("rmut_args", "rmut_seed_args"):
+            if key in spec:
+                options = spec[key]
+                options[options.index("--switched-workers") + 1] = "2"
+                options.extend(["--switched-tests-isolated", "true"])
+        for key in ("stryker_config", "stryker_seed_config"):
+            if key in spec:
+                spec[key]["concurrency"] = 2
+        spec["verify_filtered_overlap"] = True
     if any((parent / ".git").exists() for parent in args.output.parents):
         parser.error("--output must be outside Git checkouts so the workload has its own project root")
     if args.measure and spec.get("comparison_only"):
@@ -532,8 +717,9 @@ def main():
     if spec.get("verify_outcome_reuse") and args.scenario != "incremental":
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
-        production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap"} or
+        production_patch = (args.manifest.resolve().parent / spec["production_patch"]
+                            if "production_patch" in spec else ROOT / "benchmarks/incremental/production.patch")
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex", "incremental-fluentvalidation-regex-all-scoped", "incremental-fluentvalidation-regex-all-full", "incremental-nodatime-tokens"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
@@ -552,9 +738,10 @@ def main():
     candidate_version = re.search(r"^rmut\s+(\S+)\s+rmut\s*$", rmut_version, re.I | re.M)
     if not candidate_version:
         raise ValueError("Install Rmut with --tool-path")
-    extract_source(spec, args.output / "input", args.checkout)
+    extract_source(spec, args.output / "input", args.checkout, args.manifest)
     write_json(args.output / "environment.json", {
         "workload": args.workload, "spec": spec, "scenario": args.scenario,
+        "stryker_defaults": args.stryker_defaults,
         "source_sha256": source_hash(args.output / "input"),
         "incremental_patch_sha256": hashlib.sha256(args.incremental_patch.read_bytes()).hexdigest()
         if args.incremental_patch is not None else None,
@@ -603,9 +790,25 @@ def main():
             {key: row["outcome"] for key, row in records[tool].items()} == reference[tool]
             for tool in TOOLS
         )
-        same = stable and not any(diff.values()) and all("error" not in row for row in samples.values())
+        coverage_gap = []
+        if spec.get("verify_all_operators") and args.stryker_defaults:
+            coverage_gap = [row for row in diff["outcome_mismatches"]
+                            if row["stryker"]["outcome"] == "noCoverage" and row["rmut"]["outcome"] == "survived"]
+        equivalent_edits = not any(value for key, value in diff.items() if key != "outcome_mismatches")
+        same = stable and equivalent_edits and diff["outcome_mismatches"] == coverage_gap and all(
+            "error" not in row for row in samples.values()
+        )
         pair = {"warmup": index < warmups, "order": order, "equivalent": same,
                 "stable": stable, "differential": diff, **samples}
+        if coverage_gap:
+            pair["coverage_survivor_difference"] = coverage_gap
+        if "mutation_file" in spec:
+            raw = {
+                tool: {tuple(row["identity"]): {"outcome": row["outcome"], "reason": row["reason"]}
+                       for row in samples[tool].get("mutants", [])}
+                for tool in TOOLS
+            }
+            pair["unscoped_differential"] = differential(raw["stryker"], raw["rmut"])
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:
@@ -625,7 +828,7 @@ def main():
     write_json(args.output / "summary.json", summary)
     print(json.dumps(summary, indent=2))
     passed = equivalent and (
-        not args.measure or args.scenario == "incremental" or all(row["verdict"] == "pass" for row in summary["performance"].values())
+        not args.measure or args.scenario == "incremental" or "mutation_file" in spec or all(row["verdict"] == "pass" for row in summary["performance"].values())
     )
     return 0 if passed else 1
 

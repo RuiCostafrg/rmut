@@ -1,0 +1,13 @@
+diff --git a/src/FluentValidation/Validators/RegularExpressionValidator.cs b/src/FluentValidation/Validators/RegularExpressionValidator.cs
+index 070de05..177d9c3 100644
+--- a/src/FluentValidation/Validators/RegularExpressionValidator.cs
++++ b/src/FluentValidation/Validators/RegularExpressionValidator.cs
+@@ -71,7 +71,7 @@ public override bool IsValid(ValidationContext<T> context, string value) {
+ 	}
+ 
+ 	private static Regex CreateRegex(string expression, RegexOptions options=RegexOptions.None) {
+-		return new Regex(expression, options, TimeSpan.FromSeconds(2.0));
++		return new Regex(expression, options, TimeSpan.FromSeconds(3.0));
+ 	}
+ 
+ 	public string Expression { get; }

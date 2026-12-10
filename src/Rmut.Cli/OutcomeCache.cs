@@ -53,7 +53,8 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null, Action<long, long>? deferredHashTiming = null)
+        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null,
+        Action<long, long>? deferredHashTiming = null, string? testFramework = null)
     {
         try
         {
@@ -64,7 +65,7 @@ internal sealed class OutcomeCache
                 return;
 
             var queryStarted = Stopwatch.GetTimestamp();
-            var attribution = captured ?? await EvaluateAttributionAsync(baselineProject, timeout, cancellation);
+            var attribution = captured ?? await EvaluateAttributionAsync(baselineProject, testFramework, timeout, cancellation);
             log?.Invoke(FormattableString.Invariant(
                 $"Outcome cache attribution: {Stopwatch.GetElapsedTime(queryStarted).TotalSeconds:F6} s"));
             if (attribution is null)
@@ -168,12 +169,14 @@ internal sealed class OutcomeCache
         }
     }
 
-    private static async Task<CacheAttribution?> EvaluateAttributionAsync(string project, TimeSpan timeout,
+    private static async Task<CacheAttribution?> EvaluateAttributionAsync(string project, string? framework, TimeSpan timeout,
         CancellationToken cancellation)
     {
-        var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
-            "msbuild", project, "-nologo", "-getProperty:MSBuildSDKsPath",
-            "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
+        string[] arguments = ["msbuild", project, "-nologo", "-getProperty:MSBuildSDKsPath",
+            "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath"];
+        if (framework is not null)
+            arguments = [.. arguments, $"-property:TargetFramework={framework}"];
+        var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation, arguments);
         if (sdk.ExitCode != 0 || sdk.TimedOut)
             return null;
 
@@ -227,7 +230,7 @@ internal sealed class OutcomeCache
     public void Save(RunReport report, CancellationToken cancellation)
     {
         if (fingerprint is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null ||
-            report.Mutants.Count == 0 || report.Mutants.Count != recorded.Count)
+            recorded.Count == 0 || report.Mutants.Count(mutant => mutant.Outcome != Outcome.Ignored) != recorded.Count)
             return;
 
         try
