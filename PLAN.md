@@ -16,7 +16,9 @@ For each agreed workload, require median elapsed time at most 0.50 times Stryker
 
 The seeded Noda Time Tokens run matched all five NUnit mutant outcomes in five measured pairs. Rmut used 0.688× the elapsed time (range 0.681–0.715), 0.564× the CPU seconds (0.543–0.598) and 0.706× the peak memory (0.695–0.730) of Stryker.NET. CPU and memory passed. Elapsed time still exceeded the 0.50× target. The same-host standalone control took 0.967× the elapsed time. [Noda Time benchmark and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/48549945344)
 
-On the SmartEnum matched edit, all five measured pairs agreed on 298 of 396 raw outcomes and 396 of 396 compatibility-reported outcomes. Rmut used 7.229× the elapsed time (6.955–7.473), 4.865× the CPU seconds (4.811–4.937) and 1.721× the peak memory (1.676–1.753). All three exceed their targets. Keep the 98 raw differences visible when evaluating compiler and test-runner optimizations. [SmartEnum benchmark and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/48549847846)
+On the SmartEnum clean control with the production edit already applied, all five measured pairs agreed on 298 of 396 raw outcomes and 396 of 396 compatibility-reported outcomes. Rmut used 7.229× the elapsed time (6.955–7.473), 4.865× the CPU seconds (4.811–4.937) and 1.721× the peak memory (1.676–1.753). All three exceed their targets. Keep the 98 raw differences visible when evaluating compiler and test-runner optimizations. [SmartEnum benchmark and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/48549847846)
+
+With both tools independently seeded before the SmartEnum production edit, Rmut used 10.403× the elapsed time (10.260–11.407), 12.023× the CPU seconds (11.563–12.461) and 2.565× the peak memory (2.332–2.684) in five measured pairs. The tools reported matching outcomes for all 396 edits. The incremental harness separately checks the changed source against fresh controls and records differences between skipped, ignored and compiler-rejected edits. [Seeded SmartEnum run and combined verdict](https://github.com/RuiCostafrg/rmut/actions/runs/48549847667)
 
 ## Performance evidence
 
