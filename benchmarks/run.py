@@ -103,10 +103,20 @@ def sample_memory(group, stream):
                       "processes": processes}), file=stream)
 
 
+def process_launcher(command, group=None):
+    # The shell must present the same build environment for seeds, fresh
+    # controls, and measured samples. Shells can normalize PWD on startup.
+    return [
+        "/bin/sh", "-c",
+        'if [ -n "$1" ]; then printf "%s" "$$" > "$1/cgroup.procs" || exit 125; fi; shift; exec "$@"',
+        "attach-cgroup", "" if group is None else str(group), *command,
+    ]
+
+
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(process_launcher(command), cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -115,10 +125,7 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                     raise
     with Cgroup(parent) as group, log.open("w") as stream:
         # Join before exec so all child work, including startup, inherits the cgroup.
-        launcher = [
-            "/bin/sh", "-c", 'printf "%s" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"',
-            "attach-cgroup", str(group.path), *command,
-        ]
+        launcher = process_launcher(command, group.path)
         start = time.monotonic()
         deadline = start + timeout
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
@@ -186,7 +193,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-assembly-launch"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -275,7 +282,7 @@ def run_tool(tool, args, spec, run_dir):
         result.update(sample)
         incremental = args.scenario == "incremental"
         scoped_switched = tool == "rmut" and spec.get("require_switched") and "mutation_file" in spec
-        if incremental or scoped_switched or (tool == "rmut" and spec.get("verify_all_operators")):
+        if incremental or scoped_switched or spec.get("verify_fresh_control") or (tool == "rmut" and spec.get("verify_all_operators")):
             fresh_dir = run_dir / "fresh"
             fresh_dir.mkdir()
             # Recreate the source to exclude build outputs from either incremental stage.
@@ -288,7 +295,7 @@ def run_tool(tool, args, spec, run_dir):
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
-            if tool == "rmut" and any(result["fresh_differential"].values()):
+            if (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
                 raise ValueError(f"{tool} outcomes differ from fresh execution")
         if incremental:
             result["seed_differential"] = differential(seed[1], records)
@@ -336,14 +343,18 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             exclusions = ()
+            excluded_compile_errors = set()
             if "mutation_file" in spec:
                 audit = audit_stryker_scope(data, workspace, spec)
                 write_json(directory / "scope-audit.json", audit)
+                excluded_compile_errors = {(row["path"], row["id"]) for row in audit
+                                           if row["scope"] == "excluded operator" and row["status"] == "CompileError"}
                 exclusions = ("Removed by mutate filter", "Removed by mutation type filter")
                 if any(row["scope"] == "included" and row["status"] == "Ignored" and
                        row["reason"] in exclusions for row in audit):
                     raise ValueError("Stryker excluded an unaccounted mutation inside the scoped file")
-            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions)
+            records = stryker_records(data, workspace, spec["project"], configured_exclusions=exclusions,
+                                     excluded_compile_errors=excluded_compile_errors)
             log = (directory / "tool.log").read_text()
             if "mutation_file" in spec:
                 workers = 2 if spec.get("verify_filtered_overlap") else 1
@@ -540,6 +551,24 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Rmut did not use switched execution for every mutant")
                 if "mutation_file" in spec and log.count("Switched build ready.") != int(bool(switched_ids)):
                     raise ValueError("Expected one shared mutant build for scoped switched execution")
+                if spec.get("require_msbuild_project_switch") and log.count(
+                    "MSBuild switched project control passed."
+                ) != int(bool(switched_ids)):
+                    raise ValueError("Expected the MSBuild switched project route")
+                if spec.get("require_reused_project_build") and log.count(
+                    "MSBuild reused baseline build for switched project."
+                ) != int(bool(switched_ids)):
+                    raise ValueError("Expected the incremental MSBuild switched project route")
+                if spec.get("require_private_project_compiler") and (
+                    log.count("MSBuild private baseline compiler stopped before tests.") != 1
+                    or any(line.startswith("Private compiler cleanup failed:") for line in log)
+                ):
+                    raise ValueError("Expected the private baseline compiler to stop before tests")
+            if spec.get("verify_seed_project_artifacts"):
+                restored = "MSBuild reused seed compilation artifacts for the edited baseline." in log
+                result["seed_artifacts_restored"] = restored
+                if restored != (not seed and not fresh):
+                    raise ValueError("Unexpected seed artifact reuse route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
@@ -690,7 +719,7 @@ def main():
     if args.scenario == "incremental":
         production_patch = (args.manifest.resolve().parent / spec["production_patch"]
                             if "production_patch" in spec else ROOT / "benchmarks/incremental/production.patch")
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex", "incremental-fluentvalidation-regex-all-scoped", "incremental-fluentvalidation-regex-all-full"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-fluentvalidation-regex", "incremental-fluentvalidation-regex-all-scoped", "incremental-fluentvalidation-regex-all-full", "incremental-nodatime-tokens"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

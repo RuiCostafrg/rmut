@@ -51,6 +51,8 @@ struct Sources {
     all_operators: bool,
     #[serde(default)]
     attribute_coverage: bool,
+    #[serde(default)]
+    include_relational_reversals: bool,
 }
 
 #[derive(Serialize)]
@@ -177,6 +179,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             &source.path,
             &source.content,
             sources.all_operators,
+            sources.include_relational_reversals,
         ) {
             Ok(discovery) => candidates.push(discovery),
             Err(error) => {
