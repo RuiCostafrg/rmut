@@ -103,10 +103,20 @@ def sample_memory(group, stream):
                       "processes": processes}), file=stream)
 
 
+def process_launcher(command, group=None):
+    # The shell must present the same build environment for seeds, fresh
+    # controls, and measured samples. Shells can normalize PWD on startup.
+    return [
+        "/bin/sh", "-c",
+        'if [ -n "$1" ]; then printf "%s" "$$" > "$1/cgroup.procs" || exit 125; fi; shift; exec "$@"',
+        "attach-cgroup", "" if group is None else str(group), *command,
+    ]
+
+
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
-            with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
+            with subprocess.Popen(process_launcher(command), cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
                 try:
                     return {"exit_code": process.wait(timeout=timeout)}
@@ -115,10 +125,7 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                     raise
     with Cgroup(parent) as group, log.open("w") as stream:
         # Join before exec so all child work, including startup, inherits the cgroup.
-        launcher = [
-            "/bin/sh", "-c", 'printf "%s" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"',
-            "attach-cgroup", str(group.path), *command,
-        ]
+        launcher = process_launcher(command, group.path)
         start = time.monotonic()
         deadline = start + timeout
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
