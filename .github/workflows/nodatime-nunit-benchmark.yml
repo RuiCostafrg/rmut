@@ -20,7 +20,10 @@ jobs:
       fail-fast: false
       matrix:
         scenario: [clean, incremental]
-        compiler: [standalone, private-server]
+        compiler: [standalone, private-server, seeded-artifacts]
+        exclude:
+          - scenario: clean
+            compiler: seeded-artifacts
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -33,6 +36,7 @@ jobs:
           dotnet-version: |
             8.0.x
             10.0.404
+            ${{ matrix.compiler == 'seeded-artifacts' && '10.0.403' || '' }}
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Install tools and fetch pinned upstream source
@@ -74,6 +78,14 @@ jobs:
                 else . end
               | .require_private_project_compiler = true
             )' benchmarks/nodatime-workloads.json > "$manifest"
+          fi
+          if [[ "$PROJECT_COMPILER" == seeded-artifacts ]]; then
+            manifest=benchmarks/nodatime-seeded-artifacts.json
+            jq '(."incremental-nodatime-tokens" |= (
+              .rmut_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
+              | .rmut_seed_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
+              | .verify_seed_project_artifacts = true
+            ))' benchmarks/nodatime-workloads.json > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
             --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
@@ -146,7 +158,17 @@ jobs:
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
               "${common[@]}" "${edit[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+            if [[ "$PROJECT_COMPILER" == seeded-artifacts ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            fi
           )
+      - name: Verify artifact invalidation against fresh builds
+        if: matrix.compiler == 'seeded-artifacts'
+        run: |
+          python3 -B benchmarks/nodatime-artifact-controls.py \
+            "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/nodatime-evidence/controls"
       - name: Save raw reports and benchmark evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -157,3 +179,6 @@ jobs:
             ${{ runner.temp }}/nodatime-evidence/**/*.log
             !${{ runner.temp }}/nodatime-evidence/**/source/**
             !${{ runner.temp }}/nodatime-evidence/**/input/**
+            !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
+            !${{ runner.temp }}/nodatime-evidence/controls/artifacts/**
+            !${{ runner.temp }}/nodatime-evidence/controls/original/**

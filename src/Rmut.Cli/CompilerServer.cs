@@ -41,6 +41,9 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     private DirectoryInfo SdkDirectory => Directory.GetParent(assembly)!.Parent!.Parent!;
 
+    public string SdkPath => SdkDirectory.FullName;
+    public string InstallPath => SdkDirectory.Parent!.Parent!.FullName;
+
     public bool IsSdkDirectory(string path) => SameFullPath(path, SdkDirectory.FullName);
 
     public string? FindSdkEnvironmentOverride()

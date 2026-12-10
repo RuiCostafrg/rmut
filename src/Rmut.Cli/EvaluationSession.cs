@@ -23,6 +23,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool includeRelationalReversals;
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
+    private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private string? productionTargetPath;
     private readonly bool profilePhases = Environment.GetEnvironmentVariable("RMUT_PROFILE_PHASES") == "1";
@@ -113,16 +114,23 @@ internal sealed class EvaluationSession : IAsyncDisposable
         useProjectCompilerServer = options.UseProjectCompilerServer;
         if (useProjectCompilerServer)
             execution += ":private-project-compiler";
+        if (options.ProjectArtifacts is not null)
+            execution += ":seeded-project-artifacts";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
         {
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            if (options.ProjectArtifacts is { } artifacts)
+                projectArtifacts = ProjectBuildArtifacts.TryOpen(artifacts, root, mutateFile!,
+                    options.OutcomeCache!.InputsPath, $"{execution}:{project}:{testProject}");
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation,
+                destination: projectArtifacts?.BuildRoot);
         }
         catch
         {
+            projectArtifacts?.Dispose();
             inputSnapshot?.Dispose();
             throw;
         }
@@ -139,9 +147,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!replayCompiler || switchedTestAssembly is null)
         {
             var started = Stopwatch.GetTimestamp();
-            var buildResult = useProjectCompilerServer
-                ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation)
-                : await BuildAsync(privateProject, cancellation);
+            var buildResult = await BuildOriginalProjectAsync(privateProject, cancellation);
             if (buildResult.Outcome != Outcome.Passed)
                 return buildResult;
 
@@ -158,7 +164,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 }
                 LogProfilePhase("Baseline build snapshot", snapshotStarted);
             }
+            var storeStarted = Stopwatch.GetTimestamp();
+            using var seed = projectArtifacts is not null &&
+                inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
+                ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
+                : null;
+            if (seed is not null)
+                LogProfilePhase("Seed artifact staging", storeStarted);
             var result = await TestAsync(privateProject, cancellation, executedTests: coveragePath is null ? null : baselineTests);
+            if (result.Outcome == Outcome.Passed)
+                seed?.Commit();
             LogProfilePhase("Baseline total", started);
             return result;
         }
@@ -202,6 +217,56 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return build;
         }
         return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    private async Task<RunResult> BuildOriginalProjectAsync(string privateProject, CancellationToken cancellation)
+    {
+        if (projectArtifacts is not null)
+        {
+            var validationStarted = Stopwatch.GetTimestamp();
+            var restored = await projectArtifacts.TryRestoreAsync(baselineWorkspace, privateProject, timeout, cancellation);
+            LogProfilePhase("Seed artifact validation", validationStarted);
+            if (restored)
+            {
+                var production = baselineWorkspace.Map(InputPath(project));
+                var target = await QueryTargetPathAsync(production, projectFramework, cancellation);
+                var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+                if (target is not null && testTarget is not null && File.Exists(target))
+                {
+                    var before = await File.ReadAllBytesAsync(target, cancellation);
+                    var build = await BuildAsync(privateProject, cancellation);
+                    var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(target));
+                    if (build.Outcome == Outcome.Passed && File.Exists(target) && File.Exists(dependency))
+                    {
+                        var after = await File.ReadAllBytesAsync(target, cancellation);
+                        var copied = await File.ReadAllBytesAsync(dependency, cancellation);
+                        if (!before.AsSpan().SequenceEqual(after) && after.AsSpan().SequenceEqual(copied))
+                        {
+                            log?.Invoke("MSBuild reused seed compilation artifacts for the edited baseline.");
+                            return build;
+                        }
+                    }
+                }
+                using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+                baselineWorkspace.RestoreSnapshot(clean);
+                log?.Invoke("Seed compilation artifacts rejected. Building a pristine baseline.");
+            }
+        }
+
+        return useProjectCompilerServer
+            ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation)
+            : await BuildAsync(privateProject, cancellation);
+    }
+
+    private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
+    {
+        string[] query = ["msbuild", projectPath, "-nologo", "-getProperty:TargetPath"];
+        if (framework is not null)
+            query = [.. query, $"-property:TargetFramework={framework}"];
+        var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
+        var target = evaluated.Output.Trim();
+        return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
+            Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
     }
 
     private async Task<RunResult> BuildProjectWithPrivateCompilerAsync(string privateProject,
@@ -615,13 +680,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             var privateProject = baselineWorkspace.Map(InputPath(testProject));
-            string[] query = ["msbuild", privateProject, "-nologo", "-getProperty:TargetPath"];
-            if (testFramework is not null)
-                query = [.. query, $"-property:TargetFramework={testFramework}"];
-            var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation, query);
-            var testTarget = evaluated.Output.Trim();
-            if (evaluated.ExitCode != 0 || evaluated.TimedOut || !Path.IsPathFullyQualified(testTarget) ||
-                !Workspace.Contains(baselineWorkspace.Root, testTarget))
+            var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+            if (testTarget is null)
                 return false;
 
             var restoreStarted = Stopwatch.GetTimestamp();
@@ -745,6 +805,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var artifactLease = projectArtifacts;
         using var snapshot = inputSnapshot;
         using var baseline = baselineWorkspace;
         using var replayInputs = replaySnapshot;

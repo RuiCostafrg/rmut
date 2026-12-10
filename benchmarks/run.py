@@ -186,7 +186,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -503,6 +503,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
                 ):
                     raise ValueError("Expected the private baseline compiler to stop before tests")
+            if spec.get("verify_seed_project_artifacts"):
+                restored = "MSBuild reused seed compilation artifacts for the edited baseline." in log
+                result["seed_artifacts_restored"] = restored
+                if restored != (not seed and not fresh):
+                    raise ValueError("Unexpected seed artifact reuse route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
