@@ -118,10 +118,10 @@ internal static class AttributedCoverage
         return observed.Count == expected.Count && Ordered(observed).SequenceEqual(Ordered(expected));
     }
 
-    internal static string Filter(IEnumerable<ExecutedTest> tests, bool complement = false) =>
-        string.Join(complement ? '&' : '|', tests.Select(test => test.FilterName)
+    internal static string Filter(IEnumerable<ExecutedTest> tests) =>
+        string.Join('|', tests.Select(test => test.FilterName)
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
-            .Select(name => $"FullyQualifiedName{(complement ? "!=" : "=")}{name}"));
+            .Select(name => $"FullyQualifiedName={name}"));
 
     internal static IReadOnlyList<ExecutedTest>? SharedControl(
         IReadOnlyDictionary<string, IReadOnlyList<ExecutedTest>> covering, IReadOnlyList<ExecutedTest> baseline)

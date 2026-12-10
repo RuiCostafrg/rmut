@@ -475,6 +475,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     for mutant_id, count in re.findall(
                         r"^Coverage cohort bounded ([A-Fa-f0-9]{64}) to (\d+) tests\.$", "\n".join(log), re.M)
                 ]
+                result["coverage_cohort_hits"] = [
+                    {"mutant_id": mutant_id, "tests": int(count)}
+                    for mutant_id, count in re.findall(
+                        r"^Coverage cohort hit ([A-Fa-f0-9]{64}) \((\d+) test cases\)\.$", "\n".join(log), re.M)
+                ]
                 phases = re.findall(r"^Coverage test phase: (.+), ([0-9.]+) s\.$", "\n".join(log), re.M)
                 result["coverage_test_phases"] = {
                     phase: {"launches": sum(name == phase for name, _ in phases),
@@ -485,8 +490,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Expected one shared filtered control")
                 if spec.get("verify_direct_assembly_launch"):
                     result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
-                    if not hits and result["direct_assembly_launches"] != len(selected) + 1:
-                        raise ValueError("Expected the direct launcher for each selected mutant and the shared control")
+                    if not hits and result["direct_assembly_launches"] != (
+                        result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
+                    ):
+                        raise ValueError("Expected the direct launcher for each filtered mutant attempt and the shared control")
                 if spec.get("verify_filtered_overlap") and not hits:
                     windows = re.findall(r"^Filtered test window: ([0-9A-Fa-f]{64}), (\d+), (\d+), (\d+)\.$",
                                          "\n".join(log), re.M)
