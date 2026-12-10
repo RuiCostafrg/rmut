@@ -21,9 +21,24 @@ jobs:
       matrix:
         scenario: [clean, incremental]
         scope: [scoped, full]
+        workers: [1]
+        include:
+          - scenario: test-only
+            scope: full
+            workers: 1
+          - scenario: clean
+            scope: full
+            workers: 2
+          - scenario: incremental
+            scope: full
+            workers: 2
+          - scenario: test-only
+            scope: full
+            workers: 2
     env:
       SCENARIO: ${{ matrix.scenario }}
       TEST_SCOPE: ${{ matrix.scope }}
+      WORKERS: ${{ matrix.workers }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -64,9 +79,40 @@ jobs:
           uptime
           git rev-parse HEAD
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          common=(--checkout "$RUNNER_TEMP/upstream" --timeout 1200 --stryker-defaults
+          common=(--checkout "$RUNNER_TEMP/upstream" --timeout 1200 --stryker-defaults --worker-budget "$WORKERS"
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut")
           workload="fluentvalidation-regex-all-$TEST_SCOPE"
+          if [[ "$SCENARIO" == test-only ]]; then
+            status=0
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "incremental-$workload" \
+              "${common[@]}" --scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch \
+              --output "$report/results" || status=$?
+            python3 - "$report/results/pair-01/pair.json" "$status" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              pair = json.load(stream)
+          stryker, rmut = pair["stryker"], pair["rmut"]
+          for tool in (stryker, rmut):
+              for stage in (tool, tool["seed"], tool["fresh"]):
+                  assert stage["exit_code"] == 0 and "error" not in stage, stage.get("error")
+          assert rmut["reused_outcomes"] == 0 and not any(rmut["fresh_differential"].values())
+          assert not any(rmut["seed_differential"].values())
+          assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
+          assert stryker["git_changed_files"] == 1
+          diff = pair["differential"]
+          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"]
+          [survivor] = diff["outcome_mismatches"]
+          assert survivor["identity"][1] == 1848 and survivor["rmut"]["outcome"] == "survived"
+          assert survivor["stryker"] == {"outcome": "ignored", "reason": "Removed by since filter"}
+          assert sys.argv[2] == "1"
+          scope = survivor["identity"][0]
+          executed = [row for row in stryker["mutants"] if row["identity"][0] == scope and row["outcome"] == "killed"]
+          assert len(executed) == 18 and all(row["reason"] == "One or more covering tests changed" for row in executed)
+          PY
+            exit 0
+          fi
           production=()
           if [[ "$SCENARIO" == incremental ]]; then
             workload="incremental-$workload"
@@ -83,13 +129,20 @@ jobs:
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
               "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
           )
+      - name: Profile isolated VSTest startup
+        if: matrix.scenario == 'clean' && matrix.scope == 'full' && matrix.workers == 1
+        run: |
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_vstest_launch.py \
+            "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/benchmark-evidence/launcher-profile"
       - name: Save raw reports and benchmark evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: regex-validator-all-${{ matrix.scenario }}-${{ matrix.scope }}
+          name: regex-validator-all-${{ matrix.scenario }}-${{ matrix.scope }}-${{ matrix.workers }}w
           path: |
             ${{ runner.temp }}/benchmark-evidence/**/*.json
             ${{ runner.temp }}/benchmark-evidence/**/*.log
             !${{ runner.temp }}/benchmark-evidence/**/source/**
             !${{ runner.temp }}/benchmark-evidence/**/input/**
+            !${{ runner.temp }}/benchmark-evidence/**/fixture/**

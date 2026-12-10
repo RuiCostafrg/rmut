@@ -332,34 +332,39 @@ pub fn instrument(
             continue;
         }
         let boolean_context = kind == SwitchKind::Condition;
-        if matches!(
-            kind,
-            SwitchKind::Constructor | SwitchKind::ReturnDefault | SwitchKind::Statement
-        ) {
+        if kind == SwitchKind::Statement {
+            result.push_str(&source[cursor..start]);
+            result.push_str("{ ");
+            for mutant in mutants {
+                let left = &source[start..mutant.start];
+                let right = &source[mutant.end..end];
+                write!(
+                    result,
+                    "if ({}) {{ {left}{}{right} }} else ",
+                    select(&mutant.id),
+                    mutant.replacement
+                )
+                .expect("writing to String cannot fail");
+            }
+            result.push_str("{ ");
+            result.push_str(&source[start..end]);
+            result.push_str(" } }");
+            cursor = end;
+            continue;
+        }
+        if matches!(kind, SwitchKind::Constructor | SwitchKind::ReturnDefault) {
             let [mutant] = mutants.as_slice() else {
                 return None;
             };
             result.push_str(&source[cursor..start]);
-            let selected = select(&mutant.id);
-            match kind {
-                SwitchKind::Constructor | SwitchKind::ReturnDefault => {
-                    let exit = if kind == SwitchKind::Constructor {
-                        "return;"
-                    } else {
-                        "return default;"
-                    };
-                    write!(result, "{{ if ({selected}) {{ {exit} }}")
-                        .expect("writing to String cannot fail");
-                    result.push_str(&source[start + 1..end]);
-                }
-                SwitchKind::Statement => {
-                    write!(result, "{{ if (!({selected})) {{ ")
-                        .expect("writing to String cannot fail");
-                    result.push_str(&source[start..end]);
-                    result.push_str(" } }");
-                }
-                _ => unreachable!(),
-            }
+            let exit = if kind == SwitchKind::Constructor {
+                "return;"
+            } else {
+                "return default;"
+            };
+            write!(result, "{{ if ({}) {{ {exit} }}", select(&mutant.id))
+                .expect("writing to String cannot fail");
+            result.push_str(&source[start + 1..end]);
             cursor = end;
             continue;
         }

@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
-internal sealed record ExecutedTest(Guid Id, string? FilterName);
+internal sealed record ExecutedTest(Guid Id, string DisplayName, string? FilterName);
 
 internal static class AttributedCoverage
 {
@@ -25,7 +25,8 @@ internal static class AttributedCoverage
                 try
                 {
                     var name = FindTest();
-                    var key = name.Length == 0 ? "unattributed" : global::System.Convert.ToHexString(
+                    var key = name.Length == 0 ? "unattributed" : name == "static-initialization" ? name :
+                        global::System.Convert.ToHexString(
                         global::System.Security.Cryptography.SHA256.HashData(global::System.Text.Encoding.UTF8.GetBytes(name)));
                     var path = global::System.IO.Path.Combine(root, id, key);
                     if (Recorded.TryAdd(path, 0))
@@ -45,8 +46,8 @@ internal static class AttributedCoverage
                 foreach (var frame in new global::System.Diagnostics.StackTrace().GetFrames())
                 {
                     var method = frame.GetMethod();
-                    if (method is { IsConstructor: true, IsStatic: true })
-                        return string.Empty;
+                    if (method?.Name == ".cctor")
+                        return "static-initialization";
                     var declaring = method?.DeclaringType;
                     if (method is null || declaring is null || declaring.Assembly.GetName().Name != {{JsonSerializer.Serialize(testAssembly)}})
                         continue;
@@ -69,7 +70,7 @@ internal static class AttributedCoverage
         }
         """;
 
-    internal static bool ReadTests(XElement run, int executed, HashSet<ExecutedTest> tests)
+    internal static string? ReadTests(XElement run, int executed, List<ExecutedTest> tests, List<ExecutedTest>? failedTests)
     {
         var ns = run.Name.Namespace;
         var results = run.Element(ns + "Results")?.Elements().ToArray() ?? [];
@@ -82,53 +83,93 @@ internal static class AttributedCoverage
             if (outcome == "NotExecuted")
                 continue;
             var rawId = (string?)result.Attribute("testId");
+            var display = (string?)result.Attribute("testName");
             if (result.Name != ns + "UnitTestResult" || outcome is not ("Passed" or "Failed") ||
-                !Guid.TryParse(rawId, out var id) || id == Guid.Empty)
-                return false;
+                string.IsNullOrEmpty(display) || !Guid.TryParse(rawId, out var id) || id == Guid.Empty)
+                return $"Unsupported TRX result ({result.Name.LocalName}, {outcome}).";
 
-            string? filterName = null;
-            if (definitions?[rawId].ToArray() is [var definition] &&
-                definition.Element(ns + "TestMethod") is { } method &&
-                ((string?)method.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                var name = $"{(string?)method.Attribute("className")}.{(string?)method.Attribute("name")}";
-                if (name.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_')))
-                    filterName = name;
-            }
-            if (!tests.Add(new ExecutedTest(id, filterName)))
-                return false;
+            var names = definitions?[rawId].Select(definition => FilterName(definition.Element(ns + "TestMethod")))
+                .Distinct(StringComparer.Ordinal).ToArray();
+            // The old xUnit adapter can report repeated IDs or theory rows.
+            // Retain every row and only filter when its definitions agree.
+            var test = new ExecutedTest(id, display, names is [var name] ? name : null);
+            tests.Add(test);
+            if (outcome == "Failed")
+                failedTests?.Add(test);
             counted++;
         }
-        return counted == executed;
+        return counted == executed ? null : $"TRX result count {counted} does not match executed count {executed}.";
     }
 
-    internal static bool SameTests(IReadOnlyCollection<ExecutedTest> observed, IReadOnlyCollection<ExecutedTest> expected) =>
-        observed.Count == expected.Count && observed.ToHashSet().SetEquals(expected);
+    private static string? FilterName(XElement? method)
+    {
+        if (((string?)method?.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) != true)
+            return null;
+        var name = $"{(string?)method.Attribute("className")}.{(string?)method.Attribute("name")}";
+        return name.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            ? name : null;
+    }
 
-    internal static string Filter(IEnumerable<ExecutedTest> tests) => string.Join('|',
-        tests.Select(test => test.FilterName).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
+    internal static bool SameTests(IReadOnlyCollection<ExecutedTest> observed, IReadOnlyCollection<ExecutedTest> expected)
+    {
+        static IEnumerable<ExecutedTest> Ordered(IEnumerable<ExecutedTest> tests) => tests.OrderBy(test => test.Id)
+            .ThenBy(test => test.DisplayName, StringComparer.Ordinal).ThenBy(test => test.FilterName, StringComparer.Ordinal);
+
+        return observed.Count == expected.Count && Ordered(observed).SequenceEqual(Ordered(expected));
+    }
+
+    internal static string Filter(IEnumerable<ExecutedTest> tests) =>
+        string.Join('|', tests.Select(test => test.FilterName)
+            .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
             .Select(name => $"FullyQualifiedName={name}"));
 
-    internal static Dictionary<string, IReadOnlyList<ExecutedTest>> ReadMarkers(
-        string markerPath, IReadOnlyList<ExecutedTest> baseline)
+    internal static IReadOnlyList<ExecutedTest>? SharedControl(
+        IReadOnlyDictionary<string, IReadOnlyList<ExecutedTest>> covering, IReadOnlyList<ExecutedTest> baseline)
     {
-        var result = new Dictionary<string, IReadOnlyList<ExecutedTest>>(StringComparer.Ordinal);
+        if (covering.Count < 2)
+            return null;
+
+        var names = covering.Values.SelectMany(tests => tests).Select(test => test.FilterName)
+            .ToHashSet(StringComparer.Ordinal);
+        // Select from the baseline to retain the multiplicity of xUnit theory rows.
+        var cohort = baseline.Where(test => names.Contains(test.FilterName)).ToArray();
+        var largest = covering.Values.Max(tests => tests.Count);
+        return cohort.Length < baseline.Count && cohort.Length <= 2 * largest ? cohort : null;
+    }
+
+    internal static Dictionary<string, HashSet<string>>? ReadHits(string markerPath)
+    {
+        var result = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
         var root = new DirectoryInfo(markerPath);
         if (!root.Exists)
             return result;
-        var mutants = root.GetFileSystemInfos();
-        if (mutants.Any(entry => !IsMarker(entry)))
-            return result;
+        foreach (var mutant in root.GetFileSystemInfos())
+        {
+            if (!IsMarker(mutant))
+                return null;
+            var hits = ((DirectoryInfo)mutant).GetFileSystemInfos();
+            if (hits.Length == 0 || hits.Any(hit => !IsMarker(hit) &&
+                (hit is not DirectoryInfo || (hit.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    hit.Name is not ("unattributed" or "static-initialization"))))
+                return null;
+            result.Add(mutant.Name, hits.Select(hit => hit.Name).ToHashSet(StringComparer.Ordinal));
+        }
+        return result;
+    }
+
+    internal static Dictionary<string, IReadOnlyList<ExecutedTest>> AttributeHits(
+        Dictionary<string, HashSet<string>> hitsByMutant, IReadOnlyList<ExecutedTest> baseline)
+    {
+        var result = new Dictionary<string, IReadOnlyList<ExecutedTest>>(StringComparer.Ordinal);
         var tests = baseline.Where(test => test.FilterName is not null).ToLookup(
             test => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(test.FilterName!))), StringComparer.Ordinal);
-        foreach (var mutant in mutants.Cast<DirectoryInfo>())
+        foreach (var (mutant, hits) in hitsByMutant)
         {
-            var hits = mutant.GetFileSystemInfos();
-            if (hits.Length == 0 || hits.Any(hit => !IsMarker(hit) || !tests.Contains(hit.Name)))
+            if (hits.Any(hit => !tests.Contains(hit)))
                 continue;
-            var covered = hits.SelectMany(hit => tests[hit.Name]).ToArray();
+            var covered = hits.SelectMany(hit => tests[hit]).ToArray();
             if (covered.Length < baseline.Count)
-                result.Add(mutant.Name, covered);
+                result.Add(mutant, covered);
         }
         return result;
     }

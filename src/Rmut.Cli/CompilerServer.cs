@@ -10,6 +10,15 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public static async Task<CompilerServer?> TryCreateAsync(string directory, TimeSpan timeout,
         CancellationToken cancellation)
     {
+        if (await FindSdkDirectoryAsync(directory, timeout, cancellation) is not { } sdk)
+            return null;
+        var compiler = Path.Combine(sdk, "Roslyn", "bincore", "VBCSCompiler.dll");
+        return File.Exists(compiler) ? new CompilerServer(compiler) : null;
+    }
+
+    internal static async Task<string?> FindSdkDirectoryAsync(string directory, TimeSpan timeout,
+        CancellationToken cancellation)
+    {
         try
         {
             var versionTask = DotnetProcess.RunAsync(directory, timeout, cancellation, "--version");
@@ -28,10 +37,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             if (matches.Length != 1)
                 return null;
 
-            var compiler = Path.Combine(matches[0][prefix.Length..^1], selected, "Roslyn", "bincore", "VBCSCompiler.dll");
-            return Path.IsPathFullyQualified(compiler) && File.Exists(compiler)
-                ? new CompilerServer(compiler)
-                : null;
+            var sdk = Path.Combine(matches[0][prefix.Length..^1], selected);
+            return Path.IsPathFullyQualified(sdk) && Directory.Exists(sdk) ? sdk : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception)
         {
