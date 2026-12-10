@@ -12,7 +12,7 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string testAssembly;
     private readonly string projectContents;
 
-    private CompilerReplay(string project, string framework, string testAssembly)
+    private CompilerReplay(string project, string framework, string testAssembly, string? freshTestProject = null)
     {
         this.project = project;
         this.framework = framework;
@@ -30,6 +30,16 @@ internal sealed class CompilerReplay : IDisposable
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureDiscovery)"),
                     new XAttribute("Lines", "$(TargetFileName);$(MSBuildBinPath);$(DOTNET_HOST_PATH);$(NETCoreSdkRuntimeIdentifier);@(Compile->'%(FullPath)')"),
                     new XAttribute("Overwrite", "true"))));
+        if (freshTestProject is not null)
+        {
+            target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestReferences"),
+                new XAttribute("AfterTargets", "CoreCompile"),
+                new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                new XElement("WriteLinesToFile", new XAttribute("File", Path.Combine(capture.FullName, "test-references.txt")),
+                    new XAttribute("Lines", "@(ReferencePathWithRefAssemblies->'%(FullPath)')"),
+                    new XAttribute("Overwrite", "true"))));
+            FreshTestProject = freshTestProject;
+        }
         try
         {
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
@@ -47,10 +57,65 @@ internal sealed class CompilerReplay : IDisposable
 
     private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
 
+    private string? FreshTestProject { get; }
+
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
-        $"-p:RmutCaptureDiscovery={DiscoveryPath}"];
+        $"-p:RmutCaptureDiscovery={DiscoveryPath}",
+        .. (FreshTestProject is { } test ? new[] { $"-p:RmutCaptureTestProject={test}" } : [])];
+
+    public static CompilerReplay CaptureFreshBuild(string project, string testProject) => new(project, "", "", testProject);
+
+    public async Task<FreshCompilation?> ReadFreshCompilationAsync(CompilerServer server, string intermediate,
+        CancellationToken cancellation)
+    {
+        if (!File.Exists(PlanPath) || !await HasSupportedImportsAsync(server, cancellation))
+            return null;
+
+        var directory = Path.GetDirectoryName(project)!;
+        var arguments = await File.ReadAllLinesAsync(PlanPath, cancellation);
+        var reference = Path.Combine(Path.GetDirectoryName(intermediate)!, "refint", Path.GetFileName(intermediate));
+        if (!HasOutput(arguments, "/out:", directory, intermediate) ||
+            !HasOutput(arguments, "/refout:", directory, reference) || !File.Exists(reference) ||
+            arguments.Any(arg => arg.StartsWith('@') ||
+                new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
+                    .Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))))
+            return null;
+
+        var publicReference = Path.Combine(Path.GetDirectoryName(intermediate)!, "ref", Path.GetFileName(intermediate));
+        var testReferences = Path.Combine(capture.FullName, "test-references.txt");
+        if (!File.Exists(DiscoveryPath) || !File.Exists(testReferences) || !File.Exists(publicReference))
+            return null;
+        var discovery = await File.ReadAllLinesAsync(DiscoveryPath, cancellation);
+        var references = await File.ReadAllLinesAsync(testReferences, cancellation);
+        var referenceBytes = File.ReadAllBytes(reference);
+        if (discovery.Length < 5 || !server.IsSdkDirectory(discovery[1]) ||
+            !references.Contains(publicReference, StringComparer.Ordinal) ||
+            references.Any(path => Workspace.Contains(directory, path) && path != publicReference) ||
+            !referenceBytes.AsSpan().SequenceEqual(File.ReadAllBytes(publicReference)))
+            return null;
+
+        return new FreshCompilation(directory, intermediate, reference, referenceBytes, arguments,
+            discovery.Skip(4).ToHashSet(StringComparer.Ordinal));
+    }
+
+    internal sealed record FreshCompilation(string Directory, string Assembly, string Reference, byte[] BaselineReference,
+        string[] Arguments, HashSet<string> Sources)
+    {
+        public async Task<bool> PreservesReferenceAsync(CompilerServer server, string source, TimeSpan timeout,
+            CancellationToken cancellation)
+        {
+            if (!Sources.Contains(source))
+                return false;
+
+            File.Delete(Reference);
+            var build = await server.ReplayAsync(Directory, timeout, cancellation, Arguments,
+                rejectFrameworkTypeConflicts: false);
+            return build.ExitCode == 0 && File.Exists(Assembly) && File.Exists(Reference) &&
+                BaselineReference.AsSpan().SequenceEqual(File.ReadAllBytes(Reference));
+        }
+    }
 
     public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
     {

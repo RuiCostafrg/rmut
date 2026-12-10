@@ -163,7 +163,9 @@ internal static class NativeRunner
                         break;
                     case CompileBlockProbe probe when (uint)probe.Index < (uint)sourceCount && probe.Content is not null:
                         var previousPipe = session.BlockProbeCompilerPipe;
+                        var probeStarted = Stopwatch.GetTimestamp();
                         var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
+                        session.RecordPhase("block probe", probeStarted);
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
                             log($"Block probe compiler pipe: {pipe}");
                         await ReplyAsync(probeResult);
@@ -192,6 +194,8 @@ internal static class NativeRunner
                         log(message.Text);
                         break;
                     case Finish finish when finish.Report is not null:
+                        foreach (var phase in session.PhaseTimings)
+                            log(phase);
                         engine.StandardInput.Close();
                         await engine.WaitForExitAsync(cancellation);
                         cancellation.ThrowIfCancellationRequested();

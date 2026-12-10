@@ -239,6 +239,37 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task CompileOnlyReplayUsesCurrentDependencyBinding()
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string mutant = "public static class Calculator { public static int Tested() => Support.Pick(1); }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        var dependency = Path.Combine(Path.GetDirectoryName(fixture.BuildPropsPath)!, "prod", "Support.cs");
+        File.WriteAllText(dependency, "internal static class Support { internal static int Pick(int value) => value; }");
+        try
+        {
+            await using var session = fixture.CreateFreshSession();
+            var discovery = await session.DiscoverAsync(default);
+            Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+            var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+            Assert.True(index >= 0);
+            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, mutant, default, compileOnly: true)).Outcome);
+            Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
+
+            File.WriteAllText(dependency, "internal static class Support { internal static int Pick(string value) => value.Length; }");
+            var result = await session.EvaluateMutantAsync(index, mutant, default, compileOnly: true);
+            Assert.Equal(Outcome.BuildFailed, result.Outcome);
+            Assert.Contains("CS1503", result.Details);
+            Assert.Equal("Fresh incremental build skipped: authored inputs changed.", session.FreshBuildDiagnostic);
+        }
+        finally
+        {
+            File.Delete(dependency);
+        }
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task FreshSnapshotRebuildsChangedReferencesAndInvalidatesChangedProps()
     {
         using var fixture = new Fixture("""
@@ -761,6 +792,9 @@ public sealed class MutationRunnerTests
         }
 
         public string BuildPropsPath => Path.Combine(root.FullName, "Directory.Build.props");
+
+        public EvaluationSession CreateFreshSession() => new(
+            options with { ReuseFreshBuild = true, UseFreshCompilerServer = true }, TimeSpan.FromMinutes(2), default);
 
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);
