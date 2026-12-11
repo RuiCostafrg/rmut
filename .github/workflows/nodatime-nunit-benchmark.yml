@@ -132,6 +132,7 @@ jobs:
           report = Path(sys.argv[1])
           starts = {}
           durations = []
+          rmut_processes = set()
           controllers = set()
           controller_hosts = {}
           directories = {}
@@ -143,7 +144,11 @@ jobs:
               change = re.match(r'chdir\("([^"]+)"\)\s+= 0$', event)
               if change:
                   directories[pid] = change[1]
-              if event.startswith("execve(") and '"/port:' in event and '/vstest.console.dll"' in event:
+              if re.match(r'execve\("[^"]+/rmut/rmut"', event):
+                  rmut_processes.add(pid)
+              controller_parent = re.search(r'"/parentprocessid:(\d+)"', event)
+              if (event.startswith("execve(") and '"/port:' in event and '/vstest.console.dll"' in event and
+                  controller_parent and controller_parent[1] in rmut_processes):
                   controllers.add(pid)
               host = re.search(r'"([^"]+/testhost(?:\.dll)?)"', event)
               if event.startswith("execve(") and host:
