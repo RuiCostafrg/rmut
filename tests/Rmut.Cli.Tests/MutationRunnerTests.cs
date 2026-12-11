@@ -50,8 +50,7 @@ public sealed class MutationRunnerTests
         var log = new List<string>();
         var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
         var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true,
-            switchedWorkers: 2, switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll",
-            reuseBaselineBuild: true, reuseFreshBuild: true, useFreshCompilerServer: true);
+            switchedWorkers: 2, reuseFreshBuild: true, useFreshCompilerServer: true);
 
         Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
         Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
@@ -59,6 +58,8 @@ public sealed class MutationRunnerTests
         Assert.Collection(switched.Mutants,
             mutant => Assert.Equal(Outcome.Killed, mutant.Outcome),
             mutant => Assert.Equal(Outcome.Survived, mutant.Outcome));
+        Assert.True(log.Contains("Switched batch completed with 2 workers."), string.Join(Environment.NewLine, log));
+        Assert.Equal(2, log.Count(line => line == "Fresh compile-only classification reused the verified test reference."));
         Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         Assert.DoesNotContain("Switched control completed with a speculative mutant.", log);
