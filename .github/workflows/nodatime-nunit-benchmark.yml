@@ -162,7 +162,9 @@ jobs:
           log = (report / "parity/pair-01/rmut/tool.log").read_text()
           config = json.loads((report / "parity/environment.json").read_text())["spec"]
           if config.get("require_persistent_project_mutants"):
-              expected = log.count("Persistent controller mutant matched the complete switched control suite.")
+              marker = "Persistent controller mutant matched the complete switched control suite."
+              seed_log = (report / "parity/pair-01/rmut/seed/tool.log").read_text()
+              expected = log.count(marker) + seed_log.count(marker)
               host_counts = {controller: sum(row["controller"] == controller for row in controller_hosts.values())
                              for controller in controllers}
               if (len(host_counts) != 2 or set(host_counts.values()) != {expected // 2} or
