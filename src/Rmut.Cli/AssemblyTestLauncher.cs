@@ -32,7 +32,8 @@ internal sealed class AssemblyTestLauncher(string console, IReadOnlyDictionary<s
         });
     }
 
-    internal PersistentTestController CreateController(string directory) => new(console, environment, directory);
+    internal PersistentTestController? TryCreateController(string? evaluatedConsole, string directory) =>
+        evaluatedConsole == console ? new(console, environment, directory) : null;
 
     internal async Task<ProcessResult> RunAsync(string directory, string assembly, string results, string? filter,
         KeyValuePair<string, string>? selection, TimeSpan timeout, CancellationToken cancellation,

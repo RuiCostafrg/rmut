@@ -278,14 +278,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private static readonly string[] CustomTestProperties = [
         "RunSettingsFilePath", "VSTestSetting", "VSTestTestAdapterPath", "VSTestPlatform",
-        "VSTestTestCaseFilter", "VSTestCollect", "VSTestCLIRunSettings", "VSTestLogger",
+        "PlatformTarget", "VSTestFramework", "VSTestTestCaseFilter", "VSTestCollect", "VSTestCLIRunSettings", "VSTestLogger",
         "VSTestDiag", "VSTestBlame", "VSTestListTests", "TestingPlatformDotnetTestSupport",
     ];
 
     private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation,
-        Action<bool>? plainVSTest = null)
+        Action<string?>? evaluatedTestConsole = null)
     {
-        var properties = plainVSTest is null ? "TargetPath" : $"TargetPath,{string.Join(',', CustomTestProperties)}";
+        var properties = evaluatedTestConsole is null
+            ? "TargetPath"
+            : $"TargetPath,VSTestConsolePath,{string.Join(',', CustomTestProperties)}";
         string[] query = ["msbuild", projectPath, "-nologo", $"-getProperty:{properties}"];
         if (framework is not null)
             query = [.. query, $"-property:TargetFramework={framework}"];
@@ -293,13 +295,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var target = evaluated.Output.Trim();
         if (evaluated.ExitCode != 0 || evaluated.TimedOut)
             return null;
-        if (plainVSTest is not null)
+        if (evaluatedTestConsole is not null)
         {
             try
             {
                 using var evaluation = JsonDocument.Parse(target);
                 var values = evaluation.RootElement.GetProperty("Properties");
-                plainVSTest(CustomTestProperties.All(name => string.IsNullOrEmpty(values.GetProperty(name).GetString())));
+                var usesCustomSettings = CustomTestProperties.Any(name => !string.IsNullOrEmpty(values.GetProperty(name).GetString()));
+                evaluatedTestConsole(usesCustomSettings ? null : values.GetProperty("VSTestConsolePath").GetString());
                 target = values.GetProperty("TargetPath").GetString() ?? "";
             }
             catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
@@ -741,9 +744,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             var privateProject = baselineWorkspace.Map(InputPath(testProject));
-            var plainVSTest = false;
+            string? evaluatedTestConsole = null;
             var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation,
-                usePersistentController ? plain => plainVSTest = plain : null);
+                usePersistentController ? console => evaluatedTestConsole = console : null);
             if (testTarget is null)
                 return false;
 
@@ -771,17 +774,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
-            var tests = directAssemblyLaunch || plainVSTest ? new List<ExecutedTest>() : null;
+            var tests = directAssemblyLaunch || !string.IsNullOrEmpty(evaluatedTestConsole) ? new List<ExecutedTest>() : null;
             if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation, executedTests: tests)).Outcome != Outcome.Passed)
                 return false;
             if (tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
                     Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
             {
                 if (usePersistentController)
-                    persistentController = launcher.CreateController(Path.GetDirectoryName(privateProject)!);
+                    persistentController = launcher.TryCreateController(evaluatedTestConsole, Path.GetDirectoryName(privateProject)!);
                 else
                     assemblyLauncher = launcher;
-                projectTestSuite = (testTarget, tests);
+                if (assemblyLauncher is not null || persistentController is not null)
+                    projectTestSuite = (testTarget, tests);
             }
 
             log?.Invoke("MSBuild reused baseline build for switched project.");
