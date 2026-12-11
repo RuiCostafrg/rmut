@@ -2,6 +2,11 @@ name: Noda Time NUnit module benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      persistent_controller_trial:
+        description: Compare persistent controller with direct launch on the same host
+        type: boolean
+        default: false
   push:
     branches: [bench/nodatime-nunit-module]
     paths:
@@ -18,15 +23,7 @@ jobs:
     timeout-minutes: ${{ matrix.scenario == 'incremental' && 120 || 60 }}
     strategy:
       fail-fast: false
-      matrix:
-        scenario: [clean, incremental]
-        compiler: [standalone, private-server, seeded-artifacts]
-        include:
-          - scenario: incremental
-            compiler: seeded-direct
-        exclude:
-          - scenario: clean
-            compiler: seeded-artifacts
+      matrix: ${{ fromJSON(inputs.persistent_controller_trial && '{"include":[{"scenario":"incremental","compiler":"seeded-persistent"}]}' || '{"include":[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]}') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -89,7 +86,7 @@ jobs:
               | .rmut_seed_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
               | .verify_seed_project_artifacts = true
             ))' benchmarks/nodatime-workloads.json > "$manifest"
-            if [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
+            if [[ "$PROJECT_COMPILER" == seeded-direct || "$PROJECT_COMPILER" == seeded-persistent ]]; then
               reference="$manifest"
               manifest=benchmarks/nodatime-seeded-direct.json
               jq '(."incremental-nodatime-tokens" |= (
@@ -97,6 +94,16 @@ jobs:
                 | .rmut_seed_args += ["--switched-assembly-launch", "direct"]
                 | .require_direct_project_mutants = true
               ))' "$reference" > "$manifest"
+              if [[ "$PROJECT_COMPILER" == seeded-persistent ]]; then
+                reference="$manifest"
+                manifest=benchmarks/nodatime-seeded-persistent.json
+                jq '(."incremental-nodatime-tokens" |= (
+                  .rmut_args[-1] = "persistent"
+                  | .rmut_seed_args[-1] = "persistent"
+                  | del(.require_direct_project_mutants)
+                  | .require_persistent_project_mutants = true
+                ))' "$reference" > "$manifest"
+              fi
             fi
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
@@ -174,6 +181,10 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == seeded-persistent ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-seeded-direct"
             elif [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \

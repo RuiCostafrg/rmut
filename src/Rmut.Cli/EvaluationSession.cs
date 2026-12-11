@@ -39,6 +39,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? coveragePath;
     private readonly bool directAssemblyLaunch;
     private AssemblyTestLauncher? assemblyLauncher;
+    private readonly bool usePersistentController;
+    private PersistentTestController? persistentController;
     private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
     private Dictionary<string, IReadOnlyList<ExecutedTest>>? coveringTests;
@@ -84,6 +86,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         root = Workspace.FindRoot(project, testProject);
         allOperators = options.AllOperators;
         directAssemblyLaunch = options.DirectAssemblyLaunch;
+        usePersistentController = options.PersistentTestController;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
@@ -129,6 +132,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":seeded-project-artifacts";
         if (directAssemblyLaunch)
             execution += ":direct-assembly-launch";
+        if (usePersistentController)
+            execution += ":persistent-test-controller";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -271,14 +276,38 @@ internal sealed class EvaluationSession : IAsyncDisposable
             : await BuildAsync(privateProject, cancellation);
     }
 
-    private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
+    private static readonly string[] CustomTestProperties = [
+        "RunSettingsFilePath", "VSTestSetting", "VSTestTestAdapterPath", "VSTestPlatform",
+        "VSTestTestCaseFilter", "VSTestCollect", "VSTestCLIRunSettings", "VSTestLogger",
+        "VSTestDiag", "VSTestBlame", "VSTestListTests", "TestingPlatformDotnetTestSupport",
+    ];
+
+    private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation,
+        Action<bool>? plainVSTest = null)
     {
-        string[] query = ["msbuild", projectPath, "-nologo", "-getProperty:TargetPath"];
+        var properties = plainVSTest is null ? "TargetPath" : $"TargetPath,{string.Join(',', CustomTestProperties)}";
+        string[] query = ["msbuild", projectPath, "-nologo", $"-getProperty:{properties}"];
         if (framework is not null)
             query = [.. query, $"-property:TargetFramework={framework}"];
         var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
         var target = evaluated.Output.Trim();
-        return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
+        if (evaluated.ExitCode != 0 || evaluated.TimedOut)
+            return null;
+        if (plainVSTest is not null)
+        {
+            try
+            {
+                using var evaluation = JsonDocument.Parse(target);
+                var values = evaluation.RootElement.GetProperty("Properties");
+                plainVSTest(CustomTestProperties.All(name => string.IsNullOrEmpty(values.GetProperty(name).GetString())));
+                target = values.GetProperty("TargetPath").GetString() ?? "";
+            }
+            catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
+            {
+                return null;
+            }
+        }
+        return Path.IsPathFullyQualified(target) &&
             Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
     }
 
@@ -712,7 +741,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             var privateProject = baselineWorkspace.Map(InputPath(testProject));
-            var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+            var plainVSTest = false;
+            var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation,
+                usePersistentController ? plain => plainVSTest = plain : null);
             if (testTarget is null)
                 return false;
 
@@ -740,13 +771,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
-            var tests = directAssemblyLaunch ? new List<ExecutedTest>() : null;
+            var tests = directAssemblyLaunch || plainVSTest ? new List<ExecutedTest>() : null;
             if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation, executedTests: tests)).Outcome != Outcome.Passed)
                 return false;
             if (tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
                     Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
             {
-                assemblyLauncher = launcher;
+                if (usePersistentController)
+                    persistentController = launcher.CreateController();
+                else
+                    assemblyLauncher = launcher;
                 projectTestSuite = (testTarget, tests);
             }
 
@@ -911,6 +945,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var projectSnapshot = projectBuildSnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
+        await using var controller = persistentController;
         try
         {
             await CompleteCacheValidationAsync();
@@ -1052,7 +1087,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        if (selection is not null && projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
+        if (selection is not null && projectTestSuite is { } suite && (assemblyLauncher is not null || persistentController is not null))
         {
             var observed = new List<ExecutedTest>();
             var assembly = workspace.Map(suite.Assembly);
@@ -1060,19 +1095,29 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 File.Exists(Path.ChangeExtension(assembly, ".runtimeconfig.json")))
             {
                 var launched = await TestAsync(privateProject, cancellation, selection, assembly,
-                    executedTests: observed, launcher: projectLauncher, launchFramework: ".NETCoreApp,Version=v10.0");
+                    executedTests: observed, launcher: assemblyLauncher, launchFramework: ".NETCoreApp,Version=v10.0",
+                    controller: persistentController);
                 if (launched.Outcome is Outcome.Passed or Outcome.TestFailed &&
                     AttributedCoverage.SameTests(observed, suite.Tests))
                 {
-                    log?.Invoke("Direct project mutant matched the complete switched control suite.");
+                    log?.Invoke(persistentController is null
+                        ? "Direct project mutant matched the complete switched control suite."
+                        : "Persistent controller mutant matched the complete switched control suite.");
                     LogSwitchedTestTime(selection, started);
                     return launched;
                 }
             }
 
+            if (persistentController is not null)
+                log?.Invoke("Persistent controller result rejected. Retrying through the project.");
             // A direct run can have written files. Retry through the project in
             // a new copy, and use the project path for subsequent mutants.
             projectTestSuite = null;
+            if (persistentController is not null)
+            {
+                await persistentController.DisposeAsync();
+                persistentController = null;
+            }
             using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             return await TestSwitchedAsync(template, clean, cancellation, selection);
         }
@@ -1113,7 +1158,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
         KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
         List<ExecutedTest>? executedTests = null, string? filter = null, List<ExecutedTest>? failedTests = null,
-        AssemblyTestLauncher? launcher = null, string? launchFramework = null)
+        AssemblyTestLauncher? launcher = null, string? launchFramework = null, PersistentTestController? controller = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -1134,9 +1179,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (filter is not null)
             arguments = [.. arguments, "--filter", filter];
         var started = Stopwatch.GetTimestamp();
-        var test = launcher is null
-            ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
-            : await launcher.RunAsync(directory, assembly!, results, filter, selection, timeout, cancellation, launchFramework);
+        var test = controller is not null
+            ? await controller.RunAsync(directory, assembly!, results, selection!.Value, timeout, cancellation)
+            : launcher is null
+                ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
+                : await launcher.RunAsync(directory, assembly!, results, filter, selection, timeout, cancellation, launchFramework);
         if (launcher is not null)
             log?.Invoke("Direct assembly test launched.");
         LogProfilePhase("VSTest command", started);

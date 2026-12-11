@@ -564,6 +564,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["direct_project_mutants"] = accepted
                     if accepted != len(switched_ids):
                         raise ValueError("Expected complete direct test results for every switched mutant")
+                if spec.get("require_persistent_project_mutants"):
+                    accepted = log.count("Persistent controller mutant matched the complete switched control suite.")
+                    result["persistent_project_mutants"] = accepted
+                    if accepted != len(switched_ids):
+                        raise ValueError("Expected complete controller test results for every switched mutant")
                 if spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
