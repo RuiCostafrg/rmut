@@ -363,18 +363,20 @@ public sealed class MutationRunnerTests
         const string invalid = "public static class Calculator { public static int Tested() { } }";
         const string valid = "public static class Calculator { public static int Tested() => 6; }";
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
-        await using var session = fixture.CreateFreshSession();
+        await using var session = fixture.CreateFreshSession(probeBlocks: true);
         var discovery = await session.DiscoverAsync(default);
         Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
         var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
         Assert.True(index >= 0);
 
+        Assert.Equal(Outcome.Passed, (await session.CompileBlockProbeAsync(index, valid, default)).Outcome);
         var result = await session.EvaluateMutantAsync(index, invalid, default, compileOnly: true);
         Assert.Equal(Outcome.BuildFailed, result.Outcome);
         Assert.Contains("CS0161", result.Details);
         Assert.Equal("Fresh compile-only classification rejected by the production compiler.", session.FreshBuildDiagnostic);
         Assert.Equal(Outcome.Passed,
             (await session.EvaluateMutantAsync(index, valid, default, compileOnly: true)).Outcome);
+        Assert.Equal(Outcome.BuildFailed, (await session.CompileBlockProbeAsync(index, invalid, default)).Outcome);
         fixture.AssertInputsUnchanged();
     }
 
@@ -902,8 +904,12 @@ public sealed class MutationRunnerTests
 
         public string BuildPropsPath => Path.Combine(root.FullName, "Directory.Build.props");
 
-        public EvaluationSession CreateFreshSession() => new(
-            options with { ReuseFreshBuild = true, UseFreshCompilerServer = true }, TimeSpan.FromMinutes(2), default);
+        public EvaluationSession CreateFreshSession(bool probeBlocks = false) => new(
+            options with
+            {
+                ReuseFreshBuild = true, UseFreshCompilerServer = true,
+                ProbeBlocks = probeBlocks, UseBlockProbeCompilerServer = probeBlocks
+            }, TimeSpan.FromMinutes(2), default);
 
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);

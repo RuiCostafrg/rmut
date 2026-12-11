@@ -38,6 +38,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private bool initializeFreshBuild;
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
+    public string? FreshCompilerPipe => freshCompilerServer?.PipeName;
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
 
@@ -388,7 +389,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
                 dependencies, packageFiles) { Compilation = compilation };
-            freshCompilerServer = useFreshCompilerServer ? sdk : null;
+            // Probes and fresh evaluations run sequentially in this session. Keep
+            // their workspaces separate while reusing the validated SDK process.
+            if (useFreshCompilerServer)
+            {
+                freshCompilerServer = blockProbeCompiler is { } probe && probe.UsesSameSdk(sdk) &&
+                    blockProbeInputs is { } inputs && fingerprint.AsSpan().SequenceEqual(inputs)
+                    ? probe : sdk;
+            }
             workspace = null;
             FreshBuildDiagnostic = null;
             return result;
@@ -665,7 +673,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;
         using var fresh = freshBuildSnapshot;
-        await using var freshCompiler = freshCompilerServer;
+        await using var freshCompiler = ReferenceEquals(freshCompilerServer, blockProbeCompiler) ? null : freshCompilerServer;
         await using var probeCompiler = blockProbeCompiler;
         try
         {

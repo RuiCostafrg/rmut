@@ -177,8 +177,11 @@ internal static class NativeRunner
                         var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
                         if (fresh is null)
                         {
+                            var previousCompiler = session.FreshCompilerPipe;
                             fresh = await session.EvaluateMutantAsync(
                                 evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly);
+                            if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)
+                                log($"Fresh compiler pipe: {freshPipe}");
                             if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
                                 log(freshBuildDiagnostic);
                         }
