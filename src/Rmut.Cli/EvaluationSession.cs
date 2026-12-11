@@ -23,6 +23,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool includeRelationalReversals;
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
+    private readonly bool singleBuildNode;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private string? productionTargetPath;
@@ -122,6 +123,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         reuseProjectBuild = options.ReuseProjectBuild;
         if (reuseProjectBuild)
             execution += ":reuse-project-build";
+        singleBuildNode = options.SingleBuildNode;
+        if (singleBuildNode)
+            execution += ":single-build-node";
         useProjectCompilerServer = options.UseProjectCompilerServer;
         if (useProjectCompilerServer)
             execution += ":private-project-compiler";
@@ -1013,6 +1017,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--no-restore"];
         }
 
+        if (singleBuildNode)
+        {
+            arguments = [.. arguments, "-maxcpucount:1"];
+            log?.Invoke("MSBuild limited to one build node.");
+        }
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
         if (profilePhases)

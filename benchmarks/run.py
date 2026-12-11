@@ -564,6 +564,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["direct_project_mutants"] = accepted
                     if accepted != len(switched_ids):
                         raise ValueError("Expected complete direct test results for every switched mutant")
+                if spec.get("require_single_build_node"):
+                    builds = log.count("MSBuild limited to one build node.")
+                    result["single_node_builds"] = builds
+                    if builds != 1 + int(bool(switched_ids)):
+                        raise ValueError("Expected one build node for each original and switched build")
                 if spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
