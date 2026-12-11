@@ -357,7 +357,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     .zip(&sources.paths)
                     .filter(|(_, source)| source.selected)
                     .flat_map(|(file, _)| &file.mutations)
-                    .find(|mutant| mutant.can_switch())
+                    .find(|mutant| mutant.can_switch() && !mutant.needs_isolated_compile())
                     .map(|mutant| mutant.id.as_str())
             } else {
                 None
@@ -473,11 +473,30 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             None
         };
         let batch = [Some(first), second];
+        // An instrumented branch can keep parameters in use and hide analyzer
+        // errors. Only test edits whose isolated compilation actually passed.
+        let mut rejected = Vec::new();
+        for &(index, source, mutant) in batch.iter().flatten() {
+            if switched && source.selected && mutant.needs_isolated_compile() {
+                let check: RunResult = host.call(Request::Evaluate {
+                    index,
+                    mutated_source: mutant.apply(&source.content),
+                    compile_only: true,
+                })?;
+                if !matches!(check.outcome, Outcome::Passed) {
+                    rejected.push((&mutant.id, check));
+                }
+            }
+        }
         let ids: Vec<_> = batch
             .iter()
             .flatten()
             .filter(|(_, source, mutant)| {
-                source.selected && switched && !is_first && mutant.can_switch()
+                source.selected
+                    && switched
+                    && !is_first
+                    && mutant.can_switch()
+                    && !rejected.iter().any(|(id, _)| **id == mutant.id)
             })
             .map(|(_, _, mutant)| mutant.id.as_str())
             .collect();
@@ -496,21 +515,26 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
         let mut switched_results = results.into_iter();
         for (index, source, mutant) in batch.into_iter().flatten() {
-            let switched_result = if first_mutant.as_deref() == Some(mutant.id.as_str()) {
-                first_mutant = None;
-                first_result.take()
-            } else if switched && mutant.can_switch() {
-                if source.selected {
-                    switched_results.next().flatten()
+            let switched_result =
+                if let Some(position) = rejected.iter().position(|(id, _)| **id == mutant.id) {
+                    Some(rejected.swap_remove(position).1)
+                } else if first_mutant.as_deref() == Some(mutant.id.as_str()) {
+                    first_mutant = None;
+                    first_result.take()
+                } else if switched && mutant.can_switch() {
+                    if source.selected {
+                        switched_results.next().flatten()
+                    } else if mutant.needs_isolated_compile() {
+                        None
+                    } else {
+                        Some(RunResult {
+                            outcome: Outcome::Passed,
+                            details: None,
+                        })
+                    }
                 } else {
-                    Some(RunResult {
-                        outcome: Outcome::Passed,
-                        details: None,
-                    })
-                }
-            } else {
-                None
-            };
+                    None
+                };
             let mut result: RunResult = match switched_result {
                 Some(result) => result,
                 None => {

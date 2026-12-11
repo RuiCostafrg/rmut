@@ -35,6 +35,37 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task ExceptionMessagesSwitchOnlyAfterIsolatedCompilation()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal("bad 7", Assert.Throws<System.Exception>(() => Calculator.Fail(7)).Message);
+            Assert.Throws<System.ArgumentException>(() => Calculator.Other("x"));
+            """, """
+            public static class Calculator
+            {
+                public static void Fail(int n) => throw new System.Exception($"bad {n}");
+                public static void Other(string p) => throw new System.ArgumentException("invalid", p);
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true,
+            switchedWorkers: 2, switchedTestAssembly: "bin/Debug/net10.0/Calculator.Tests.dll",
+            reuseBaselineBuild: true, reuseFreshBuild: true, useFreshCompilerServer: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        Assert.Collection(switched.Mutants,
+            mutant => Assert.Equal(Outcome.Killed, mutant.Outcome),
+            mutant => Assert.Equal(Outcome.Survived, mutant.Outcome));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        Assert.DoesNotContain("Switched control completed with a speculative mutant.", log);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task BooleanReturnsSwitchOnlyInExplicitBooleanMethods()
     {
         using var fixture = new Fixture("""
