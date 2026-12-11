@@ -11,7 +11,8 @@ namespace Rmut.Cli;
 // The editor protocol used by the TranslationLayer bundled with SDK 10.0.404.
 // A console connection survives individual runs. No test session is requested,
 // so VSTest starts and releases a separate testhost for every request.
-internal sealed class PersistentTestController(string console, IReadOnlyDictionary<string, string> environment)
+internal sealed class PersistentTestController(string console, IReadOnlyDictionary<string, string> environment,
+    string workingDirectory)
     : IAsyncDisposable
 {
     private Process? process;
@@ -19,7 +20,7 @@ internal sealed class PersistentTestController(string console, IReadOnlyDictiona
     private bool disabled;
     private int version;
 
-    internal async Task<ProcessResult> RunAsync(string directory, string assembly, string results,
+    internal async Task<ProcessResult> RunAsync(string assembly, string results,
         KeyValuePair<string, string> selection, TimeSpan timeout, CancellationToken cancellation)
     {
         if (disabled)
@@ -31,12 +32,12 @@ internal sealed class PersistentTestController(string console, IReadOnlyDictiona
         try
         {
             if (stream is null)
-                await ConnectAsync(directory, token);
+                await ConnectAsync(token);
             var settings = new XElement("RunSettings",
                 new XElement("RunConfiguration",
                     new XElement("ResultsDirectory", results),
                     new XElement("TargetFrameworkVersion", ".NETCoreApp,Version=v10.0"),
-                    new XElement("DotnetHostPath", Path.Combine(environment["VSTEST_DOTNET_ROOT_PATH"], "dotnet")),
+                    new XElement("DotNetHostPath", Path.Combine(environment["VSTEST_DOTNET_ROOT_PATH"], "dotnet")),
                     new XElement("EnvironmentVariables", new XElement(selection.Key, selection.Value))),
                 new XElement("LoggerRunSettings", new XElement("Loggers", new XElement("Logger",
                     new XAttribute("friendlyName", "trx"), new XAttribute("enabled", "true"),
@@ -70,7 +71,7 @@ internal sealed class PersistentTestController(string console, IReadOnlyDictiona
             }
         }
         catch (Exception ex) when (ex is IOException or SocketException or Win32Exception or JsonException or
-            InvalidOperationException or KeyNotFoundException or OperationCanceledException)
+            InvalidOperationException or KeyNotFoundException or FormatException or OperationCanceledException)
         {
             await StopAsync();
             cancellation.ThrowIfCancellationRequested();
@@ -78,14 +79,14 @@ internal sealed class PersistentTestController(string console, IReadOnlyDictiona
         }
     }
 
-    private async Task ConnectAsync(string directory, CancellationToken cancellation)
+    private async Task ConnectAsync(CancellationToken cancellation)
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         var start = new ProcessStartInfo
         {
             FileName = Path.Combine(environment["VSTEST_DOTNET_ROOT_PATH"], "dotnet"),
-            WorkingDirectory = directory,
+            WorkingDirectory = workingDirectory,
             UseShellExecute = false,
             RedirectStandardOutput = true,
             RedirectStandardError = true,

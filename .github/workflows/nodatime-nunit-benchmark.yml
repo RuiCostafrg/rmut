@@ -119,7 +119,7 @@ jobs:
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends strace
           fi
-          RMUT_PROFILE_PHASES=1 strace -f -ttt -e trace=execve,exit_group -s 512 \
+          RMUT_PROFILE_PHASES=1 strace -f -ttt -e trace=execve,chdir,exit_group -s 512 \
             -o "$report/processes.log" taskset --cpu-list "$affinity" \
             python3 -B benchmarks/run.py compare "$workload" \
             "${common[@]}" "${edit[@]}" --output "$report/parity"
@@ -132,19 +132,46 @@ jobs:
           report = Path(sys.argv[1])
           starts = {}
           durations = []
+          controllers = set()
+          controller_hosts = {}
+          directories = {}
           for line in (report / "processes.log").read_text().splitlines():
               entry = re.match(r"^(\d+)\s+(\d+\.\d+) (.*)$", line)
               if not entry:
                   continue
               pid, timestamp, event = entry.groups()
-              if event.startswith("execve(") and re.search(r'/testhost(?:\.dll)?"', event):
+              change = re.match(r'chdir\("([^"]+)"\)\s+= 0$', event)
+              if change:
+                  directories[pid] = change[1]
+              if event.startswith("execve(") and '"/port:' in event and '/vstest.console.dll"' in event:
+                  controllers.add(pid)
+              host = re.search(r'"([^"]+/testhost(?:\.dll)?)"', event)
+              if event.startswith("execve(") and host:
                   starts[pid] = float(timestamp)
+                  parent = re.search(r'"--parentprocessid", "(\d+)"', event)
+                  if parent and parent[1] in controllers:
+                      controller_hosts[pid] = {
+                          "controller": parent[1], "directory": directories.get(pid),
+                          "assembly_directory": str(Path(host[1]).parent),
+                      }
               if event.startswith("+++ exited ") and pid in starts:
                   durations.append({"pid": int(pid), "wall_seconds": float(timestamp) - starts.pop(pid)})
           if not durations:
               raise SystemExit("No complete testhost process captured")
           (report / "testhost-wall.json").write_text(json.dumps(durations, indent=2) + "\n")
           log = (report / "parity/pair-01/rmut/tool.log").read_text()
+          config = json.loads((report / "parity/environment.json").read_text())["spec"]
+          if config.get("require_persistent_project_mutants"):
+              expected = log.count("Persistent controller mutant matched the complete switched control suite.")
+              host_counts = {controller: sum(row["controller"] == controller for row in controller_hosts.values())
+                             for controller in controllers}
+              if (len(host_counts) != 2 or set(host_counts.values()) != {expected // 2} or
+                  len(controller_hosts) != expected or
+                  set(controller_hosts) - {str(row["pid"]) for row in durations} or
+                  len({row["directory"] for row in controller_hosts.values()}) != expected or
+                  any(row["directory"] != row["assembly_directory"] for row in controller_hosts.values())):
+                  raise SystemExit(f"Unexpected VSTest controller process isolation: {controller_hosts}")
+              (report / "controller-hosts.json").write_text(json.dumps(controller_hosts, indent=2) + "\n")
           sections = re.split(r"^Profile (Original|Switched) MSBuild: ([0-9.]+) s$", log, flags=re.M)
           builds = {}
           for phase, wall, output in zip(sections[1::3], sections[2::3], sections[3::3], strict=True):
@@ -159,12 +186,10 @@ jobs:
               }
           if set(builds) != {"original", "switched"} or any(not row["csc_calls"] for row in builds.values()):
               raise SystemExit("Missing original or switched Csc evidence")
-          if (report / "parity/environment.json").is_file():
-              config = json.loads((report / "parity/environment.json").read_text())["spec"]
-              if config.get("require_private_project_compiler") and (
-                  builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
-              ):
-                  raise SystemExit("Baseline Csc calls did not all use the private server")
+          if config.get("require_private_project_compiler") and (
+              builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
+          ):
+              raise SystemExit("Baseline Csc calls did not all use the private server")
           (report / "compiler-builds.json").write_text(json.dumps(builds, indent=2) + "\n")
           PY
           parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

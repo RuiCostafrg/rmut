@@ -778,7 +778,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
             {
                 if (usePersistentController)
-                    persistentController = launcher.CreateController();
+                    persistentController = launcher.CreateController(Path.GetDirectoryName(privateProject)!);
                 else
                     assemblyLauncher = launcher;
                 projectTestSuite = (testTarget, tests);
@@ -1180,7 +1180,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--filter", filter];
         var started = Stopwatch.GetTimestamp();
         var test = controller is not null
-            ? await controller.RunAsync(directory, assembly!, results, selection!.Value, timeout, cancellation)
+            ? await controller.RunAsync(assembly!, results, selection!.Value, timeout, cancellation)
             : launcher is null
                 ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
                 : await launcher.RunAsync(directory, assembly!, results, filter, selection, timeout, cancellation, launchFramework);
