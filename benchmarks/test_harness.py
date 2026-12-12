@@ -6,10 +6,19 @@ import unittest
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize, verify_snapshot_route
+from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize, switched_count, verify_snapshot_route
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_full_run_switches_must_be_distinct_reported_mutants(self):
+        mutants = [{"id": char * 64} for char in "AB"]
+        a, b, unknown = [f"Switched execution {char * 64}\n" for char in "ABC"]
+        self.assertEqual(switched_count(a + b, mutants, 2), 2)
+        self.assertEqual(switched_count(a, mutants, 0), 1)
+        for log in (a, a + a, a + unknown):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                switched_count(log, mutants, 2)
+
     def test_requires_capture_and_complete_replay_counts(self):
         log = """Fresh snapshot used output paths captured during compilation.
 Incremental phase persistent compiler client: 6 calls, 1 elapsed seconds.

@@ -289,7 +289,12 @@ public sealed class MutationRunnerTests
         Assert.Equal(Outcome.Killed, removedMethod.Outcome);
         Assert.Equal(Outcome.Survived, removedInvocation.Outcome);
         Assert.Equal(Outcome.Killed, removedElse.Outcome);
-        Assert.Equal(new[] { removedMethod, removedInvocation, removedElse }.Select(mutant => $"Switched execution {mutant.Id}"),
+        var outer = Assert.Single(switched.Mutants, mutant => mutant.Replacement == "!(outer)");
+        var inner = Assert.Single(switched.Mutants, mutant => mutant.Replacement == "!(inner)");
+        Assert.Equal(Outcome.Killed, outer.Outcome);
+        Assert.Equal(Outcome.Killed, inner.Outcome);
+        Assert.Equal(new[] { removedMethod, outer, inner, removedInvocation, removedElse }
+                .Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         Assert.DoesNotContain(switched.Mutants, mutant => mutant.Original.StartsWith("int.TryParse(", StringComparison.Ordinal)
             && mutant.Replacement == ";");
@@ -329,7 +334,9 @@ public sealed class MutationRunnerTests
         var removals = switched.Mutants.Where(mutant => mutant.Replacement is ";" or "{}").ToArray();
         Assert.Equal(5, removals.Length);
         Assert.All(removals, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
-        Assert.Equal(removals.Select(mutant => $"Switched execution {mutant.Id}"),
+        Assert.Equal(7, switched.Mutants.Count);
+        Assert.All(switched.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         fixture.AssertInputsUnchanged();
     }

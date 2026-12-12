@@ -374,7 +374,13 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
 impl Mutation<'_> {
     pub fn needs_isolated_compile(&self) -> bool {
-        matches!(self.switch, Some(Switch::ExceptionCreation(_)))
+        // Whole-condition negations can affect flow analysis outside the
+        // condition. Validate the exact edit before accepting a switched run.
+        match &self.switch {
+            Some(Switch::ExceptionCreation(_)) => true,
+            Some(Switch::IfCondition(range)) => self.start == range.start && self.end == range.end,
+            _ => false,
+        }
     }
 
     pub fn can_switch(&self) -> bool {
@@ -1171,6 +1177,12 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
         let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
         {
             Some(Switch::Expression(node.byte_range()))
+        } else if node.parent().is_some_and(|parent| {
+            parent.kind() == "if_statement" && parent.child_by_field_name("condition") == Some(node)
+        }) && (replacement.starts_with("!(")
+            || (node.kind() == "prefix_unary_expression" && text(node).starts_with('!')))
+        {
+            if_condition_switch(node, source)
         } else if is_string(node) {
             exception_creation(node, source)
         } else if replacement.as_ref() == "{}" && can_skip_statement_block(node, source) {
@@ -1511,6 +1523,49 @@ mod tests {
         assert!(instrumented.contains("(input is null || enabled) ? true : false"));
         assert!(instrumented.contains("(input is null && enabled) ? true : false"));
     }
+    #[test]
+    fn switch_whole_if_negations_with_independent_compile_checks() {
+        let source = r#"class C {
+            void M(bool flag, int i) {
+                if (flag) Call();
+                if (!Check(i)) Call();
+                if (flag && i > 0) Call();
+                if (!Try(out var value)) Call();
+                if (Check(() => flag)) Call();
+                if (i /* preserve */ > 1) Call();
+                while (flag) Call();
+            }
+        }"#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let checked: Vec<_> = edits
+            .iter()
+            .filter(|edit| edit.needs_isolated_compile())
+            .map(|edit| (edit.line, edit.replacement.as_ref()))
+            .collect();
+        assert_eq!(
+            checked,
+            [(3, "!(flag)"), (4, "Check(i)"), (5, "!(flag && i > 0)")]
+        );
+        let switched = instrument(source, &edits, "ACTIVE").unwrap();
+        for edit in edits.iter().filter(|edit| edit.can_switch()) {
+            assert_eq!(switched.matches(&edit.id).count(), 1);
+        }
+        assert!(switched.contains("((!(flag && i > 0)) ? true : false)"));
+        assert!(switched.contains("((flag || i > 0) ? true : false)"));
+        assert!(switched.contains("((flag && i >= 0) ? true : false)"));
+        assert!(!parser
+            .parse(&switched, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+
     #[test]
     fn if_condition_switching_leaves_bindings_assignments_and_callbacks_fresh() {
         let source = r#"
