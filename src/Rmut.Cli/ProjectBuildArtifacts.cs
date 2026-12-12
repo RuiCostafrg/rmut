@@ -52,6 +52,30 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
     }
 
+    internal static Dictionary<string, string> SeedAssemblies(string production, CancellationToken cancellation)
+    {
+        var directory = Path.Combine(Path.GetDirectoryName(production)!, "bin");
+        var outputs = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (Directory.Exists(directory))
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "*.dll", SearchOption.AllDirectories))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                outputs.Add(file, Digest(file));
+            }
+        }
+        return outputs;
+    }
+
+    internal static bool UpdatedDependency(string target, string testTarget, string before)
+    {
+        var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(target));
+        if (!File.Exists(target) || !File.Exists(dependency))
+            return false;
+        var after = Digest(target);
+        return after != before && after == Digest(dependency);
+    }
+
     public async Task<bool> TryRestoreAsync(Workspace workspace, string testProject,
         TimeSpan timeout, CancellationToken cancellation)
     {
@@ -246,7 +270,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
     }
 
-    private static string Digest(string path)
+    internal static string Digest(string path)
     {
         using var stream = File.OpenRead(path);
         return Convert.ToHexString(SHA256.HashData(stream));

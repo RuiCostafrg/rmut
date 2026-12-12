@@ -60,6 +60,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private long cacheValidationStarted;
     private long replayStarted;
     private string? evaluatedTestTarget;
+    private (string[] Sources, string Target, CacheAttribution Attribution)? editedProject;
     private long replayPreparationFinished;
     private readonly bool directBaseline;
     private readonly bool directSwitchedTests;
@@ -252,28 +253,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (restored)
             {
                 var production = baselineWorkspace.Map(InputPath(project));
-                var targetQuery = QueryTargetPathAsync(production, projectFramework, cancellation);
-                if (!overlapCacheValidation)
-                    await targetQuery;
-                var testQuery = QueryTargetPathAsync(privateProject, testFramework, cancellation);
-                await Task.WhenAll(targetQuery, testQuery);
-                var target = await targetQuery;
-                var testTarget = await testQuery;
-                if (target is not null && testTarget is not null && File.Exists(target))
+                var verified = overlapCacheValidation && nunitFrameworkLaunch && singleBuildNode
+                    ? await TryBuildEditedProjectAsync(production, privateProject, cancellation)
+                    : await TryBuildSeedAsync(production, privateProject, cancellation);
+                if (verified)
                 {
-                    var before = await File.ReadAllBytesAsync(target, cancellation);
-                    var build = await BuildAsync(privateProject, cancellation);
-                    var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(target));
-                    if (build.Outcome == Outcome.Passed && File.Exists(target) && File.Exists(dependency))
-                    {
-                        var after = await File.ReadAllBytesAsync(target, cancellation);
-                        var copied = await File.ReadAllBytesAsync(dependency, cancellation);
-                        if (!before.AsSpan().SequenceEqual(after) && after.AsSpan().SequenceEqual(copied))
-                        {
-                            log?.Invoke("MSBuild reused seed compilation artifacts for the edited baseline.");
-                            return build;
-                        }
-                    }
+                    log?.Invoke("MSBuild reused seed compilation artifacts for the edited baseline.");
+                    return new RunResult(Outcome.Passed);
                 }
                 using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
                 baselineWorkspace.RestoreSnapshot(clean);
@@ -284,6 +270,49 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return useProjectCompilerServer
             ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation)
             : await BuildAsync(privateProject, cancellation);
+    }
+
+    private async Task<bool> TryBuildSeedAsync(string production, string privateProject, CancellationToken cancellation)
+    {
+        var targetQuery = QueryTargetPathAsync(production, projectFramework, cancellation);
+        if (!overlapCacheValidation)
+            await targetQuery;
+        var testQuery = QueryTargetPathAsync(privateProject, testFramework, cancellation);
+        await Task.WhenAll(targetQuery, testQuery);
+        if (await targetQuery is not { } target || await testQuery is not { } testTarget || !File.Exists(target))
+            return false;
+        var before = ProjectBuildArtifacts.Digest(target);
+        var build = await BuildAsync(privateProject, cancellation);
+        return build.Outcome == Outcome.Passed && ProjectBuildArtifacts.UpdatedDependency(target, testTarget, before);
+    }
+
+    private async Task<bool> TryBuildEditedProjectAsync(string production, string privateProject,
+        CancellationToken cancellation)
+    {
+        try
+        {
+            // The restored seed has already passed the whole-tree fingerprint and link checks.
+            // Retain digests only. Resolve the actual paths once, against the edited build.
+            var before = ProjectBuildArtifacts.SeedAssemblies(production, cancellation);
+            if (before.Count == 0 || (await BuildAsync(privateProject, cancellation)).Outcome != Outcome.Passed)
+                return false;
+            var discovery = DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+            var attribution = OutcomeCache.TryEvaluateAttributionAsync(privateProject, testFramework, timeout, cancellation);
+            await Task.WhenAll(discovery, attribution);
+            var (result, sources, target) = await discovery;
+            if (result.Outcome != Outcome.Passed || target is null || !before.TryGetValue(target, out var digest) ||
+                await attribution is not { } inputs || !Path.IsPathFullyQualified(inputs.TestAssembly) ||
+                !Workspace.Contains(baselineWorkspace.Root, inputs.TestAssembly) || !File.Exists(inputs.TestAssembly) ||
+                !ProjectBuildArtifacts.UpdatedDependency(target, inputs.TestAssembly, digest))
+                return false;
+            editedProject = (sources, target, inputs);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"Edited project validation unavailable: {ex.Message}");
+            return false;
+        }
     }
 
     internal async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
@@ -463,9 +492,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
-        var (result, paths, targetPath) = captured is null
-            ? await DiscoverProjectAsync(production, cancellation)
-            : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
+        var (result, paths, targetPath) = editedProject is { } edited
+            ? (new RunResult(Outcome.Passed), edited.Sources, edited.Target)
+            : captured is null
+                ? await DiscoverProjectAsync(production, cancellation)
+                : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
@@ -480,8 +511,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             // may be hashed concurrently with switched project preparation.
             if (overlapCacheValidation && projectBuildSnapshot is { SkippedLinks: false })
             {
-                cachedAttribution = await OutcomeCache.TryEvaluateAttributionAsync(
+                cachedAttribution = editedProject?.Attribution ?? await OutcomeCache.TryEvaluateAttributionAsync(
                     baselineProject, testFramework, timeout, cancellation);
+                if (editedProject is not null)
+                    log?.Invoke("Reused edited baseline discovery and test attribution.");
                 if (cachedAttribution?.TestAssembly is { } path && Path.IsPathFullyQualified(path) &&
                     Workspace.Contains(baselineWorkspace.Root, path) && File.Exists(path))
                     evaluatedTestTarget = path;

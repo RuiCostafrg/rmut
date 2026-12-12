@@ -189,6 +189,11 @@ def verify_clean_discovery(log, scenario):
         raise ValueError("Expected one clean project discovery and reuse of the evaluated test target")
 
 
+def verify_edited_discovery(log, restored):
+    if log.count("Reused edited baseline discovery and test attribution.") != int(restored):
+        raise ValueError("Expected discovery reuse only for the validated edited baseline")
+
+
 def project_overlap_seconds(log, hits):
     matches = [float(match[1]) for line in log
                if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
@@ -605,6 +610,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if spec.get("verify_seed_project_artifacts"):
                 restored = "MSBuild reused seed compilation artifacts for the edited baseline." in log
                 result["seed_artifacts_restored"] = restored
+                if spec.get("require_edited_discovery"):
+                    verify_edited_discovery(log, restored)
                 if restored != (not seed and not fresh):
                     raise ValueError("Unexpected seed artifact reuse route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh

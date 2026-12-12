@@ -4,10 +4,18 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, project_overlap_seconds, summarize, verify_clean_discovery
+from run import GATES, project_overlap_seconds, summarize, verify_clean_discovery, verify_edited_discovery
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_edited_discovery_only_for_a_restored_seed(self):
+        reused = "Reused edited baseline discovery and test attribution."
+        verify_edited_discovery([reused], True)
+        verify_edited_discovery([], False)
+        for log, restored in (([], True), ([reused], False), ([reused, reused], True)):
+            with self.subTest(log=log, restored=restored), self.assertRaises(ValueError):
+                verify_edited_discovery(log, restored)
+
     def test_clean_discovery_requires_both_evaluation_and_reuse(self):
         query = "Resolved clean test target alongside production discovery."
         reuse = "Reused evaluated test target for switched project."

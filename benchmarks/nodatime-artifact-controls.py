@@ -1,6 +1,7 @@
 """Exercise seeded and clean installed Rmut runs against changed compilation inputs."""
 
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -30,6 +31,10 @@ def main():
         "--outcome-cache", str(output / "outcomes.bin"), "--cache-inputs", "cache-inputs.json",
         "--project-build-artifacts", str(output / "artifacts"),
     ]
+    verify_discovery = os.environ.get("PROJECT_COMPILER") == "seeded-nunit-host"
+    if verify_discovery:
+        artifact_args.extend(["--switched-project-compiler", "single-node", "--cache-validation", "overlap",
+                              "--switched-assembly-launch", "nunit"])
     environment = {**ENV, "RMUT_PROFILE_PHASES": "1"}
 
     def run(name, workspace, extra=()):
@@ -44,6 +49,9 @@ def main():
         assert "VSTest executed 100 tests, 0 failed." in log, log
         assert log.splitlines().count("MSBuild reused baseline build for switched project.") == 1
         reused = "MSBuild reused seed compilation artifacts for the edited baseline." in log
+        if verify_discovery:
+            count = log.splitlines().count("Reused edited baseline discovery and test attribution.")
+            assert count == int(reused), (name, count, reused)
         original_build = log.split("Profile Original MSBuild:", 1)[1].split("Profile ", 1)[0]
         calls = re.search(r"^\s*\d+ ms\s+Csc\s+(\d+) calls?$", original_build, re.M)
         assert calls and int(calls[1]) == (1 if reused else 4), (name, calls)
