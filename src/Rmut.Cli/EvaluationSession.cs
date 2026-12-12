@@ -138,7 +138,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (directAssemblyLaunch)
             execution += ":direct-assembly-launch";
         if (nunitFrameworkLaunch)
-            execution += ":nunit-framework";
+            execution += ":nunit-framework-default-settings";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -1197,6 +1197,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
         if (filter is not null)
             arguments = [.. arguments, "--filter", filter];
+        // Inspect the settings actually sent to testhost, including values
+        // supplied by imports and targets that only execute during dotnet test.
+        string? controlTrace = null;
+        if (nunitFrameworkLaunch && executedTests is not null && selection is null && assembly is null)
+        {
+            controlTrace = Path.Combine(directory, $"rmut-control-{Guid.NewGuid():N}.log");
+            arguments = [.. arguments, "--diag", controlTrace];
+        }
         var started = Stopwatch.GetTimestamp();
         var test = launcher is null
             ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
@@ -1240,6 +1248,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            if (controlTrace is not null && !NUnitLauncher.HasDefaultSettings(controlTrace))
+            {
+                complete = false;
+                log?.Invoke("NUnit settings unsupported or unavailable. Keeping project execution.");
+            }
             if (observedTests is not null && complete && observedTests.Count == total)
                 executedTests!.AddRange(observedTests);
             if (coveragePath is not null)
