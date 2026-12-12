@@ -6,6 +6,35 @@ namespace Rmut.Cli.Tests;
 public sealed class ProjectBuildArtifactsTests
 {
     [Fact]
+    public void RejectedSeedRestoresCleanBuildAndPreservesInputsForDiscovery()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-rejected-");
+        try
+        {
+            var source = Path.Combine(root.FullName, "Subject.cs");
+            File.WriteAllText(source, "edited");
+            using var inputs = new Workspace(root.FullName, default);
+            using var build = new Workspace(inputs.Root, default);
+            var original = inputs.Map(source);
+            var compiled = build.Map(original);
+            File.WriteAllText(source, "changed after snapshot");
+            File.WriteAllText(compiled, "stale");
+            var output = Path.Combine(build.Root, "bin");
+            Directory.CreateDirectory(output);
+
+            build.RestoreCleanInputs(default);
+
+            Assert.Equal("edited", File.ReadAllText(original));
+            Assert.Equal("edited", File.ReadAllText(compiled));
+            Assert.False(Directory.Exists(output));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public void SeedVerificationRequiresChangedProductionBytesAndTheMatchingTestCopy()
     {
         var root = Directory.CreateTempSubdirectory("rmut-seed-");

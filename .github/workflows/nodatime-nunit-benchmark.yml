@@ -266,5 +266,5 @@ jobs:
             !${{ runner.temp }}/nodatime-evidence/**/source/**
             !${{ runner.temp }}/nodatime-evidence/**/input/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
-            !${{ runner.temp }}/nodatime-evidence/controls/artifacts/**
+            !${{ runner.temp }}/nodatime-evidence/controls/**/artifacts/**
             !${{ runner.temp }}/nodatime-evidence/controls/original/**

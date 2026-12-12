@@ -27,17 +27,18 @@ def main():
         "--mutate-file", spec["mutation_file"], "--execution", "switched",
         "--switched-project-build", "reuse-baseline", "--relational-operators", "boundary-and-reversal",
     ]
-    artifact_args = [
-        "--outcome-cache", str(output / "outcomes.bin"), "--cache-inputs", "cache-inputs.json",
-        "--project-build-artifacts", str(output / "artifacts"),
-    ]
     verify_discovery = os.environ.get("PROJECT_COMPILER") == "seeded-nunit-host"
     if verify_discovery:
-        artifact_args.extend(["--switched-project-compiler", "single-node", "--cache-validation", "overlap",
-                              "--switched-assembly-launch", "nunit"])
+        args.extend(["--switched-project-compiler", "single-node", "--cache-validation", "overlap",
+                     "--switched-assembly-launch", "nunit"])
     environment = {**ENV, "RMUT_PROFILE_PHASES": "1"}
 
-    def run(name, workspace, extra=()):
+    def run(name, workspace, cache_root):
+        # Fresh controls use identical flags but never read the seed or another control's cache.
+        extra = [
+            "--outcome-cache", str(cache_root / "outcomes.bin"), "--cache-inputs", "cache-inputs.json",
+            "--project-build-artifacts", str(cache_root / "artifacts"),
+        ]
         with (output / f"{name}.log").open("w") as log:
             subprocess.run([*args, *extra, "--json", str(output / f"{name}.json")], cwd=workspace,
                            env=environment, stdout=log, stderr=subprocess.STDOUT, check=True, timeout=900)
@@ -81,7 +82,7 @@ def main():
   </ItemGroup>
 </Project>"""))
 
-    _, seed_hit = run("seed", source, artifact_args)
+    _, seed_hit = run("seed", source, output)
     assert not seed_hit and (output / "artifacts/seed/entry.json").is_file()
     results = {}
     for case in ("production-only", "dependency", "sdk", "signing", "imported-targets"):
@@ -91,8 +92,8 @@ def main():
         shutil.copytree(original, clean)
         for workspace in (source, clean):
             change(workspace, case)
-        actual, reused = run(case, source, artifact_args)
-        expected, clean_reused = run(f"{case}-fresh", clean)
+        actual, reused = run(case, source, output)
+        expected, clean_reused = run(f"{case}-fresh", clean, clean.parent)
         assert not clean_reused and actual == expected
         assert reused == (case == "production-only"), case
         results[case] = {"seed_reused": reused, "baseline_tests": 100, "mutants": actual}

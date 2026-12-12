@@ -261,8 +261,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     log?.Invoke("MSBuild reused seed compilation artifacts for the edited baseline.");
                     return new RunResult(Outcome.Passed);
                 }
-                using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
-                baselineWorkspace.RestoreSnapshot(clean);
+                baselineWorkspace.RestoreCleanInputs(cancellation);
                 log?.Invoke("Seed compilation artifacts rejected. Building a pristine baseline.");
             }
         }
