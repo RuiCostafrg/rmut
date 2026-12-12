@@ -6,6 +6,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     public string PipeName => pipe;
 
+    public bool UsesSameSdk(CompilerServer other) => other.IsSdkDirectory(SdkDirectory.FullName);
+
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
         $"-p:SharedCompilationId={pipe}"];
 
