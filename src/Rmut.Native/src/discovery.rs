@@ -13,6 +13,7 @@ pub struct Mutation<'a> {
     pub offset: usize,
     block: bool,
     block_epilogue: String,
+    pub repair_may_change_reference: bool,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
     terminal_throw: bool,
     pub preserves_assignment_on_removal: bool,
@@ -476,6 +477,7 @@ pub fn discover<'a>(
                         edits.push(Edit {
                             block: false,
                             block_epilogue: String::new(),
+                            repair_may_change_reference: false,
                             pattern_statement: None,
                             terminal_throw: false,
                             preserves_assignment_on_removal: false,
@@ -513,6 +515,7 @@ pub fn discover<'a>(
             |Edit {
                  block,
                  block_epilogue,
+                 repair_may_change_reference,
                  pattern_statement,
                  terminal_throw,
                  preserves_assignment_on_removal,
@@ -537,6 +540,7 @@ pub fn discover<'a>(
                     offset,
                     block,
                     block_epilogue,
+                    repair_may_change_reference,
                     pattern_statement,
                     terminal_throw,
                     preserves_assignment_on_removal,
@@ -555,6 +559,7 @@ pub fn discover<'a>(
 
 struct Edit<'a> {
     block: bool,
+    repair_may_change_reference: bool,
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
     terminal_throw: bool,
@@ -1038,7 +1043,8 @@ pub fn instrument_pattern_groups<'a>(
         let adjusted: Vec<_> = blocks.iter().map(|block| Mutation {
             id: block.id.clone(), line: block.line, original: block.original,
             replacement: Cow::Borrowed("{}"), offset: block.offset, block: true,
-            block_epilogue: block.block_epilogue.clone(), pattern_statement: None, terminal_throw: false, preserves_assignment_on_removal: false,
+            block_epilogue: block.block_epilogue.clone(), repair_may_change_reference: false,
+            pattern_statement: None, terminal_throw: false, preserves_assignment_on_removal: false,
             start: block.start + if block.start >= statement.end { growth } else { 0 },
             end: block.end + if block.end > statement.start { growth } else { 0 },
             switch: None,
@@ -1180,13 +1186,27 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
         } else {
             None
         };
+        let block = node.kind() == "block";
+        let epilogue = if block {
+            block_epilogue(node, source)
+        } else {
+            String::new()
+        };
+        // A removed closure can change synthesized metadata in the reference assembly.
+        let repair_may_change_reference = epilogue == " return default;"
+            && (ancestors(node).any(|parent| parent.kind() == "local_function_statement")
+                || contains_syntax(
+                    node,
+                    &[
+                        "lambda_expression",
+                        "anonymous_method_expression",
+                        "local_function_statement",
+                    ],
+                ));
         edits.push(Edit {
-            block: node.kind() == "block",
-            block_epilogue: if node.kind() == "block" {
-                block_epilogue(node, source)
-            } else {
-                String::new()
-            },
+            block,
+            block_epilogue: epilogue,
+            repair_may_change_reference,
             pattern_statement: pattern_statement(node),
             preserves_assignment_on_removal: node.kind() == "block"
                 && node.parent().is_some_and(|parent| {
@@ -1688,6 +1708,35 @@ mod tests {
             .root_node()
             .has_error());
     }
+
+    #[test]
+    fn block_repair_can_remove_synthesized_reference_metadata() {
+        let source = "class C {
+            int Simple() { return 1; }
+            int WithLambda() { System.Func<int> f = () => 1; return f(); }
+            int WithLocal(int x) { int Local() { return x; } return Local(); }
+        }";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
+        let hinted: Vec<_> = discovery
+            .mutations
+            .iter()
+            .filter(|mutation| mutation.repair_may_change_reference)
+            .map(|mutation| mutation.original)
+            .collect();
+        assert_eq!(
+            hinted,
+            [
+                "{ System.Func<int> f = () => 1; return f(); }",
+                "{ int Local() { return x; } return Local(); }",
+                "{ return x; }",
+            ]
+        );
+    }
+
     #[test]
     fn missing_return_repair_is_limited_to_body_removal_and_terminal_throw() {
         let source = "class C { int Body() { return 1; } int Throw(bool flag) { if (flag) return 1; throw new System.Exception(); } void Void() { Call(); } }";

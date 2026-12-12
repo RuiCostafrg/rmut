@@ -31,7 +31,7 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files, string? FirstMutant) : Request;
     private sealed record EvaluateSwitched(string[] Ids) : Request;
     private sealed record CompileBlockProbe(int Index, string Content) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly) : Request;
+    private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly, bool PreferMsbuild) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
     private sealed class OutcomeInputsChanged : IOException;
@@ -182,7 +182,8 @@ internal static class NativeRunner
                         {
                             var previousCompiler = session.FreshCompilerPipe;
                             fresh = await session.EvaluateMutantAsync(
-                                evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly);
+                                evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly,
+                                evaluation.PreferMsbuild);
                             if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)
                                 log($"Fresh compiler pipe: {freshPipe}");
                             if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)

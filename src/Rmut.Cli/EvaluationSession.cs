@@ -292,7 +292,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:^|:\s+)error CS\d+:"));
     }
 
-    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation, bool compileOnly = false)
+    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation,
+        bool compileOnly = false, bool preferMsbuild = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
@@ -301,7 +302,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await InitializeFreshSnapshotAsync(compileOnly || changedSources is not null, cancellation);
             if (freshBuildSnapshot is { } snapshot)
             {
-                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly);
+                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly,
+                    preferMsbuild: preferMsbuild);
                 if (reused is not null)
                     return reused;
             }
@@ -435,7 +437,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,
-        CancellationToken cancellation, bool compileOnly, bool forProbe = false)
+        CancellationToken cancellation, bool compileOnly, bool forProbe = false, bool preferMsbuild = false)
     {
         try
         {
@@ -471,7 +473,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             var source = workspace.Map(originals[index]);
             await File.WriteAllTextAsync(source, mutatedSource, cancellation);
-            if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
+            // A repair that may remove a closure can go directly to the build that checks the test project.
+            if (compileOnly && !preferMsbuild && compiler is not null && snapshot.Compilation is { } compilation &&
                 snapshot.DependenciesMatch())
             {
                 var replayStarted = Stopwatch.GetTimestamp();
