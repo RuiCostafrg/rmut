@@ -365,8 +365,10 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
-    [Fact]
-    public async Task CompileOnlyReplayChecksTestsAfterProductionReferenceChanges()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompileOnlyBuildChecksTestsAfterProductionReferenceChanges(bool preferMsbuild)
     {
         const string baseline = "public static class Calculator { public static int Tested() => 5; }";
         const string renamed = "public static class Calculator { public static int Renamed() => 5; }";
@@ -380,7 +382,14 @@ public sealed class MutationRunnerTests
         Assert.Equal(Outcome.Passed,
             (await session.EvaluateMutantAsync(index, baseline, default, compileOnly: true)).Outcome);
         Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
-        var result = await session.EvaluateMutantAsync(index, renamed, default, compileOnly: true);
+        if (preferMsbuild)
+        {
+            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, baseline, default,
+                compileOnly: true, preferMsbuild: true)).Outcome);
+            Assert.StartsWith("Fresh incremental build used:", session.FreshBuildDiagnostic);
+        }
+        var result = await session.EvaluateMutantAsync(index, renamed, default, compileOnly: true,
+            preferMsbuild: preferMsbuild);
 
         Assert.Equal(Outcome.BuildFailed, result.Outcome);
         Assert.Contains("CalculatorTests.cs", result.Details);
