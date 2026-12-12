@@ -71,7 +71,9 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         var validation = paths.GetValueOrDefault("--cache-validation", "serial");
         if (validation is not ("serial" or "overlap") ||
-            (validation == "overlap" && (attribution != "capture" || replayProcess != "before-baseline-test")))
+            (validation == "overlap" && (attribution != "capture" || replayProcess != "before-baseline-test") &&
+             (cache is null || paths.GetValueOrDefault("--switched-project-build") != "reuse-baseline" ||
+              paths.GetValueOrDefault("--operators", "shared") != "shared")))
             return false;
 
         var baseline = paths.GetValueOrDefault("--switched-baseline", "project");

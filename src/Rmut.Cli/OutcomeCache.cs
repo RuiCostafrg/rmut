@@ -54,7 +54,7 @@ internal sealed class OutcomeCache
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
         CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null,
-        Action<long, long>? deferredHashTiming = null, string? testFramework = null)
+        Action<long, long>? deferredHashTiming = null, string? testFramework = null, bool evaluatedProject = false)
     {
         try
         {
@@ -123,7 +123,7 @@ internal sealed class OutcomeCache
                 return;
             fingerprint = current;
             snapshotRoot = snapshot;
-            if (captured is not null)
+            if (captured is not null && !evaluatedProject)
                 log?.Invoke("Captured cache attribution used.");
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -162,6 +162,19 @@ internal sealed class OutcomeCache
                 return null;
             var entry = JsonSerializer.Deserialize<Entry>(data.AsSpan(32));
             return entry?.Outcomes is { } outcomes && outcomes.Values.All(IsReusable) ? entry : null;
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return null;
+        }
+    }
+
+    internal static async Task<CacheAttribution?> TryEvaluateAttributionAsync(string project, string? framework,
+        TimeSpan timeout, CancellationToken cancellation)
+    {
+        try
+        {
+            return await EvaluateAttributionAsync(project, framework, timeout, cancellation);
         }
         catch (Exception ex) when (Unavailable(ex))
         {
