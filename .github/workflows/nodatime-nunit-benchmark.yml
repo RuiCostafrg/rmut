@@ -3,6 +3,10 @@ name: Noda Time NUnit module benchmark
 on:
   workflow_dispatch:
     inputs:
+      project_overlap_trial:
+        description: Compare project cache overlap against serial single-node validation
+        type: boolean
+        default: false
       single_node_trial:
         description: Compare one MSBuild node with the direct launch control
         type: boolean
@@ -24,7 +28,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
+        include: ${{ fromJSON(inputs.project_overlap_trial && '[{"scenario":"incremental","compiler":"seeded-project-overlap"}]' || inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -87,7 +91,7 @@ jobs:
               | .rmut_seed_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
               | .verify_seed_project_artifacts = true
             ))' benchmarks/nodatime-workloads.json > "$manifest"
-            if [[ "$PROJECT_COMPILER" == seeded-direct || "$PROJECT_COMPILER" == seeded-single-node ]]; then
+            if [[ "$PROJECT_COMPILER" == seeded-direct || "$PROJECT_COMPILER" == seeded-single-node || "$PROJECT_COMPILER" == seeded-project-overlap ]]; then
               reference="$manifest"
               manifest=benchmarks/nodatime-seeded-direct.json
               jq '(."incremental-nodatime-tokens" |= (
@@ -97,13 +101,22 @@ jobs:
               ))' "$reference" > "$manifest"
             fi
           fi
-          if [[ "$PROJECT_COMPILER" == seeded-single-node ]]; then
+          if [[ "$PROJECT_COMPILER" == seeded-single-node || "$PROJECT_COMPILER" == seeded-project-overlap ]]; then
             reference="$manifest"
             manifest=benchmarks/nodatime-single-node.json
             jq '(."incremental-nodatime-tokens" |= (
               .rmut_args += ["--switched-project-compiler", "single-node"]
               | .rmut_seed_args += ["--switched-project-compiler", "single-node"]
               | .require_single_build_node = true
+            ))' "$reference" > "$manifest"
+          fi
+          if [[ "$PROJECT_COMPILER" == seeded-project-overlap ]]; then
+            reference="$manifest"
+            manifest=benchmarks/nodatime-project-overlap.json
+            jq '(."incremental-nodatime-tokens" |= (
+              .rmut_args += ["--cache-validation", "overlap"]
+              | .rmut_seed_args += ["--cache-validation", "overlap"]
+              | .require_project_overlap = true
             ))' "$reference" > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
@@ -181,6 +194,10 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == seeded-project-overlap ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-single-node"
             elif [[ "$PROJECT_COMPILER" == seeded-single-node ]]; then
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \

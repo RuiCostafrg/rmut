@@ -16,6 +16,23 @@ public sealed class MutationRunnerTests
         """;
 
     [Fact]
+    public void ProjectOverlapRequiresCacheAndSharedSwitchedBuild()
+    {
+        string[] basic = ["run", "--project", "P.csproj", "--test-project", "T.csproj",
+            "--execution", "switched", "--cache-validation", "overlap"];
+        string[] cache = ["--outcome-cache", "outcomes.bin", "--cache-inputs", "inputs.json"];
+        string[] build = ["--switched-project-build", "reuse-baseline"];
+        Assert.False(RunOptions.TryParse([.. basic, .. cache], out _));
+        Assert.False(RunOptions.TryParse([.. basic, .. build], out _));
+        Assert.False(RunOptions.TryParse([.. basic, .. cache, .. build, "--operators", "all",
+            "--mutate-file", "Code.cs"], out _));
+        Assert.True(RunOptions.TryParse([.. basic, .. cache, .. build, "--switched-project-compiler", "single-node"],
+            out var options));
+        Assert.True(options.OutcomeCache?.OverlapValidation);
+        Assert.True(options.SingleBuildNode);
+    }
+
+    [Fact]
     public async Task RunReportsKillsSurvivorsAndBuildFailuresWithoutChangingInputs()
     {
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");

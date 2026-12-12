@@ -182,6 +182,16 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
+def project_overlap_seconds(log, hits):
+    matches = [float(match[1]) for line in log
+               if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
+    if hits or len(matches) != 1 or matches[0] <= 0:
+        raise ValueError("Expected project preparation to overlap validation on a cache miss")
+    if log.count("Reused evaluated test target for switched project.") != 1:
+        raise ValueError("Expected one reused evaluated project target")
+    return matches[0]
+
+
 def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     run_dir = directory if fresh else workspace.parent
     if tool == "rmut":
@@ -406,6 +416,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                        if (match := re.fullmatch(r"Outcome cache replay preparation overlap: ([0-9.]+) s", line))]
             if overlap:
                 result["cache_replay_overlap_seconds"] = overlap[-1]
+            if spec.get("require_project_overlap") and not fresh:
+                result["project_overlap_seconds"] = project_overlap_seconds(log, hits)
             if spec.get("verify_cache_overlap") and not fresh:
                 if hits and overlap:
                     raise ValueError("Rmut deferred validation despite reusing outcomes")

@@ -69,13 +69,6 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (attribution == "capture" && (cache is null || compiler != "private-server-replay")))
             return false;
 
-        var validation = paths.GetValueOrDefault("--cache-validation", "serial");
-        if (validation is not ("serial" or "overlap") ||
-            (validation == "overlap" && (attribution != "capture" || replayProcess != "before-baseline-test") &&
-             (cache is null || paths.GetValueOrDefault("--switched-project-build") != "reuse-baseline" ||
-              paths.GetValueOrDefault("--operators", "shared") != "shared")))
-            return false;
-
         var baseline = paths.GetValueOrDefault("--switched-baseline", "project");
         if (baseline is not ("project" or "direct" or "direct-all") ||
             (baseline != "project" && compiler != "private-server-replay"))
@@ -103,6 +96,13 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var projectBuild = paths.GetValueOrDefault("--switched-project-build", "clean");
         if (projectBuild is not ("clean" or "reuse-baseline") ||
             (projectBuild == "reuse-baseline" && (execution != "switched" || assembly is not null)))
+            return false;
+
+        var validation = paths.GetValueOrDefault("--cache-validation", "serial");
+        var overlapReplay = attribution == "capture" && replayProcess == "before-baseline-test";
+        var overlapProject = cache is not null && projectBuild == "reuse-baseline" && operators == "shared";
+        if (validation is not ("serial" or "overlap") ||
+            (validation == "overlap" && !overlapReplay && !overlapProject))
             return false;
 
         var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");
