@@ -3,6 +3,10 @@ name: Noda Time NUnit module benchmark
 on:
   workflow_dispatch:
     inputs:
+      clean_private_trial:
+        description: Compare single-node NUnit builds with and without a private baseline compiler
+        type: boolean
+        default: false
       clean_nunit_trial:
         description: Compare clean NUnit and direct VSTest runs without seed artifacts
         type: boolean
@@ -36,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.clean_nunit_trial && '[{"scenario":"clean","compiler":"clean-nunit-host"}]' || inputs.nunit_host_trial && '[{"scenario":"incremental","compiler":"seeded-nunit-host"}]' || inputs.project_overlap_trial && '[{"scenario":"incremental","compiler":"seeded-project-overlap"}]' || inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
+        include: ${{ fromJSON(inputs.clean_private_trial && '[{"scenario":"clean","compiler":"clean-private-nunit"}]' || inputs.clean_nunit_trial && '[{"scenario":"clean","compiler":"clean-nunit-host"}]' || inputs.nunit_host_trial && '[{"scenario":"incremental","compiler":"seeded-nunit-host"}]' || inputs.project_overlap_trial && '[{"scenario":"incremental","compiler":"seeded-project-overlap"}]' || inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -137,7 +141,7 @@ jobs:
               | .require_nunit_host_tests = 100
             ))' "$reference" > "$manifest"
           fi
-          if [[ "$PROJECT_COMPILER" == clean-nunit-host ]]; then
+          if [[ "$PROJECT_COMPILER" == clean-nunit-host || "$PROJECT_COMPILER" == clean-private-nunit ]]; then
             reference=benchmarks/nodatime-clean-direct.json
             jq '(."nodatime-tokens" |= (
               .rmut_args += ["--switched-project-compiler", "single-node", "--switched-assembly-launch", "direct"]
@@ -150,6 +154,14 @@ jobs:
               .rmut_args[-1] = "nunit"
               | del(.require_direct_project_mutants)
               | .require_nunit_host_tests = 100
+            ))' "$reference" > "$manifest"
+          fi
+          if [[ "$PROJECT_COMPILER" == clean-private-nunit ]]; then
+            reference="$manifest"
+            manifest=benchmarks/nodatime-clean-private-nunit.json
+            jq '(."nodatime-tokens" |= (
+              .rmut_args |= map(if . == "single-node" then "single-node-private" else . end)
+              | .require_private_project_compiler = true
             ))' "$reference" > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
@@ -227,6 +239,10 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == clean-private-nunit ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-clean-nunit"
             elif [[ "$PROJECT_COMPILER" == clean-nunit-host ]]; then
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \

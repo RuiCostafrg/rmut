@@ -15,6 +15,25 @@ public sealed class MutationRunnerTests
         }
         """;
 
+    [Theory]
+    [InlineData("standalone", false, false)]
+    [InlineData("single-node", true, false)]
+    [InlineData("private-server", false, true)]
+    [InlineData("single-node-private", true, true)]
+    public void ProjectCompilerPreservesIndependentBuildSettings(string compiler, bool single, bool shared)
+    {
+        string[] basic = ["run", "--project", "P.csproj", "--test-project", "T.csproj",
+            "--execution", "switched", "--switched-project-compiler", compiler];
+        if (single || shared)
+            Assert.False(RunOptions.TryParse(basic, out _));
+
+        Assert.True(RunOptions.TryParse([.. basic, "--switched-project-build", "reuse-baseline",
+            "--test-framework", "net10.0", "--switched-assembly-launch", "nunit"], out var options));
+        Assert.Equal(single, options.SingleBuildNode);
+        Assert.Equal(shared, options.UseProjectCompilerServer);
+        Assert.True(options.NUnitFrameworkLaunch);
+    }
+
     [Fact]
     public void ProjectOverlapRequiresCacheAndSharedSwitchedBuild()
     {
