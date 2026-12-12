@@ -2,6 +2,11 @@ name: Noda Time NUnit module benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      single_node_trial:
+        description: Compare one MSBuild node with the direct launch control
+        type: boolean
+        default: false
   push:
     branches: [bench/nodatime-nunit-module]
     paths:
@@ -19,14 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, incremental]
-        compiler: [standalone, private-server, seeded-artifacts]
-        include:
-          - scenario: incremental
-            compiler: seeded-direct
-        exclude:
-          - scenario: clean
-            compiler: seeded-artifacts
+        include: ${{ fromJSON(inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -89,7 +87,7 @@ jobs:
               | .rmut_seed_args += ["--project-build-artifacts", "{run_dir}/build-artifacts"]
               | .verify_seed_project_artifacts = true
             ))' benchmarks/nodatime-workloads.json > "$manifest"
-            if [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
+            if [[ "$PROJECT_COMPILER" == seeded-direct || "$PROJECT_COMPILER" == seeded-single-node ]]; then
               reference="$manifest"
               manifest=benchmarks/nodatime-seeded-direct.json
               jq '(."incremental-nodatime-tokens" |= (
@@ -98,6 +96,15 @@ jobs:
                 | .require_direct_project_mutants = true
               ))' "$reference" > "$manifest"
             fi
+          fi
+          if [[ "$PROJECT_COMPILER" == seeded-single-node ]]; then
+            reference="$manifest"
+            manifest=benchmarks/nodatime-single-node.json
+            jq '(."incremental-nodatime-tokens" |= (
+              .rmut_args += ["--switched-project-compiler", "single-node"]
+              | .rmut_seed_args += ["--switched-project-compiler", "single-node"]
+              | .require_single_build_node = true
+            ))' "$reference" > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
             --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
@@ -174,6 +181,10 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == seeded-single-node ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-seeded-direct"
             elif [[ "$PROJECT_COMPILER" == seeded-direct ]]; then
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \
