@@ -4,7 +4,18 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, summarize
+from run import GATES, project_overlap_seconds, summarize
+
+
+class ProjectOverlapTests(unittest.TestCase):
+    def test_requires_observed_overlap_and_reused_target_on_a_miss(self):
+        target = "Reused evaluated test target for switched project."
+        timing = "Outcome cache project preparation overlap: 1.231000 s"
+        self.assertEqual(project_overlap_seconds([target, timing], []), 1.231)
+        for log, hits in (([target], []), ([timing], []), ([target, timing], ["hit"]),
+                          ([target, timing, timing], []), ([target, timing.replace("1.231", "0.000")], [])):
+            with self.subTest(log=log, hits=hits), self.assertRaises(ValueError):
+                project_overlap_seconds(log, hits)
 
 
 class DifferentialTests(unittest.TestCase):

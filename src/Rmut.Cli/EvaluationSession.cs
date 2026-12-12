@@ -57,6 +57,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Task<(long Finished, long HashStarted, long HashFinished, List<string> Messages)>? pendingCacheValidation;
     private long cacheValidationStarted;
     private long replayStarted;
+    private string? evaluatedTestTarget;
     private long replayPreparationFinished;
     private readonly bool directBaseline;
     private readonly bool directSwitchedTests;
@@ -246,8 +247,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (restored)
             {
                 var production = baselineWorkspace.Map(InputPath(project));
-                var target = await QueryTargetPathAsync(production, projectFramework, cancellation);
-                var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+                var targetQuery = QueryTargetPathAsync(production, projectFramework, cancellation);
+                if (!overlapCacheValidation)
+                    await targetQuery;
+                var testQuery = QueryTargetPathAsync(privateProject, testFramework, cancellation);
+                await Task.WhenAll(targetQuery, testQuery);
+                var target = await targetQuery;
+                var testTarget = await testQuery;
                 if (target is not null && testTarget is not null && File.Exists(target))
                 {
                     var before = await File.ReadAllBytesAsync(target, cancellation);
@@ -424,8 +430,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             var start = Math.Max(hashStarted, replayStarted);
             var end = Math.Max(start, Math.Min(hashFinished, replayPreparationFinished));
+            var phase = reuseProjectBuild ? "project" : "replay";
             log?.Invoke(FormattableString.Invariant(
-                $"Outcome cache replay preparation overlap: {Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} s"));
+                $"Outcome cache {phase} preparation overlap: {Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} s"));
         }
     }
 
@@ -453,12 +460,23 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 ? await plan.TryReadCacheAttributionAsync(sdk, cancellation)
                 : null;
             var precheckStarted = Stopwatch.GetTimestamp();
-            var overlap = overlapCacheValidation && baselinePending && cachedAttribution is not null &&
-                cache!.CanDeferMiss(snapshot.Root, cancellation);
+            var baselineProject = baselineWorkspace.Map(InputPath(testProject));
+            // Resolve all paths and read baseline outputs before the build workspace
+            // can be restored. Only the immutable input snapshot and dependencies
+            // may be hashed concurrently with switched project preparation.
+            if (overlapCacheValidation && projectBuildSnapshot is { SkippedLinks: false })
+            {
+                cachedAttribution = await OutcomeCache.TryEvaluateAttributionAsync(
+                    baselineProject, testFramework, timeout, cancellation);
+                if (cachedAttribution?.TestAssembly is { } path && Path.IsPathFullyQualified(path) &&
+                    Workspace.Contains(baselineWorkspace.Root, path) && File.Exists(path))
+                    evaluatedTestTarget = path;
+            }
+            var overlap = overlapCacheValidation && (baselinePending || evaluatedTestTarget is not null) &&
+                cachedAttribution is not null && cache!.CanDeferMiss(snapshot.Root, cancellation);
             if (overlapCacheValidation)
                 log?.Invoke(FormattableString.Invariant(
                     $"Outcome cache precheck: {Stopwatch.GetElapsedTime(precheckStarted).TotalSeconds:F6} s"));
-            var baselineProject = baselineWorkspace.Map(InputPath(testProject));
             var selectedAssembly = switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null;
             if (overlap)
             {
@@ -468,7 +486,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
-                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework);
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild);
                 LogCacheValidation(started);
             }
 
@@ -480,7 +498,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 // to the fingerprint task. Replay can then modify only its build workspace.
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
                     targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
-                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework);
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild);
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
@@ -525,6 +543,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        await CompleteCacheValidationAsync();
         try
         {
             using var workspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
@@ -606,7 +625,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
 
-        if ((await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
+        if (!reuseProjectBuild && (await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
             return false;
 
         if (projectBuildSnapshot is { SkippedLinks: false } projectSnapshot &&
@@ -614,6 +633,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await TryPrepareIncrementalProjectAsync(projectSnapshot, targetPath, files, cancellation))
             return true;
 
+        await CompleteCacheValidationAsync();
         Workspace? template = null;
         try
         {
@@ -716,17 +736,23 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             var privateProject = baselineWorkspace.Map(InputPath(testProject));
-            var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+            var testTarget = evaluatedTestTarget ?? await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+            if (evaluatedTestTarget is not null)
+                log?.Invoke("Reused evaluated test target for switched project.");
             if (testTarget is null)
                 return false;
 
             var restoreStarted = Stopwatch.GetTimestamp();
+            if (pendingCacheValidation is not null)
+                replayStarted = restoreStarted;
             baselineWorkspace.RestoreSnapshot(snapshot);
             LogProfilePhase("Restore baseline build snapshot", restoreStarted);
             foreach (var file in files)
                 await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
             var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, skipRestore: true);
+            if (pendingCacheValidation is not null)
+                await FinishReplayPreparationAsync();
             var testDependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(targetPath));
             if (build.Outcome != Outcome.Passed || !File.Exists(testTarget) || !File.Exists(testDependency))
             {
