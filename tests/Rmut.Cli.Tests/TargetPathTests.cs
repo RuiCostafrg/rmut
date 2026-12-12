@@ -6,6 +6,42 @@ namespace Rmut.Cli.Tests;
 public sealed class TargetPathTests
 {
     [Fact]
+    public void CleanCaptureRequiresCompleteAuthoredSourcesAndBothLocalOutputs()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-capture-");
+        try
+        {
+            string Touch(string relative)
+            {
+                var file = Path.Combine(root.FullName, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "");
+                return file;
+            }
+            var project = Touch("prod/Subject.csproj");
+            var tests = Touch("test/Tests.csproj");
+            var target = Touch("prod/bin/Subject.dll");
+            var testTarget = Touch("test/bin/Tests.dll");
+            var source = Touch("prod/Subject.cs");
+            var generated = Touch("prod/obj/Generated.cs");
+            var other = Touch("test/Outside.cs");
+            var lines = new[] { target, generated, source };
+            var result = ProjectDiscovery.Validate(project, tests, lines, testTarget);
+            Assert.NotNull(result);
+            Assert.Equal(new[] { source }, result.Value.Sources);
+            Assert.Null(ProjectDiscovery.Validate(project, tests, [.. lines, other], testTarget));
+            Assert.Null(ProjectDiscovery.Validate(project, tests, [.. lines, target], testTarget));
+            Assert.Null(ProjectDiscovery.Validate(project, tests, lines, target));
+            Touch("prod/New.cs");
+            Assert.Null(ProjectDiscovery.Validate(project, tests, lines, testTarget));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task MissingQueryDirectoryAllowsFallbackButCancellationPropagates()
     {
         var root = Directory.CreateTempSubdirectory("rmut-target-");
