@@ -25,6 +25,7 @@ pub struct Mutation<'a> {
 enum Switch {
     Expression(Range<usize>),
     IfCondition(Range<usize>),
+    ExceptionCreation(Range<usize>),
     SkipStatement,
     SkipBlock,
 }
@@ -306,7 +307,11 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
             block_ends.pop();
         }
         let range = match &first.switch {
-            Some(Switch::Expression(range) | Switch::IfCondition(range)) => range,
+            Some(
+                Switch::Expression(range)
+                | Switch::IfCondition(range)
+                | Switch::ExceptionCreation(range),
+            ) => range,
             Some(kind @ (Switch::SkipStatement | Switch::SkipBlock)) => {
                 instrumented.push_str(&source[end..first.start]);
                 // Braces preserve the original else binding and lexical scope.
@@ -367,6 +372,10 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 }
 
 impl Mutation<'_> {
+    pub fn needs_isolated_compile(&self) -> bool {
+        matches!(self.switch, Some(Switch::ExceptionCreation(_)))
+    }
+
     pub fn can_switch(&self) -> bool {
         self.switch.is_some()
     }
@@ -1113,12 +1122,51 @@ fn can_skip_statement_block(node: Node<'_>, source: &str) -> bool {
     }
 }
 
+// Keep each constructor invocation intact. Switching just its argument can
+// change interpolated-string handler binding or CallerArgumentExpression.
+fn exception_creation(node: Node<'_>, source: &str) -> Option<Switch> {
+    let argument = node.parent().filter(|n| n.kind() == "argument")?;
+    let list = argument.parent().filter(|n| n.kind() == "argument_list")?;
+    if first_syntax_child(list)? != argument {
+        return None;
+    }
+    let creation = list
+        .parent()
+        .filter(|n| n.kind() == "object_creation_expression")?;
+    let throw = creation
+        .parent()
+        .filter(|n| n.kind() == "throw_expression")?;
+    let arrow = throw
+        .parent()
+        .filter(|n| n.kind() == "arrow_expression_clause")?;
+    if arrow.parent()?.kind() != "method_declaration"
+        || creation.child_by_field_name("initializer").is_some()
+        || !is_single_line_expression(&source[creation.byte_range()])
+        || contains_syntax(
+            creation,
+            &[
+                "declaration_expression",
+                "declaration_pattern",
+                "lambda_expression",
+                "anonymous_method_expression",
+                "block",
+                "comment",
+            ],
+        )
+    {
+        return None;
+    }
+    Some(Switch::ExceptionCreation(creation.byte_range()))
+}
+
 fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let mut add = |range, replacement: Cow<'a, str>| {
         let switch = if node.kind() == "boolean_literal" && can_switch_boolean_return(node, source)
         {
             Some(Switch::Expression(node.byte_range()))
+        } else if is_string(node) {
+            exception_creation(node, source)
         } else if replacement.as_ref() == "{}" && can_skip_statement_block(node, source) {
             Some(Switch::SkipBlock)
         } else if replacement.as_ref() == ";" && can_skip_invocation(node) {
@@ -1295,6 +1343,33 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switch_exception_constructors_without_rebinding_arguments() {
+        let source = r#"class C {
+            void A(string p) => throw new E("bad", p);
+            void B(int n) => throw new E($"bad {n}");
+            void C1() => throw new E("a", "b");
+            E D() => new E("plain");
+            void F() => throw new E(Get("nested"));
+            void G() => throw new E($"bad {Get(out var n)}");
+        }"#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let file = discover(&mut parser, "C.cs", source, true).unwrap();
+        let edits = file
+            .mutations
+            .iter()
+            .filter(|m| m.needs_isolated_compile())
+            .collect::<Vec<_>>();
+        assert_eq!(edits.len(), 3);
+        let text = instrument(source, &file.mutations, "ACTIVE").unwrap();
+        assert!(text.contains(r#"? (new E("", p)) : (new E("bad", p))"#));
+        assert!(text.contains(r#"? (new E($"")) : (new E($"bad {n}"))"#));
+        assert!(text.contains(r#"? (new E("", "b")) : (new E("a", "b"))"#));
+    }
 
     #[test]
     fn block_switches_keep_unsafe_assignment_and_jump_paths_fresh() {
