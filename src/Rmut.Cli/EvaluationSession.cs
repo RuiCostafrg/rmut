@@ -370,7 +370,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var capture = captureCompileOnly && useFreshCompilerServer &&
                 privateProject.IndexOfAny(unsafePropertyCharacters) < 0 && privateTest.IndexOfAny(unsafePropertyCharacters) < 0
                 ? CompilerReplay.CaptureFreshBuild(privateProject, privateTest) : null;
+            var sharedProbe = blockProbeCompiler is { } probe && probe.UsesSameSdk(sdk) &&
+                blockProbeInputs is { } inputs && fingerprint.AsSpan().SequenceEqual(inputs) ? probe : null;
             var build = await BuildAsync(privateTest, cancellation, capture: capture,
+                server: capture is null ? null : sharedProbe,
                 rejectFrameworkTypeConflicts: forProbe);
             var capturedBuildPassed = build.Outcome == Outcome.Passed;
             if (build.Outcome != Outcome.Passed && capture is not null)
@@ -384,42 +387,27 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (build.Outcome != Outcome.Passed ||
                 !fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(workspace.Root, cancellation)))
                 return null;
-            var query = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation,
-                "msbuild", privateProject, "-nologo", "-getItem:IntermediateAssembly");
-            if (query.ExitCode != 0)
+            var captured = capturedBuildPassed ? capture?.ReadFreshOutputs() : null;
+            var outputs = captured ?? await QueryFreshOutputsAsync(privateProject, privateTest, cancellation);
+            if (outputs is not { } paths ||
+                !Workspace.Contains(Path.Combine(Path.GetDirectoryName(privateProject)!, "obj"), paths.Intermediate) ||
+                !File.Exists(paths.Intermediate) || !Workspace.Contains(workspace.Root, paths.Target))
                 return null;
-
-            using var document = JsonDocument.Parse(query.Output);
-            var entries = document.RootElement.GetProperty("Items").GetProperty("IntermediateAssembly");
-            if (entries.GetArrayLength() != 1 || entries[0].GetProperty("FullPath").GetString() is not { } intermediate
-                || !Workspace.Contains(Path.Combine(Path.GetDirectoryName(privateProject)!, "obj"), intermediate)
-                || !File.Exists(intermediate))
-                return null;
-
-            var targetQuery = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateTest)!, timeout, cancellation,
-                "msbuild", privateTest, "-nologo", "-getProperty:TargetDir");
-            var target = targetQuery.Output.Trim();
-            if (targetQuery.ExitCode != 0 || !Path.IsPathFullyQualified(target) || !Workspace.Contains(workspace.Root, target))
-                return null;
+            var (intermediate, target) = paths;
             var testProductionAssembly = Path.Combine(target, Path.GetFileName(intermediate));
             if (!File.Exists(testProductionAssembly))
                 return null;
 
             var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
-            var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
             var compilation = capture is null || !capturedBuildPassed ? null :
                 await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
+            var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
                 dependencies, packageFiles) { Compilation = compilation, ProbeValidated = forProbe && compilation is not null };
-            // Probes and fresh evaluations run sequentially in this session. Keep
-            // their workspaces separate while reusing the validated SDK process.
             if (useFreshCompilerServer)
-            {
-                freshCompilerServer = blockProbeCompiler is { } probe && probe.UsesSameSdk(sdk) &&
-                    blockProbeInputs is { } inputs && fingerprint.AsSpan().SequenceEqual(inputs)
-                    ? probe : sdk;
-            }
+                freshCompilerServer = sharedProbe ?? sdk;
+            UsedCapturedFreshOutputs = captured is not null;
             workspace = null;
             FreshBuildDiagnostic = null;
             return result;
@@ -434,6 +422,28 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             workspace?.Dispose();
         }
+    }
+
+    public bool UsedCapturedFreshOutputs { get; private set; }
+
+    private async Task<(string Intermediate, string Target)?> QueryFreshOutputsAsync(
+        string privateProject, string privateTest, CancellationToken cancellation)
+    {
+        var query = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation,
+            "msbuild", privateProject, "-nologo", "-getItem:IntermediateAssembly");
+        if (query.ExitCode != 0)
+            return null;
+
+        using var document = JsonDocument.Parse(query.Output);
+        var entries = document.RootElement.GetProperty("Items").GetProperty("IntermediateAssembly");
+        if (entries.GetArrayLength() != 1 || entries[0].GetProperty("FullPath").GetString() is not { } intermediate ||
+            !Path.IsPathFullyQualified(intermediate))
+            return null;
+
+        var targetQuery = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateTest)!, timeout, cancellation,
+            "msbuild", privateTest, "-nologo", "-getProperty:TargetDir");
+        var target = targetQuery.Output.Trim();
+        return targetQuery.ExitCode == 0 && Path.IsPathFullyQualified(target) ? (intermediate, target) : null;
     }
 
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,

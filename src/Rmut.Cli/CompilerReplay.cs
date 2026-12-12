@@ -33,9 +33,14 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Overwrite", "true"))));
         if (freshTestProject is not null)
         {
+            target.Element("Target")!.Add(new XElement("WriteLinesToFile",
+                new XAttribute("File", IntermediatePath), new XAttribute("Lines", "@(IntermediateAssembly->'%(FullPath)')"),
+                new XAttribute("Overwrite", "true")));
             target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestReferences"),
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                new XElement("WriteLinesToFile", new XAttribute("File", TestDirectoryPath),
+                    new XAttribute("Lines", "$(TargetDir)"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", Path.Combine(capture.FullName, "test-references.txt")),
                     new XAttribute("Lines", "@(ReferencePathWithRefAssemblies->'%(FullPath)')"),
                     new XAttribute("Overwrite", "true"))));
@@ -59,6 +64,18 @@ internal sealed class CompilerReplay : IDisposable
     private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
 
     private string? FreshTestProject { get; }
+    private string IntermediatePath => Path.Combine(capture.FullName, "intermediate.txt");
+    private string TestDirectoryPath => Path.Combine(capture.FullName, "test-directory.txt");
+
+    public (string Intermediate, string Target)? ReadFreshOutputs()
+    {
+        if (File.Exists(IntermediatePath) && File.Exists(TestDirectoryPath) &&
+            File.ReadAllLines(IntermediatePath) is [var intermediate] &&
+            File.ReadAllLines(TestDirectoryPath) is [var target] &&
+            Path.IsPathFullyQualified(intermediate) && Path.IsPathFullyQualified(target))
+            return (intermediate, target);
+        return null;
+    }
 
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",

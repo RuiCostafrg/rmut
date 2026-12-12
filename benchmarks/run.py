@@ -323,6 +323,20 @@ def raw_control_differential(control, sample, selected_paths=None):
     return raw
 
 
+def verify_snapshot_route(log):
+    if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
+        raise ValueError("Expected output paths from a single snapshot build")
+    clients = re.findall(r"^Incremental phase persistent compiler client: ([0-9]+) calls,", log, re.M)
+    classified = re.findall(
+        r"^Incremental phase (?:verified block probe replay|verified compiler replay|compiler replay rejection): ([0-9]+) calls,",
+        log, re.M)
+    if (len(clients) != 1 or not classified or int(clients[0]) == 0
+            or int(clients[0]) != sum(map(int, classified))
+            or "Incremental phase compiler replay fallback:" in log):
+        raise ValueError("Expected every isolated compiler replay to use the persistent client without fallback")
+    return int(clients[0])
+
+
 def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     command, cwd, report = tool_command(tool, args, spec, workspace, directory, seed=seed, fresh=fresh)
     result = {"command": command, "cwd": str(cwd)}
@@ -371,6 +385,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     and "[" in line for line in log.splitlines()
                 )
                 scoped = args.scenario == "incremental" and not seed and not fresh
+                if scoped and spec.get("require_captured_snapshot"):
+                    result["persistent_compilations"] = verify_snapshot_route(log)
                 if (not scoped and not result["switched_mutants"]) or not result["required_classification_builds"]:
                     raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:

@@ -6,7 +6,22 @@ import unittest
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize
+from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize, verify_snapshot_route
+
+
+class SnapshotRouteTests(unittest.TestCase):
+    def test_requires_capture_and_complete_replay_counts(self):
+        log = """Fresh snapshot used output paths captured during compilation.
+Incremental phase persistent compiler client: 6 calls, 1 elapsed seconds.
+Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
+Incremental phase verified compiler replay: 3 calls, 1 elapsed seconds.
+Incremental phase compiler replay rejection: 2 calls, 1 elapsed seconds.
+"""
+        self.assertEqual(verify_snapshot_route(log), 6)
+        for invalid in (log.split("\n", 1)[1], log.replace("6 calls", "5 calls"),
+                        log + "Incremental phase compiler replay fallback: 1 calls,", log + log):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                verify_snapshot_route(invalid)
 
 
 class DifferentialTests(unittest.TestCase):
