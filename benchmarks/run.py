@@ -571,6 +571,12 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     "MSBuild reused baseline build for switched project."
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
+                if expected_tests := spec.get("require_nunit_host_tests"):
+                    accepted = log.count("NUnit framework mutant matched the complete project suite.")
+                    controls = log.count(f"NUnit framework control matched {expected_tests} project tests.")
+                    if controls != 1 or accepted != len(switched_ids) or not accepted:
+                        raise ValueError("Expected complete NUnit framework controls and isolated mutants")
+                    result["nunit_framework_mutants"] = accepted
                 if spec.get("require_direct_project_mutants"):
                     accepted = log.count("Direct project mutant matched the complete switched control suite.")
                     result["direct_project_mutants"] = accepted

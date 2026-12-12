@@ -7,7 +7,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, string? MutateFile = null, bool AllOperators = false, bool AttributeCoverage = false, bool DirectAssemblyLaunch = false,
-    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false)
+    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false, bool NUnitFrameworkLaunch = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -106,8 +106,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");
-        if (launcher is not ("sdk" or "direct") || (launcher == "direct" && coverage != "attributed" &&
-            (projectBuild != "reuse-baseline" || testFramework != "net10.0")))
+        if (launcher is not ("sdk" or "direct" or "nunit") ||
+            (launcher == "nunit" && (projectBuild != "reuse-baseline" || testFramework != "net10.0" || operators != "shared")) ||
+            (launcher == "direct" && coverage != "attributed" &&
+                (projectBuild != "reuse-baseline" || testFramework != "net10.0")))
             return false;
 
         var projectCompiler = paths.GetValueOrDefault("--switched-project-compiler", "standalone");
@@ -125,7 +127,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher == "direct",
             projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler == "private-server", artifacts,
-            projectCompiler == "single-node");
+            projectCompiler == "single-node", launcher == "nunit");
         return true;
     }
 

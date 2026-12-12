@@ -39,6 +39,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? switchedWorkspace;
     private readonly string? coveragePath;
     private readonly bool directAssemblyLaunch;
+    private readonly bool nunitFrameworkLaunch;
+    private NUnitLauncher? nunitLauncher;
     private AssemblyTestLauncher? assemblyLauncher;
     private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
@@ -86,6 +88,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         root = Workspace.FindRoot(project, testProject);
         allOperators = options.AllOperators;
         directAssemblyLaunch = options.DirectAssemblyLaunch;
+        nunitFrameworkLaunch = options.NUnitFrameworkLaunch;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
@@ -134,6 +137,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":seeded-project-artifacts";
         if (directAssemblyLaunch)
             execution += ":direct-assembly-launch";
+        if (nunitFrameworkLaunch)
+            execution += ":nunit-framework-default-settings";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -770,10 +775,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
-            var tests = directAssemblyLaunch ? new List<ExecutedTest>() : null;
+            var tests = directAssemblyLaunch || nunitFrameworkLaunch ? new List<ExecutedTest>() : null;
             if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation, executedTests: tests)).Outcome != Outcome.Passed)
                 return false;
-            if (tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
+            if (nunitFrameworkLaunch && tests is { Count: > 0 } && tests.All(test => test.NUnitName is not null))
+            {
+                var candidate = new NUnitLauncher(testTarget, tests);
+                using var independent = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                if (await candidate.TryRunAsync(independent, null, timeout, cancellation) is { Outcome: Outcome.Passed })
+                {
+                    nunitLauncher = candidate;
+                    log?.Invoke($"NUnit framework control matched {tests.Count} project tests.");
+                }
+            }
+            else if (directAssemblyLaunch && tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
                     Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
             {
                 assemblyLauncher = launcher;
@@ -1087,6 +1102,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
+        if (selection is not null && nunitLauncher is { } nunit)
+        {
+            if (await nunit.TryRunAsync(workspace, selection, timeout, cancellation) is { } resultFromNUnit)
+            {
+                log?.Invoke("NUnit framework mutant matched the complete project suite.");
+                LogSwitchedTestTime(selection, started);
+                return resultFromNUnit;
+            }
+            // Never reuse a directory touched by a failed or incomplete host.
+            nunitLauncher = null;
+            log?.Invoke("NUnit framework result unavailable. Retrying through the project.");
+            using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            return await TestSwitchedAsync(template, clean, cancellation, selection);
+        }
         if (selection is not null && projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
         {
             var observed = new List<ExecutedTest>();
@@ -1168,6 +1197,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
         if (filter is not null)
             arguments = [.. arguments, "--filter", filter];
+        // Inspect the settings actually sent to testhost, including values
+        // supplied by imports and targets that only execute during dotnet test.
+        string? controlTrace = null;
+        if (nunitFrameworkLaunch && executedTests is not null && selection is null && assembly is null)
+        {
+            controlTrace = Path.Combine(directory, $"rmut-control-{Guid.NewGuid():N}.log");
+            arguments = [.. arguments, "--diag", controlTrace];
+        }
         var started = Stopwatch.GetTimestamp();
         var test = launcher is null
             ? await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments)
@@ -1211,6 +1248,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            if (controlTrace is not null && !NUnitLauncher.HasDefaultSettings(controlTrace))
+            {
+                complete = false;
+                log?.Invoke("NUnit settings unsupported or unavailable. Keeping project execution.");
+            }
             if (observedTests is not null && complete && observedTests.Count == total)
                 executedTests!.AddRange(observedTests);
             if (coveragePath is not null)

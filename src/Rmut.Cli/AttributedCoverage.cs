@@ -5,7 +5,7 @@ using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
-internal sealed record ExecutedTest(Guid Id, string DisplayName, string? FilterName);
+internal sealed record ExecutedTest(Guid Id, string DisplayName, string? FilterName, string? NUnitName = null);
 
 internal static class AttributedCoverage
 {
@@ -92,7 +92,13 @@ internal static class AttributedCoverage
                 .Distinct(StringComparer.Ordinal).ToArray();
             // The old xUnit adapter can report repeated IDs or theory rows.
             // Retain every row and only filter when its definitions agree.
-            var test = new ExecutedTest(id, display, names is [var name] ? name : null);
+            var methods = definitions?[rawId].Select(item => item.Element(ns + "TestMethod")).ToArray();
+            var nunitName = methods is [XElement method] &&
+                (string?)method.Attribute("adapterTypeName") == "executor://nunit3testexecutor/" &&
+                (string?)method.Attribute("name") == display &&
+                (string?)method.Attribute("className") is { Length: > 0 } fixture
+                ? $"{fixture}.{display}" : null;
+            var test = new ExecutedTest(id, display, names is [var name] ? name : null, nunitName);
             tests.Add(test);
             if (outcome == "Failed")
                 failedTests?.Add(test);
@@ -103,7 +109,7 @@ internal static class AttributedCoverage
 
     private static string? FilterName(XElement? method)
     {
-        if (((string?)method?.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) != true)
+        if (method is null || ((string?)method.Attribute("adapterTypeName"))?.StartsWith("executor://xunit/", StringComparison.OrdinalIgnoreCase) != true)
             return null;
         var name = $"{(string?)method.Attribute("className")}.{(string?)method.Attribute("name")}";
         return name.Split('.').All(part => part.Length > 0 && part.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
