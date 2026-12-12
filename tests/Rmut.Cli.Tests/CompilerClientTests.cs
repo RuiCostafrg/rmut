@@ -6,6 +6,30 @@ namespace Rmut.Cli.Tests;
 public sealed class CompilerClientTests
 {
     [Fact]
+    public async Task MissingCompilerReportsChildErrorBeforeFallback()
+    {
+        if (!OperatingSystem.IsLinux())
+            return;
+
+        var directory = Directory.CreateTempSubdirectory("rmut-missing-compiler-");
+        try
+        {
+            // The test SDK directory deliberately contains no csc.dll.
+            var server = new CompilerServer(Path.Combine(directory.FullName, "VBCSCompiler.dll"));
+            var result = await server.ClassifyAsync(directory.FullName, TimeSpan.FromMinutes(1),
+                CancellationToken.None, [], rejectFrameworkTypeConflicts: false);
+            Assert.Equal(-1, result.ExitCode);
+            Assert.Contains("csc.dll", server.ClientFailure);
+            Assert.Equal(server.ClientFailure, result.Error);
+            Assert.Equal(0, server.ClientResponses);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task ReopensReplacedWorkspaceAndKeepsDiagnosticsSeparate()
     {
         if (!OperatingSystem.IsLinux())
@@ -33,6 +57,11 @@ public sealed class CompilerClientTests
                 else
                     Assert.DoesNotContain("CS0161", result.Diagnostics);
             }
+            Assert.Null(server.ClientFailure);
+            var failure = await server.ClassifyAsync(Path.Combine(directory, "missing-workspace"), timeout,
+                CancellationToken.None, arguments, rejectFrameworkTypeConflicts: false);
+            Assert.Equal(-1, failure.ExitCode);
+            Assert.Contains("DirectoryNotFoundException", failure.Error);
             Assert.Equal(3, server.ClientResponses);
         }
         finally

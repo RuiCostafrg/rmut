@@ -38,6 +38,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private bool initializeFreshBuild;
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
+    public string? CompilerClientFailure => freshCompilerServer?.ClientFailure;
     public string? FreshCompilerPipe => freshCompilerServer?.PipeName;
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);

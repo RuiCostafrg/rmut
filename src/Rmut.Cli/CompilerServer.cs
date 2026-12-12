@@ -81,6 +81,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     private CompilerClient? client;
     private bool disableClient;
+    public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
 
     // Fresh classifications run serially and never share this stream with switched builds.
@@ -103,12 +104,13 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or
             System.Text.Json.JsonException or InvalidDataException or OperationCanceledException)
         {
-            client?.Dispose();
+            var error = client is null ? "" : await client.StopAfterFailureAsync();
             client = null;
             disableClient = true;
             cancellation.ThrowIfCancellationRequested();
             // The caller resets all outputs before falling back to MSBuild.
-            return new ProcessResult(-1, "", ex.Message, TimedOut: deadline.IsCancellationRequested);
+            ClientFailure = error.Length == 0 ? ex.Message : $"{ex.Message} {error}";
+            return new ProcessResult(-1, "", ClientFailure, TimedOut: deadline.IsCancellationRequested);
         }
     }
 
