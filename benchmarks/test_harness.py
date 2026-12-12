@@ -8,10 +8,20 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, invoke, outcome_agreement, raw_control_differential, since_projection, summarize, verify_snapshot_route
+from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
+                 summarize, switched_count, verify_snapshot_route)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_full_run_switches_must_be_distinct_reported_mutants(self):
+        mutants = [{"id": char * 64} for char in "AB"]
+        a, b, unknown = [f"Switched execution {char * 64}\n" for char in "ABC"]
+        self.assertEqual(switched_count(a + b, mutants, 2), 2)
+        self.assertEqual(switched_count(a, mutants, 0), 1)
+        for log in (a, a + a, a + unknown):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                switched_count(log, mutants, 2)
+
     def test_incremental_invoke_rejects_missing_snapshot_capture(self):
         args = SimpleNamespace(scenario="incremental", timeout=60, cgroup=None)
         spec = {"reported_outcomes": True, "require_captured_snapshot": True}
@@ -46,6 +56,11 @@ Incremental phase verified compiler replay: 3 calls, 1 elapsed seconds.
 Incremental phase compiler replay rejection: 2 calls, 1 elapsed seconds.
 """
         self.assertEqual(verify_snapshot_route(log), 6)
+        downstream = log.replace("6 calls", "7 calls") + "Incremental phase verified downstream replay: 1 calls, 1 elapsed seconds.\n"
+        self.assertEqual(verify_snapshot_route(downstream, 1), 7)
+        for invalid in (log, downstream.replace("7 calls", "6 calls"), downstream.replace("1 calls", "2 calls")):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                verify_snapshot_route(invalid, 1)
         for invalid in (log.split("\n", 1)[1], log.replace("6 calls", "5 calls"),
                         log + "Incremental phase compiler replay fallback: 1 calls,", log + log):
             with self.subTest(log=invalid), self.assertRaises(ValueError):
