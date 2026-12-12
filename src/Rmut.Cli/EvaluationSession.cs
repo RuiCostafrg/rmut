@@ -286,15 +286,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             : await BuildAsync(privateProject, cancellation);
     }
 
-    private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
+    internal async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
     {
         string[] query = ["msbuild", projectPath, "-nologo", "-getProperty:TargetPath"];
         if (framework is not null)
             query = [.. query, $"-property:TargetFramework={framework}"];
-        var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
-        var target = evaluated.Output.Trim();
-        return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
-            Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
+        try
+        {
+            var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
+            var target = evaluated.Output.Trim();
+            return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
+                Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            log?.Invoke($"Optional MSBuild target lookup unavailable: {ex.Message}");
+            return null;
+        }
     }
 
     private async Task<RunResult> BuildProjectWithPrivateCompilerAsync(string privateProject,
