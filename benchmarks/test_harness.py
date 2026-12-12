@@ -3,10 +3,13 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, outcome_agreement, raw_control_differential, since_projection, summarize, switched_count, verify_snapshot_route
+from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
+                 summarize, switched_count, verify_snapshot_route)
 
 
 class SnapshotRouteTests(unittest.TestCase):
@@ -18,6 +21,32 @@ class SnapshotRouteTests(unittest.TestCase):
         for log in (a, a + a, a + unknown):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 switched_count(log, mutants, 2)
+
+    def test_incremental_invoke_rejects_missing_snapshot_capture(self):
+        args = SimpleNamespace(scenario="incremental", timeout=60, cgroup=None)
+        spec = {"reported_outcomes": True, "require_captured_snapshot": True}
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "Example.cs").write_text("a + b")
+            report = root / "report.json"
+            report.write_text(json.dumps({"baseline": {"outcome": "passed"}, "mutants": [
+                {"id": "A" * 64, "path": "Example.cs", "offset": 2, "original": "+",
+                 "replacement": "-", "outcome": "killed"}
+            ]}))
+            log = """Block probe [1/1]
+Incremental phase persistent compiler client: 1 calls, 1 elapsed seconds.
+Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
+"""
+            with patch("run.tool_command", return_value=(["rmut"], root, report)), \
+                    patch("run.execute", return_value={"exit_code": 0}):
+                (root / "tool.log").write_text(log)
+                result, _ = invoke("rmut", args, spec, root, root)
+                self.assertEqual(result.get("error"), "Expected output paths from a single snapshot build")
+
+                (root / "tool.log").write_text("Fresh snapshot used output paths captured during compilation.\n" + log)
+                result, _ = invoke("rmut", args, spec, root, root)
+                self.assertNotIn("error", result)
+                self.assertEqual(result["persistent_compilations"], 1)
 
     def test_requires_capture_and_complete_replay_counts(self):
         log = """Fresh snapshot used output paths captured during compilation.
