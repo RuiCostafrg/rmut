@@ -8,10 +8,20 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, invoke, outcome_agreement, raw_control_differential, since_projection, summarize, verify_snapshot_route
+from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
+                 summarize, switched_count, verify_snapshot_route)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_full_run_switches_must_be_distinct_reported_mutants(self):
+        mutants = [{"id": char * 64} for char in "AB"]
+        a, b, unknown = [f"Switched execution {char * 64}\n" for char in "ABC"]
+        self.assertEqual(switched_count(a + b, mutants, 2), 2)
+        self.assertEqual(switched_count(a, mutants, 0), 1)
+        for log in (a, a + a, a + unknown):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                switched_count(log, mutants, 2)
+
     def test_incremental_invoke_rejects_missing_snapshot_capture(self):
         args = SimpleNamespace(scenario="incremental", timeout=60, cgroup=None)
         spec = {"reported_outcomes": True, "require_captured_snapshot": True}
