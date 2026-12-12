@@ -6,6 +6,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     public string PipeName => pipe;
 
+    public bool UsesSameSdk(CompilerServer other) => other.IsSdkDirectory(SdkDirectory.FullName);
+
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
         $"-p:SharedCompilationId={pipe}"];
 
@@ -73,12 +75,48 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     }
 
     public Task<ProcessResult> ReplayAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
-        string[] arguments) => DotnetProcess.RunAsync(directory, timeout, cancellation,
+        string[] arguments, bool rejectFrameworkTypeConflicts = true) => DotnetProcess.RunAsync(directory, timeout, cancellation,
             ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
-                "/noconfig", .. arguments, "/warnaserror+:0436"]);
+                "/noconfig", .. arguments, .. (rejectFrameworkTypeConflicts ? new[] { "/warnaserror+:0436" } : [])]);
+
+    private CompilerClient? client;
+    private bool disableClient;
+    public string? ClientFailure { get; private set; }
+    public int ClientResponses { get; private set; }
+
+    // Fresh classifications run serially and never share this stream with switched builds.
+    public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
+        string[] arguments, bool rejectFrameworkTypeConflicts)
+    {
+        if (!OperatingSystem.IsLinux() || disableClient)
+            return await ReplayAsync(directory, timeout, cancellation, arguments, rejectFrameworkTypeConflicts);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe);
+            var result = await client.CompileAsync(directory,
+                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token);
+            ClientResponses++;
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or
+            System.Text.Json.JsonException or InvalidDataException or OperationCanceledException)
+        {
+            var error = client is null ? "" : await client.StopAfterFailureAsync();
+            client = null;
+            disableClient = true;
+            cancellation.ThrowIfCancellationRequested();
+            // The caller resets all outputs before falling back to MSBuild.
+            ClientFailure = error.Length == 0 ? ex.Message : $"{ex.Message} {error}";
+            return new ProcessResult(-1, "", ClientFailure, TimedOut: deadline.IsCancellationRequested);
+        }
+    }
 
     public async ValueTask DisposeAsync()
     {
+        client?.Dispose();
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,
             "exec", assembly, $"-pipename:{pipe}", "-shutdown");
         if (shutdown.ExitCode != 0)

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -30,9 +31,10 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files, string? FirstMutant) : Request;
     private sealed record EvaluateSwitched(string[] Ids) : Request;
     private sealed record CompileBlockProbe(int Index, string Content) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource) : Request;
+    private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly, bool PreferMsbuild) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
+    private sealed class OutcomeInputsChanged : IOException;
 
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
@@ -55,7 +57,16 @@ internal static class NativeRunner
             if (!OperatingSystem.IsWindows())
                 File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
-            return await RunEngineAsync(binary, session, log, cancellation);
+            try
+            {
+                return await RunEngineAsync(binary, session, log, cancellation);
+            }
+            catch (OutcomeInputsChanged)
+            {
+                log("Outcome cache inputs changed during execution. Retrying without cached outcomes.");
+                await using var retry = new EvaluationSession(options with { OutcomeCache = null }, timeout, cancellation);
+                return await RunEngineAsync(binary, retry, log, cancellation);
+            }
         }
         finally
         {
@@ -80,6 +91,7 @@ internal static class NativeRunner
         {
             // Each line is one request. Only requests that invoke the SDK receive a reply.
             var sourceCount = 0;
+            var loggedClientFailure = false;
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
                 var request = JsonSerializer.Deserialize<Request>(line, Protocol);
@@ -89,6 +101,10 @@ internal static class NativeRunner
                         var baseline = await session.BaselineAsync(cancellation);
                         if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
+                        if (session.OutcomeCache is { InputsVerified: true } cache)
+                            log(cache.SnapshotMatched ? "Outcome cache: matched." :
+                                cache.SnapshotInvalidated ? "Outcome cache: invalidated." :
+                                cache.SnapshotPresent ? "Outcome cache: unreadable." : "Outcome cache: empty.");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:
@@ -148,31 +164,67 @@ internal static class NativeRunner
                         break;
                     case CompileBlockProbe probe when (uint)probe.Index < (uint)sourceCount && probe.Content is not null:
                         var previousPipe = session.BlockProbeCompilerPipe;
+                        var priorFreshPipe = session.FreshCompilerPipe;
+                        var probeStarted = Stopwatch.GetTimestamp();
                         var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
+                        session.RecordPhase("block probe", probeStarted);
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
                             log($"Block probe compiler pipe: {pipe}");
+                        if (priorFreshPipe is null && session.FreshCompilerPipe is { } probeFreshPipe)
+                            log($"Fresh compiler pipe: {probeFreshPipe}");
                         await ReplyAsync(probeResult);
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        var fresh = await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation);
-                        if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
-                            log(freshBuildDiagnostic);
+                        var cacheKey = session.OutcomeCache is null || evaluation.CompileOnly ? null :
+                            $"{evaluation.Index}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evaluation.MutatedSource)))}";
+                        var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
+                        if (fresh is null)
+                        {
+                            var previousCompiler = session.FreshCompilerPipe;
+                            fresh = await session.EvaluateMutantAsync(
+                                evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly,
+                                evaluation.PreferMsbuild);
+                            if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)
+                                log($"Fresh compiler pipe: {freshPipe}");
+                            if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)
+                                log(freshBuildDiagnostic);
+                        }
+                        else
+                        {
+                            log("Outcome cache hit.");
+                        }
+                        if (cacheKey is not null)
+                            session.OutcomeCache?.Remember(cacheKey, fresh);
                         await ReplyAsync(fresh);
                         break;
                     case Log message when message.Text is not null:
                         log(message.Text);
                         break;
                     case Finish finish when finish.Report is not null:
+                        if (session.UsedCapturedFreshOutputs)
+                            log("Fresh snapshot used output paths captured during compilation.");
+                        foreach (var phase in session.PhaseTimings)
+                            log(phase);
                         engine.StandardInput.Close();
                         await engine.WaitForExitAsync(cancellation);
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
+                        if (session.OutcomeCache is { } outcomes)
+                        {
+                            if (!outcomes.ReusedOutcomesStillValid(cancellation))
+                                throw new OutcomeInputsChanged();
+                            outcomes.Save(finish.Report, cancellation);
+                        }
                         return finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
+                }
+                if (!loggedClientFailure && session.CompilerClientFailure is { } failure)
+                {
+                    log($"Persistent compiler client disabled. Retrying through MSBuild. {failure}");
+                    loggedClientFailure = true;
                 }
             }
 

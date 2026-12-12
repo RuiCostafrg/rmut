@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -7,8 +8,8 @@ using System.Xml.Linq;
 
 namespace Rmut.Cli;
 
-internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, int SwitchedWorkers);
+internal sealed record SourceFile(string Path, string Content, bool Selected);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool StrykerDiscovery, string? BlockProbeSelector, bool IgnoreBlocks, bool StrykerCompatibility, int SwitchedWorkers);
 internal sealed record InstrumentedFile(int Index, string Content);
 internal enum SwitchedBuild { Unavailable, Clean, Incremental, IncrementalWithDirectConsole }
 internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? FirstResult = null);
@@ -16,6 +17,9 @@ internal sealed record SwitchedPreparation(SwitchedBuild Build, RunResult? First
 internal sealed class EvaluationSession : IAsyncDisposable
 {
     private readonly string project;
+    private Workspace? outcomeInputs;
+    private readonly HashSet<string>? changedSources;
+    public OutcomeCache? OutcomeCache { get; }
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
@@ -34,7 +38,23 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private bool initializeFreshBuild;
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
+    public string? CompilerClientFailure => freshCompilerServer?.ClientFailure;
+    public string? FreshCompilerPipe => freshCompilerServer?.PipeName;
     public string? FreshBuildDiagnostic { get; private set; }
+    private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
+
+    public void RecordPhase(string phase, long started)
+    {
+        if (changedSources is null)
+            return;
+
+        var prior = phaseTimings.GetValueOrDefault(phase);
+        phaseTimings[phase] = (prior.Count + 1, prior.Elapsed + Stopwatch.GetElapsedTime(started));
+    }
+
+    public IEnumerable<string> PhaseTimings => phaseTimings.Select(entry =>
+        FormattableString.Invariant($"Incremental phase {entry.Key}: {entry.Value.Count} calls, {entry.Value.Elapsed.TotalSeconds:F3} elapsed seconds."));
+
     private readonly List<string> originals = [];
     private readonly string? selector;
     private readonly bool strykerDiscovery;
@@ -43,6 +63,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private CompilerServer? blockProbeCompiler;
     private byte[]? blockProbeInputs;
     public string? BlockProbeCompilerPipe => blockProbeCompiler?.PipeName;
+    private readonly bool ignoreBlocks;
+    private readonly bool strykerCompatibility;
     private Workspace? switchedWorkspace;
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
@@ -67,10 +89,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
+        if (options.ChangedSourceList is { } sourceList)
+        {
+            var paths = JsonSerializer.Deserialize<string[]>(File.ReadAllBytes(sourceList));
+            if (paths is not { Length: > 0 } || paths.Any(path => string.IsNullOrWhiteSpace(path)))
+                throw new IOException("The changed source list must contain production source paths.");
+            changedSources = paths.ToHashSet(StringComparer.Ordinal);
+        }
+        OutcomeCache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
+            JsonSerializer.Serialize(options with { Json = null, OutcomeCache = null, ChangedSourceList = null }));
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
         initializeBlockProbeCompiler = options.UseBlockProbeCompilerServer;
+        ignoreBlocks = options.IgnoreBlocks;
+        strykerCompatibility = options.StrykerCompatibility;
         blockProbeSelector = options.ProbeBlocks ? $"RMUT_BLOCK_{Guid.NewGuid():N}" : null;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         initializeFreshBuild = options.ReuseFreshBuild;
@@ -85,6 +118,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
     {
         var privateProject = baselineWorkspace.Map(testProject);
+        if (OutcomeCache is not null)
+            outcomeInputs = new Workspace(baselineWorkspace.Root, cancellation);
         if (useCompilerServer && !HasWorkspaceSdkOverride(privateProject, baselineWorkspace.Root))
             compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!,
                 timeout, cancellation);
@@ -122,7 +157,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        return await TestAsync(privateProject, cancellation);
+        var baseline = await TestAsync(privateProject, cancellation);
+        if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
+            await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
+                baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
+                timeout, cancellation);
+        return baseline;
     }
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
@@ -142,10 +182,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
             var content = await File.ReadAllTextAsync(originalPath, cancellation);
             originals.Add(originalPath);
-            files.Add(new SourceFile(displayPath, content));
+            files.Add(new SourceFile(displayPath, content, changedSources?.Contains(displayPath) ?? true));
         }
 
-        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, SwitchedWorkers);
+        if (changedSources is not null && files.Count(file => file.Selected) != changedSources.Count)
+            throw new IOException("The changed source list contains paths outside the production compilation.");
+
+        return new SourceList(result, files, selector, strykerDiscovery, blockProbeSelector, ignoreBlocks, strykerCompatibility, SwitchedWorkers);
     }
 
     public async Task<RunResult> CompileBlockProbeAsync(int index, string content, CancellationToken cancellation)
@@ -156,6 +199,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 initializeBlockProbeCompiler = false;
                 await InitializeBlockProbeCompilerAsync(cancellation);
+            }
+
+            if (blockProbeCompiler is not null && useFreshCompilerServer)
+            {
+                await InitializeFreshSnapshotAsync(true, cancellation, forProbe: true);
+                if (freshBuildSnapshot is { ProbeValidated: true, Compilation: not null } snapshot)
+                {
+                    var classification = await TryFreshBuildAsync(snapshot, index, content, cancellation,
+                        compileOnly: true, forProbe: true);
+                    if (classification is not null)
+                        return classification;
+                }
             }
 
             using var workspace = new Workspace(root, cancellation);
@@ -238,27 +293,29 @@ internal sealed class EvaluationSession : IAsyncDisposable
             System.Text.RegularExpressions.Regex.IsMatch(line, @"(?:^|:\s+)error CS\d+:"));
     }
 
-    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
+    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation,
+        bool compileOnly = false, bool preferMsbuild = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
         {
             FreshBuildDiagnostic = null;
-            if (initializeFreshBuild)
-            {
-                initializeFreshBuild = false;
-                freshBuildSnapshot = await SeedFreshBuildAsync(cancellation);
-            }
+            await InitializeFreshSnapshotAsync(compileOnly || changedSources is not null, cancellation);
             if (freshBuildSnapshot is { } snapshot)
             {
-                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation);
+                var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly,
+                    preferMsbuild: preferMsbuild);
                 if (reused is not null)
                     return reused;
             }
 
             using var workspace = new Workspace(root, cancellation);
             await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return await EvaluateAsync(workspace.Map(testProject), cancellation);
+            var cleanStarted = Stopwatch.GetTimestamp();
+            var clean = compileOnly ? await BuildAsync(workspace.Map(testProject), cancellation)
+                : await EvaluateAsync(workspace.Map(testProject), cancellation);
+            RecordPhase(compileOnly ? "clean classification" : "clean selected evaluation", cleanStarted);
+            return clean;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -266,7 +323,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(CancellationToken cancellation)
+    private async Task InitializeFreshSnapshotAsync(bool captureCompileOnly, CancellationToken cancellation,
+        bool forProbe = false)
+    {
+        if (!initializeFreshBuild)
+            return;
+
+        initializeFreshBuild = false;
+        var started = Stopwatch.GetTimestamp();
+        freshBuildSnapshot = await SeedFreshBuildAsync(captureCompileOnly, cancellation, forProbe);
+        RecordPhase("snapshot seed", started);
+    }
+
+    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(bool captureCompileOnly, CancellationToken cancellation,
+        bool forProbe)
     {
         Workspace? workspace = null;
         try
@@ -297,37 +367,48 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 FreshBuildDiagnostic = "Fresh incremental build skipped: unverified SDK paths or hooks.";
                 return null;
             }
-            var build = await BuildAsync(privateTest, cancellation);
+            char[] unsafePropertyCharacters = [';', '\'', '$', '%'];
+            using var capture = captureCompileOnly && useFreshCompilerServer &&
+                privateProject.IndexOfAny(unsafePropertyCharacters) < 0 && privateTest.IndexOfAny(unsafePropertyCharacters) < 0
+                ? CompilerReplay.CaptureFreshBuild(privateProject, privateTest) : null;
+            var sharedProbe = blockProbeCompiler is { } probe && probe.UsesSameSdk(sdk) &&
+                blockProbeInputs is { } inputs && fingerprint.AsSpan().SequenceEqual(inputs) ? probe : null;
+            var build = await BuildAsync(privateTest, cancellation, capture: capture,
+                server: capture is null ? null : sharedProbe,
+                rejectFrameworkTypeConflicts: forProbe);
+            var capturedBuildPassed = build.Outcome == Outcome.Passed;
+            if (build.Outcome != Outcome.Passed && capture is not null)
+            {
+                workspace.Dispose();
+                workspace = new Workspace(root, cancellation);
+                privateProject = workspace.Map(project);
+                privateTest = workspace.Map(testProject);
+                build = await BuildAsync(privateTest, cancellation);
+            }
             if (build.Outcome != Outcome.Passed ||
                 !fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(workspace.Root, cancellation)))
                 return null;
-            var query = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation,
-                "msbuild", privateProject, "-nologo", "-getItem:IntermediateAssembly");
-            if (query.ExitCode != 0)
+            var captured = capturedBuildPassed ? capture?.ReadFreshOutputs() : null;
+            var outputs = captured ?? await QueryFreshOutputsAsync(privateProject, privateTest, cancellation);
+            if (outputs is not { } paths ||
+                !Workspace.Contains(Path.Combine(Path.GetDirectoryName(privateProject)!, "obj"), paths.Intermediate) ||
+                !File.Exists(paths.Intermediate) || !Workspace.Contains(workspace.Root, paths.Target))
                 return null;
-
-            using var document = JsonDocument.Parse(query.Output);
-            var entries = document.RootElement.GetProperty("Items").GetProperty("IntermediateAssembly");
-            if (entries.GetArrayLength() != 1 || entries[0].GetProperty("FullPath").GetString() is not { } intermediate
-                || !Workspace.Contains(Path.Combine(Path.GetDirectoryName(privateProject)!, "obj"), intermediate)
-                || !File.Exists(intermediate))
-                return null;
-
-            var targetQuery = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateTest)!, timeout, cancellation,
-                "msbuild", privateTest, "-nologo", "-getProperty:TargetDir");
-            var target = targetQuery.Output.Trim();
-            if (targetQuery.ExitCode != 0 || !Path.IsPathFullyQualified(target) || !Workspace.Contains(workspace.Root, target))
-                return null;
+            var (intermediate, target) = paths;
             var testProductionAssembly = Path.Combine(target, Path.GetFileName(intermediate));
             if (!File.Exists(testProductionAssembly))
                 return null;
 
             var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
+            var compilation = capture is null || !capturedBuildPassed ? null :
+                await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
-                dependencies, packageFiles);
-            freshCompilerServer = useFreshCompilerServer ? sdk : null;
+                dependencies, packageFiles) { Compilation = compilation, ProbeValidated = forProbe && compilation is not null };
+            if (useFreshCompilerServer)
+                freshCompilerServer = sharedProbe ?? sdk;
+            UsedCapturedFreshOutputs = captured is not null;
             workspace = null;
             FreshBuildDiagnostic = null;
             return result;
@@ -344,8 +425,30 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    public bool UsedCapturedFreshOutputs { get; private set; }
+
+    private async Task<(string Intermediate, string Target)?> QueryFreshOutputsAsync(
+        string privateProject, string privateTest, CancellationToken cancellation)
+    {
+        var query = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation,
+            "msbuild", privateProject, "-nologo", "-getItem:IntermediateAssembly");
+        if (query.ExitCode != 0)
+            return null;
+
+        using var document = JsonDocument.Parse(query.Output);
+        var entries = document.RootElement.GetProperty("Items").GetProperty("IntermediateAssembly");
+        if (entries.GetArrayLength() != 1 || entries[0].GetProperty("FullPath").GetString() is not { } intermediate ||
+            !Path.IsPathFullyQualified(intermediate))
+            return null;
+
+        var targetQuery = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateTest)!, timeout, cancellation,
+            "msbuild", privateTest, "-nologo", "-getProperty:TargetDir");
+        var target = targetQuery.Output.Trim();
+        return targetQuery.ExitCode == 0 && Path.IsPathFullyQualified(target) ? (intermediate, target) : null;
+    }
+
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool compileOnly, bool forProbe = false, bool preferMsbuild = false)
     {
         try
         {
@@ -353,7 +456,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var privateProject = workspace.Map(project);
             var privateTest = workspace.Map(testProject);
             var compiler = freshCompilerServer;
-            if (!snapshot.Reset(root, cancellation))
+            var resetStarted = Stopwatch.GetTimestamp();
+            var reset = snapshot.Reset(root, cancellation);
+            RecordPhase("snapshot reset", resetStarted);
+            if (!reset)
             {
                 FreshBuildDiagnostic = "Fresh incremental build skipped: authored inputs changed.";
                 freshBuildSnapshot = null;
@@ -376,8 +482,54 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            var build = await BuildAsync(privateTest, cancellation, server: compiler);
+            var source = workspace.Map(originals[index]);
+            await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            // A repair that may remove a closure can go directly to the build that checks the test project.
+            if (compileOnly && !preferMsbuild && compiler is not null && snapshot.Compilation is { } compilation &&
+                snapshot.DependenciesMatch())
+            {
+                var replayStarted = Stopwatch.GetTimestamp();
+                var responses = compiler.ClientResponses;
+                var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation, forProbe);
+                if (compiler.ClientResponses > responses)
+                    RecordPhase("persistent compiler client", replayStarted);
+                if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
+                {
+                    if (forProbe)
+                    {
+                        RecordPhase("verified block probe replay", replayStarted);
+                        return classification;
+                    }
+                    var passed = classification.Outcome == Outcome.Passed;
+                    RecordPhase(passed ? "verified compiler replay" : "compiler replay rejection", replayStarted);
+                    FreshBuildDiagnostic = passed
+                        ? "Fresh compile-only classification reused the verified test reference."
+                        : "Fresh compile-only classification rejected by the production compiler.";
+                    return classification;
+                }
+                RecordPhase("compiler replay fallback", replayStarted);
+
+                if (forProbe)
+                    return null;
+
+                // Replay can leave compiler outputs behind, including after a failure.
+                resetStarted = Stopwatch.GetTimestamp();
+                reset = snapshot.Reset(root, cancellation);
+                RecordPhase("snapshot reset after replay", resetStarted);
+                if (!reset)
+                    return null;
+                await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            }
+
+            // Ambiguous probes use the original strict build in a pristine workspace.
+            if (forProbe)
+                return null;
+
+            // The reset restored the validated assets and generated NuGet imports at their original paths.
+            var reuseRestore = compiler is not null && snapshot.DependenciesMatch();
+            var buildStarted = Stopwatch.GetTimestamp();
+            var build = await BuildAsync(privateTest, cancellation, skipRestore: reuseRestore, server: compiler);
+            RecordPhase(compileOnly ? "snapshot classification build" : "snapshot selected build", buildStarted);
             if (build.Outcome == Outcome.Passed && (!snapshot.DependenciesMatch() || !snapshot.PackageFilesMatch()))
             {
                 FreshBuildDiagnostic = "Fresh incremental build retried clean: restored dependency inputs changed.";
@@ -385,12 +537,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.Dispose();
                 return null;
             }
+            if (reuseRestore && IsCompilerRejection(build) && !File.Exists(snapshot.IntermediateAssembly)
+                && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
+            {
+                FreshBuildDiagnostic = "Fresh incremental build rejected by the compiler.";
+                return build;
+            }
             // The forced production compile must reach the assembly in the test output.
             if (build.Outcome == Outcome.Passed && File.Exists(snapshot.IntermediateAssembly)
                 && File.Exists(snapshot.TestProductionAssembly) && File.ReadAllBytes(snapshot.TestProductionAssembly).AsSpan()
                     .SequenceEqual(File.ReadAllBytes(snapshot.IntermediateAssembly)))
             {
-                var result = await TestAsync(privateTest, cancellation);
+                var result = compileOnly ? build : await TestAsync(privateTest, cancellation);
                 if (result.Outcome is Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut)
                 {
                     FreshBuildDiagnostic = $"Fresh incremental build used: {Path.GetDirectoryName(privateTest)}";
@@ -560,11 +718,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var inputs = outcomeInputs;
         using var baseline = baselineWorkspace;
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;
         using var fresh = freshBuildSnapshot;
-        await using var freshCompiler = freshCompilerServer;
+        await using var freshCompiler = ReferenceEquals(freshCompilerServer, blockProbeCompiler) ? null : freshCompilerServer;
         await using var probeCompiler = blockProbeCompiler;
         try
         {

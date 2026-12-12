@@ -35,6 +35,38 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task ExceptionMessagesSwitchOnlyAfterIsolatedCompilation()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal("bad 7", Assert.Throws<System.Exception>(() => Calculator.Fail(7)).Message);
+            Assert.Throws<System.ArgumentException>(() => Calculator.Other("x"));
+            """, """
+            public static class Calculator
+            {
+                public static void Fail(int n) => throw new System.Exception($"bad {n}");
+                public static void Other(string p) => throw new System.ArgumentException("invalid", p);
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync(strykerDiscovery: true);
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add, strykerDiscovery: true,
+            switchedWorkers: 2, reuseFreshBuild: true, useFreshCompilerServer: true);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        Assert.Collection(switched.Mutants,
+            mutant => Assert.Equal(Outcome.Killed, mutant.Outcome),
+            mutant => Assert.Equal(Outcome.Survived, mutant.Outcome));
+        Assert.True(log.Contains("Switched batch completed with 2 workers."), string.Join(Environment.NewLine, log));
+        Assert.Equal(2, log.Count(line => line == "Fresh compile-only classification reused the verified test reference."));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        Assert.DoesNotContain("Switched control completed with a speculative mutant.", log);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task BooleanReturnsSwitchOnlyInExplicitBooleanMethods()
     {
         using var fixture = new Fixture("""
@@ -111,6 +143,70 @@ public sealed class MutationRunnerTests
         var returnedPattern = Assert.Single(switched.Mutants, mutant => mutant.Original == "input is null");
         Assert.Equal(Outcome.Killed, returnedPattern.Outcome);
         Assert.Contains(log, line => line.StartsWith($"Fresh fallback {returnedPattern.Id}:", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SwitchedIfConditionsPreservePrecedenceShortCircuitingAndTruthOperators()
+    {
+        using var fixture = new Fixture("""
+            Assert.Equal(1, Calculator.Evaluate(true, false, false));
+            Assert.Equal(1, Calculator.Evaluate(false, true, true));
+            Assert.Equal(0, Calculator.Evaluate(false, false, true));
+            Assert.Equal(0, Calculator.Evaluate(false, true, false));
+            Assert.Equal(2, Calculator.Calls);
+            Assert.Equal(0, Calculator.Compare(4));
+            Assert.Equal(1, Calculator.Compare(5));
+            Assert.Equal(1, Calculator.Compare(6));
+            Assert.Equal(0, Calculator.Custom());
+            Assert.Equal(2, Calculator.Calls);
+            """, """
+            public static class Calculator
+            {
+                public static int Calls { get; private set; }
+
+                public static int Evaluate(bool first, bool second, bool third)
+                {
+                    if (first || second && Probe() && third) return 1;
+                    return 0;
+                }
+
+                public static int Compare(int value)
+                {
+                    if (value >= 5) return 1;
+                    return 0;
+                }
+
+                public static int Custom()
+                {
+                    if (new Truth(false) && CustomProbe()) return 1;
+                    return 0;
+                }
+
+                private static bool Probe() { Calls++; return true; }
+                private static Truth CustomProbe() => new Truth(Probe());
+
+                private sealed class Truth(bool value)
+                {
+                    private bool Value => value;
+                    public static bool operator true(Truth input) => input.Value;
+                    public static bool operator false(Truth input) => !input.Value;
+                    public static Truth operator &(Truth left, Truth right) => right;
+                    public static Truth operator |(Truth left, Truth right) => right;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var switched = await fixture.RunNativeAsync(switched: true, log: log.Add);
+
+        Assert.Equal(Outcome.Passed, fresh.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, switched.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        Assert.Equal(6, switched.Mutants.Count);
+        Assert.All(switched.Mutants, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
+        Assert.Equal(switched.Mutants.Select(mutant => $"Switched execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         fixture.AssertInputsUnchanged();
     }
 
@@ -235,6 +331,116 @@ public sealed class MutationRunnerTests
         Assert.All(removals, mutant => Assert.Equal(Outcome.Killed, mutant.Outcome));
         Assert.Equal(removals.Select(mutant => $"Switched execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task CompileOnlyReplayUsesCurrentDependencyBinding()
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string mutant = "public static class Calculator { public static int Tested() => Support.Pick(1); }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        var dependency = Path.Combine(Path.GetDirectoryName(fixture.BuildPropsPath)!, "prod", "Support.cs");
+        File.WriteAllText(dependency, "internal static class Support { internal static int Pick(int value) => value; }");
+        try
+        {
+            await using var session = fixture.CreateFreshSession();
+            var discovery = await session.DiscoverAsync(default);
+            Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+            var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+            Assert.True(index >= 0);
+            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, mutant, default, compileOnly: true)).Outcome);
+            Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
+
+            File.WriteAllText(dependency, "internal static class Support { internal static int Pick(string value) => value.Length; }");
+            var result = await session.EvaluateMutantAsync(index, mutant, default, compileOnly: true);
+            Assert.Equal(Outcome.BuildFailed, result.Outcome);
+            Assert.Contains("CS1503", result.Details);
+            Assert.Equal("Fresh incremental build skipped: authored inputs changed.", session.FreshBuildDiagnostic);
+        }
+        finally
+        {
+            File.Delete(dependency);
+        }
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompileOnlyBuildChecksTestsAfterProductionReferenceChanges(bool preferMsbuild)
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string renamed = "public static class Calculator { public static int Renamed() => 5; }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession();
+        var discovery = await session.DiscoverAsync(default);
+        Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        Assert.Equal(Outcome.Passed,
+            (await session.EvaluateMutantAsync(index, baseline, default, compileOnly: true)).Outcome);
+        Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
+        if (preferMsbuild)
+        {
+            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, baseline, default,
+                compileOnly: true, preferMsbuild: true)).Outcome);
+            Assert.StartsWith("Fresh incremental build used:", session.FreshBuildDiagnostic);
+        }
+        var result = await session.EvaluateMutantAsync(index, renamed, default, compileOnly: true,
+            preferMsbuild: preferMsbuild);
+
+        Assert.Equal(Outcome.BuildFailed, result.Outcome);
+        Assert.Contains("CalculatorTests.cs", result.Details);
+        Assert.Contains("CS0117", result.Details);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task BlockProbeRejectsFrameworkShadowingWhileOrdinaryCompilationAllowsTheWarning()
+    {
+        const string baseline = """
+            namespace System { internal static class Environment { public static int Value => 6; } }
+            public static class Calculator { public static int Tested() => 5; }
+            """;
+        var shadowed = baseline.Replace("=> 5;", "=> global::System.Environment.Value;");
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession(probeBlocks: true);
+        var discovery = await session.DiscoverAsync(default);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        var probe = await session.CompileBlockProbeAsync(index, shadowed, default);
+        Assert.Equal(Outcome.BuildFailed, probe.Outcome);
+        Assert.Contains("CS0436", probe.Details);
+        var ordinary = await session.EvaluateMutantAsync(index, shadowed, default, compileOnly: true);
+        Assert.Equal(Outcome.Passed, ordinary.Outcome);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task CompileOnlyReplayReportsProductionErrorsAndRecoversForNextCandidate()
+    {
+        const string baseline = "public static class Calculator { public static int Tested() => 5; }";
+        const string invalid = "public static class Calculator { public static int Tested() { } }";
+        const string valid = "public static class Calculator { public static int Tested() => 6; }";
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession(probeBlocks: true);
+        var discovery = await session.DiscoverAsync(default);
+        Assert.Equal(Outcome.Passed, discovery.Result.Outcome);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        Assert.Equal(Outcome.Passed, (await session.CompileBlockProbeAsync(index, valid, default)).Outcome);
+        Assert.True(session.UsedCapturedFreshOutputs);
+        var result = await session.EvaluateMutantAsync(index, invalid, default, compileOnly: true);
+        Assert.Equal(Outcome.BuildFailed, result.Outcome);
+        Assert.Contains("CS0161", result.Details);
+        Assert.Equal("Fresh compile-only classification rejected by the production compiler.", session.FreshBuildDiagnostic);
+        Assert.Equal(Outcome.Passed,
+            (await session.EvaluateMutantAsync(index, valid, default, compileOnly: true)).Outcome);
+        Assert.Equal(Outcome.BuildFailed, (await session.CompileBlockProbeAsync(index, invalid, default)).Outcome);
         fixture.AssertInputsUnchanged();
     }
 
@@ -761,6 +967,13 @@ public sealed class MutationRunnerTests
         }
 
         public string BuildPropsPath => Path.Combine(root.FullName, "Directory.Build.props");
+
+        public EvaluationSession CreateFreshSession(bool probeBlocks = false) => new(
+            options with
+            {
+                ReuseFreshBuild = true, UseFreshCompilerServer = true,
+                ProbeBlocks = probeBlocks, UseBlockProbeCompilerServer = probeBlocks
+            }, TimeSpan.FromMinutes(2), default);
 
         public Task<RunReport> RunAsync(CancellationToken cancellation = default, TimeSpan? timeout = null) =>
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);
