@@ -1556,9 +1556,51 @@ mod tests {
         for edit in edits.iter().filter(|edit| edit.can_switch()) {
             assert_eq!(switched.matches(&edit.id).count(), 1);
         }
+        let removal = edits
+            .iter()
+            .find(|edit| edit.line == 4 && edit.needs_isolated_compile())
+            .unwrap();
+        assert_eq!(removal.original, "!Check(i)");
+        assert!(switched.contains(&format!(
+            r#"== "{}") ? ((Check(i)) ? true : false) : ((!Check(i)) ? true : false)"#,
+            removal.id
+        )));
         assert!(switched.contains("((!(flag && i > 0)) ? true : false)"));
         assert!(switched.contains("((flag || i > 0) ? true : false)"));
         assert!(switched.contains("((flag && i >= 0) ? true : false)"));
+        assert!(!parser
+            .parse(&switched, None)
+            .unwrap()
+            .root_node()
+            .has_error());
+    }
+
+    #[test]
+    fn exception_argument_inside_condition_does_not_create_an_overlapping_switch() {
+        let source = r#"class C {
+            void M() { if (Check(new Exception("inner"))) Call(); }
+            void Fail() => throw new Exception("outer");
+        }"#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let literal = |text| edits.iter().find(|edit| edit.original == text).unwrap();
+        assert!(!literal(r#""inner""#).can_switch());
+        assert!(literal(r#""outer""#).needs_isolated_compile());
+        let condition = edits
+            .iter()
+            .find(|edit| edit.original == r#"Check(new Exception("inner"))"#)
+            .unwrap();
+        assert!(condition.needs_isolated_compile());
+        let switched = instrument(source, &edits, "ACTIVE").unwrap();
+        assert!(switched.contains(&format!(
+            r#"== "{}") ? ((!(Check(new Exception("inner")))) ? true : false)"#,
+            condition.id
+        )));
         assert!(!parser
             .parse(&switched, None)
             .unwrap()
