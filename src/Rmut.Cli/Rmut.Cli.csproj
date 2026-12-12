@@ -14,6 +14,7 @@
     <NativeBinaryName Condition="'$(OS)' == 'Windows_NT'">rmut-native.exe</NativeBinaryName>
   </PropertyGroup>
   <ItemGroup>
+    <PackageReference Include="NUnit" Version="4.6.0" PrivateAssets="all" IncludeAssets="compile" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
     <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkRuntimeIdentifier)" />
     <None Include="$(NativeTargetDirectory)/release/$(NativeBinaryName)"
