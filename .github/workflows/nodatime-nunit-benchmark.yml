@@ -162,6 +162,7 @@ jobs:
             jq '(."nodatime-tokens" |= (
               .rmut_args |= map(if . == "single-node" then "single-node-private" else . end)
               | .require_private_project_compiler = true
+              | .require_baseline_discovery = true
             ))' "$reference" > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"

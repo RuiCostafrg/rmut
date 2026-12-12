@@ -182,9 +182,10 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
-def verify_clean_discovery(log, scenario):
+def verify_clean_discovery(log, scenario, *, captured=False):
     if (scenario != "clean"
-            or log.count("Resolved clean test target alongside production discovery.") != 1
+            or log.count("Resolved clean test target alongside production discovery.") != int(not captured)
+            or log.count("Captured clean project sources and targets during baseline compilation.") != int(captured)
             or log.count("Reused evaluated test target for switched project.") != 1):
         raise ValueError("Expected one clean project discovery and reuse of the evaluated test target")
 
@@ -579,7 +580,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
                 if spec.get("require_clean_discovery"):
-                    verify_clean_discovery(log, args.scenario)
+                    verify_clean_discovery(log, args.scenario, captured=spec.get("require_baseline_discovery", False))
                     result["clean_target_reused"] = True
                 if expected_tests := spec.get("require_nunit_host_tests"):
                     accepted = log.count("NUnit framework mutant matched the complete project suite.")

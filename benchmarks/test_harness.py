@@ -12,6 +12,11 @@ class ProjectOverlapTests(unittest.TestCase):
         query = "Resolved clean test target alongside production discovery."
         reuse = "Reused evaluated test target for switched project."
         verify_clean_discovery([query, reuse], "clean")
+        captured = "Captured clean project sources and targets during baseline compilation."
+        verify_clean_discovery([captured, reuse], "clean", captured=True)
+        for log in ([query, reuse], [captured], [captured, captured, reuse], [captured, query, reuse]):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_clean_discovery(log, "clean", captured=True)
         for log in ([query], [reuse], [query, query, reuse], [query, reuse, reuse]):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 verify_clean_discovery(log, "clean")
