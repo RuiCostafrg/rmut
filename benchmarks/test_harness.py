@@ -58,7 +58,12 @@ Incremental phase compiler replay rejection: 2 calls, 1 elapsed seconds.
         self.assertEqual(verify_snapshot_route(log), 6)
         downstream = log.replace("6 calls", "7 calls") + "Incremental phase verified downstream replay: 1 calls, 1 elapsed seconds.\n"
         self.assertEqual(verify_snapshot_route(downstream, 1), 7)
-        for invalid in (log, downstream.replace("7 calls", "6 calls"), downstream.replace("1 calls", "2 calls")):
+        wrong_count = downstream.replace("downstream replay: 1 calls", "downstream replay: 2 calls")
+        # Cover both the configured total and the total implied by the incorrect log.
+        for invalid in (wrong_count, wrong_count.replace("7 calls", "8 calls")):
+            with self.subTest(log=invalid), self.assertRaisesRegex(ValueError, "Unexpected number of verified downstream"):
+                verify_snapshot_route(invalid, 1)
+        for invalid in (log, downstream.replace("7 calls", "6 calls")):
             with self.subTest(log=invalid), self.assertRaises(ValueError):
                 verify_snapshot_route(invalid, 1)
         for invalid in (log.split("\n", 1)[1], log.replace("6 calls", "5 calls"),
