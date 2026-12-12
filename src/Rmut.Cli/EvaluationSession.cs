@@ -286,15 +286,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             : await BuildAsync(privateProject, cancellation);
     }
 
-    private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
+    internal async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
     {
         string[] query = ["msbuild", projectPath, "-nologo", "-getProperty:TargetPath"];
         if (framework is not null)
             query = [.. query, $"-property:TargetFramework={framework}"];
-        var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
-        var target = evaluated.Output.Trim();
-        return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
-            Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
+        try
+        {
+            var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(projectPath)!, timeout, cancellation, query);
+            var target = evaluated.Output.Trim();
+            return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
+                Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
+        }
+        catch (Exception ex) when (ex is IOException or Win32Exception)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            log?.Invoke($"Optional MSBuild target lookup unavailable: {ex.Message}");
+            return null;
+        }
     }
 
     private async Task<RunResult> BuildProjectWithPrivateCompilerAsync(string privateProject,
@@ -455,7 +464,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
         var (result, paths, targetPath) = captured is null
-            ? await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation)
+            ? await DiscoverProjectAsync(production, cancellation)
             : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
         {
@@ -968,6 +977,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             await TryStopCompilerAsync();
         }
+    }
+
+    private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverProjectAsync(
+        string production, CancellationToken cancellation)
+    {
+        if (cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
+            !(directAssemblyLaunch || nunitFrameworkLaunch))
+            return await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+
+        // These are evaluation-only queries against the same completed baseline.
+        // Join both before restoring the snapshot or writing any switched sources.
+        var discovery = DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+        var target = QueryTargetPathAsync(baselineWorkspace.Map(InputPath(testProject)), testFramework, cancellation);
+        await Task.WhenAll(discovery, target);
+        if (await target is { } path && File.Exists(path))
+        {
+            evaluatedTestTarget = path;
+            log?.Invoke("Resolved clean test target alongside production discovery.");
+        }
+        return await discovery;
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(

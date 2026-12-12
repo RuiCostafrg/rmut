@@ -4,10 +4,20 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, project_overlap_seconds, summarize
+from run import GATES, project_overlap_seconds, summarize, verify_clean_discovery
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_clean_discovery_requires_both_evaluation_and_reuse(self):
+        query = "Resolved clean test target alongside production discovery."
+        reuse = "Reused evaluated test target for switched project."
+        verify_clean_discovery([query, reuse], "clean")
+        for log in ([query], [reuse], [query, query, reuse], [query, reuse, reuse]):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_clean_discovery(log, "clean")
+        with self.assertRaises(ValueError):
+            verify_clean_discovery([query, reuse], "incremental")
+
     def test_requires_observed_overlap_and_reused_target_on_a_miss(self):
         target = "Reused evaluated test target for switched project."
         timing = "Outcome cache project preparation overlap: 1.231000 s"
