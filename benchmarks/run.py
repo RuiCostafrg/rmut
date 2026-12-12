@@ -182,6 +182,13 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
+def verify_clean_discovery(log, scenario):
+    if (scenario != "clean"
+            or log.count("Resolved clean test target alongside production discovery.") != 1
+            or log.count("Reused evaluated test target for switched project.") != 1):
+        raise ValueError("Expected one clean project discovery and reuse of the evaluated test target")
+
+
 def project_overlap_seconds(log, hits):
     matches = [float(match[1]) for line in log
                if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
@@ -571,6 +578,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     "MSBuild reused baseline build for switched project."
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
+                if spec.get("require_clean_discovery"):
+                    verify_clean_discovery(log, args.scenario)
+                    result["clean_target_reused"] = True
                 if expected_tests := spec.get("require_nunit_host_tests"):
                     accepted = log.count("NUnit framework mutant matched the complete project suite.")
                     controls = log.count(f"NUnit framework control matched {expected_tests} project tests.")

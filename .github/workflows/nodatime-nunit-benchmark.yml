@@ -3,6 +3,10 @@ name: Noda Time NUnit module benchmark
 on:
   workflow_dispatch:
     inputs:
+      clean_nunit_trial:
+        description: Compare clean NUnit and direct VSTest runs without seed artifacts
+        type: boolean
+        default: false
       nunit_host_trial:
         description: Compare isolated NUnit framework hosts with direct VSTest on the same runner
         type: boolean
@@ -32,7 +36,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.nunit_host_trial && '[{"scenario":"incremental","compiler":"seeded-nunit-host"}]' || inputs.project_overlap_trial && '[{"scenario":"incremental","compiler":"seeded-project-overlap"}]' || inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
+        include: ${{ fromJSON(inputs.clean_nunit_trial && '[{"scenario":"clean","compiler":"clean-nunit-host"}]' || inputs.nunit_host_trial && '[{"scenario":"incremental","compiler":"seeded-nunit-host"}]' || inputs.project_overlap_trial && '[{"scenario":"incremental","compiler":"seeded-project-overlap"}]' || inputs.single_node_trial && '[{"scenario":"incremental","compiler":"seeded-single-node"}]' || '[{"scenario":"clean","compiler":"standalone"},{"scenario":"clean","compiler":"private-server"},{"scenario":"incremental","compiler":"standalone"},{"scenario":"incremental","compiler":"private-server"},{"scenario":"incremental","compiler":"seeded-artifacts"},{"scenario":"incremental","compiler":"seeded-direct"}]') }}
     env:
       SCENARIO: ${{ matrix.scenario }}
       PROJECT_COMPILER: ${{ matrix.compiler }}
@@ -133,6 +137,21 @@ jobs:
               | .require_nunit_host_tests = 100
             ))' "$reference" > "$manifest"
           fi
+          if [[ "$PROJECT_COMPILER" == clean-nunit-host ]]; then
+            reference=benchmarks/nodatime-clean-direct.json
+            jq '(."nodatime-tokens" |= (
+              .rmut_args += ["--switched-project-compiler", "single-node", "--switched-assembly-launch", "direct"]
+              | .require_single_build_node = true
+              | .require_clean_discovery = true
+              | .require_direct_project_mutants = true
+            ))' "$manifest" > "$reference"
+            manifest=benchmarks/nodatime-clean-nunit.json
+            jq '(."nodatime-tokens" |= (
+              .rmut_args[-1] = "nunit"
+              | del(.require_direct_project_mutants)
+              | .require_nunit_host_tests = 100
+            ))' "$reference" > "$manifest"
+          fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
             --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
             --rmut "$RUNNER_TEMP/rmut/rmut")
@@ -208,6 +227,10 @@ jobs:
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
+            elif [[ "$PROJECT_COMPILER" == clean-nunit-host ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                "${common[@]}" --manifest "$reference" "${edit[@]}" \
+                --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-clean-direct"
             elif [[ "$PROJECT_COMPILER" == seeded-nunit-host ]]; then
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \
