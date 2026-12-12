@@ -25,6 +25,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool useProjectCompilerServer;
     private readonly bool singleBuildNode;
     private readonly ProjectBuildArtifacts? projectArtifacts;
+    private (string[] Sources, string Target, CacheAttribution Attribution)? editedProject;
     private Workspace? projectBuildSnapshot;
     private string? productionTargetPath;
     private readonly bool profilePhases = Environment.GetEnvironmentVariable("RMUT_PROFILE_PHASES") == "1";
@@ -60,7 +61,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private long cacheValidationStarted;
     private long replayStarted;
     private string? evaluatedTestTarget;
-    private (string[] Sources, string Target, CacheAttribution Attribution)? editedProject;
     private long replayPreparationFinished;
     private readonly bool directBaseline;
     private readonly bool directSwitchedTests;
