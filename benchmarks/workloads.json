@@ -184,6 +184,7 @@
     "comparison_only": "Rmut does not support mutant exclusions"
   },
   "smart-enum-matched-incremental": {
+    "require_captured_snapshot": true,
     "repository": "https://github.com/ardalis/SmartEnum.git",
     "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
     "project": "src/SmartEnum/SmartEnum.csproj",

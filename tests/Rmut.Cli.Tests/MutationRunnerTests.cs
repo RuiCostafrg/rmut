@@ -433,6 +433,7 @@ public sealed class MutationRunnerTests
         Assert.True(index >= 0);
 
         Assert.Equal(Outcome.Passed, (await session.CompileBlockProbeAsync(index, valid, default)).Outcome);
+        Assert.True(session.UsedCapturedFreshOutputs);
         var result = await session.EvaluateMutantAsync(index, invalid, default, compileOnly: true);
         Assert.Equal(Outcome.BuildFailed, result.Outcome);
         Assert.Contains("CS0161", result.Details);

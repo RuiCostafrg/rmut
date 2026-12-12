@@ -202,6 +202,8 @@ internal static class NativeRunner
                         log(message.Text);
                         break;
                     case Finish finish when finish.Report is not null:
+                        if (session.UsedCapturedFreshOutputs)
+                            log("Fresh snapshot used output paths captured during compilation.");
                         foreach (var phase in session.PhaseTimings)
                             log(phase);
                         engine.StandardInput.Close();
