@@ -5,6 +5,27 @@ namespace Rmut.Cli.Tests;
 
 public sealed class TargetPathTests
 {
+    [Theory]
+    [InlineData("Directory.Build.props")]
+    [InlineData("Directory.Build.targets")]
+    [InlineData("Directory.Build.rsp")]
+    public void AncestorConfigurationDisablesDiscoveryInjection(string file)
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-ancestor-");
+        try
+        {
+            var workspace = root.CreateSubdirectory("nested/workspace");
+            File.WriteAllText(Path.Combine(root.FullName, file), "<Project />");
+            Assert.True(ProjectDiscovery.HasAncestorConfiguration(workspace.FullName, CancellationToken.None));
+            Assert.Throws<OperationCanceledException>(() =>
+                ProjectDiscovery.HasAncestorConfiguration(workspace.FullName, new CancellationToken(true)));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
     [Fact]
     public void CleanCaptureRequiresCompleteAuthoredSourcesAndBothLocalOutputs()
     {
@@ -26,6 +47,8 @@ public sealed class TargetPathTests
             var generated = Touch("prod/obj/Generated.cs");
             var other = Touch("test/Outside.cs");
             var lines = new[] { target, generated, source };
+            Assert.Throws<OperationCanceledException>(() =>
+                ProjectDiscovery.Validate(project, tests, lines, testTarget, new CancellationToken(true)));
             var result = ProjectDiscovery.Validate(project, tests, lines, testTarget);
             Assert.NotNull(result);
             Assert.Equal(new[] { source }, result.Value.Sources);

@@ -7,14 +7,16 @@ namespace Rmut.Cli;
 internal sealed class ProjectDiscovery : IDisposable
 {
     private readonly DirectoryInfo folder;
+    private readonly Action<string>? log;
     private readonly string production;
     private readonly string tests;
     private string Targets => Path.Combine(folder.FullName, "discovery.targets");
     private string Sources => Path.Combine(folder.FullName, "production.txt");
     private string TestPath => Path.Combine(folder.FullName, "tests.txt");
 
-    private ProjectDiscovery(string production, string tests, string framework)
+    private ProjectDiscovery(string production, string tests, string framework, Action<string>? log)
     {
+        this.log = log;
         this.production = production;
         this.tests = tests;
         folder = Directory.CreateTempSubdirectory("rmut-discovery-");
@@ -38,22 +40,37 @@ internal sealed class ProjectDiscovery : IDisposable
 
     public string Argument => $"-p:CustomAfterMicrosoftCommonTargets={Targets}";
 
-    public static ProjectDiscovery? TryCreate(string root, string production, string tests, string framework,
-        CompilerServer server)
+    internal static bool HasAncestorConfiguration(string root, CancellationToken cancellation)
+    {
+        for (var parent = Directory.GetParent(root); parent is not null; parent = parent.Parent)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            // An ancestor may import a hook indirectly. Leave evaluation to MSBuild.
+            if (File.Exists(Path.Combine(parent.FullName, "Directory.Build.props")) ||
+                File.Exists(Path.Combine(parent.FullName, "Directory.Build.targets")) ||
+                File.Exists(Path.Combine(parent.FullName, "Directory.Build.rsp")))
+                return true;
+        }
+        return false;
+    }
+
+    public static async Task<ProjectDiscovery?> TryCreateAsync(string root, string production, string tests, string framework,
+        CompilerServer server, CancellationToken cancellation, Action<string>? log)
     {
         try
         {
-            if (server.HasSdkCommonTargetsHook() || server.FindSdkEnvironmentOverride() is not null ||
+            if (HasAncestorConfiguration(root, cancellation) || server.HasSdkCommonTargetsHook() || server.FindSdkEnvironmentOverride() is not null ||
                 Environment.GetEnvironmentVariable("CustomAfterMicrosoftCommonTargets") is not null ||
                 new[] { production, tests, Path.GetTempPath(), framework }.Any(value => value.IndexOfAny([';', '\'', '$', '%', '@']) >= 0))
                 return null;
             foreach (var path in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories))
             {
+                cancellation.ThrowIfCancellationRequested();
                 if (Path.GetExtension(path).ToLowerInvariant() is ".csproj" or ".targets" or ".props" or ".rsp" &&
-                    File.ReadAllText(path).Contains("CustomAfterMicrosoftCommonTargets", StringComparison.OrdinalIgnoreCase))
+                    (await File.ReadAllTextAsync(path, cancellation)).Contains("CustomAfterMicrosoftCommonTargets", StringComparison.OrdinalIgnoreCase))
                     return null;
             }
-            return new ProjectDiscovery(production, tests, framework);
+            return new ProjectDiscovery(production, tests, framework, log);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -61,14 +78,14 @@ internal sealed class ProjectDiscovery : IDisposable
         }
     }
 
-    public (string Production, string Test, string[] Sources)? Read()
+    public async Task<(string Production, string Test, string[] Sources)?> ReadAsync(CancellationToken cancellation)
     {
         try
         {
             if (!File.Exists(Sources) || !File.Exists(TestPath) ||
-                File.ReadAllLines(TestPath) is not [var testTarget])
+                await File.ReadAllLinesAsync(TestPath, cancellation) is not [var testTarget])
                 return null;
-            return Validate(production, tests, File.ReadAllLines(Sources), testTarget);
+            return Validate(production, tests, await File.ReadAllLinesAsync(Sources, cancellation), testTarget, cancellation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -77,7 +94,7 @@ internal sealed class ProjectDiscovery : IDisposable
     }
 
     internal static (string Production, string Test, string[] Sources)? Validate(
-        string production, string tests, string[] lines, string testTarget)
+        string production, string tests, string[] lines, string testTarget, CancellationToken cancellation = default)
     {
         var directory = Path.GetDirectoryName(production)!;
         bool Output(string project, string path) => Path.IsPathFullyQualified(path) && File.Exists(path) &&
@@ -91,6 +108,7 @@ internal sealed class ProjectDiscovery : IDisposable
         var sources = new HashSet<string>(StringComparer.Ordinal);
         foreach (var path in lines.Skip(1))
         {
+            cancellation.ThrowIfCancellationRequested();
             if (!Path.IsPathFullyQualified(path) || !Workspace.Contains(directory, path) ||
                 Path.GetExtension(path) != ".cs" || !File.Exists(path))
                 return null;
@@ -99,10 +117,24 @@ internal sealed class ProjectDiscovery : IDisposable
         }
         var actual = Directory.EnumerateFiles(directory, "*.cs", new EnumerationOptions
             { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint })
-            .Where(path => !Workspace.Contains(obj, path) && !Workspace.Contains(bin, path));
+            .Where(path =>
+            {
+                cancellation.ThrowIfCancellationRequested();
+                return !Workspace.Contains(obj, path) && !Workspace.Contains(bin, path);
+            });
         return sources.Count != 0 && sources.SetEquals(actual)
             ? (lines[0], testTarget, sources.Order(StringComparer.Ordinal).ToArray()) : null;
     }
 
-    public void Dispose() => folder.Delete(recursive: true);
+    public void Dispose()
+    {
+        try
+        {
+            folder.Delete(recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke($"Could not remove temporary discovery files: {ex.Message}");
+        }
+    }
 }

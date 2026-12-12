@@ -241,6 +241,7 @@ jobs:
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
             elif [[ "$PROJECT_COMPILER" == clean-private-nunit ]]; then
+              # The private manifest was measured in results above. Repeat with the non-private control.
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-clean-nunit"

@@ -321,11 +321,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var discovery = singleBuildNode && cache is null && nunitFrameworkLaunch &&
                 projectFramework is not null && projectFramework == testFramework && mutateFile is not null &&
                 !baselineWorkspace.SkippedLinks
-                ? ProjectDiscovery.TryCreate(baselineWorkspace.Root, baselineWorkspace.Map(project),
-                    privateProject, projectFramework, compilerServer) : null;
+                ? await ProjectDiscovery.TryCreateAsync(baselineWorkspace.Root, baselineWorkspace.Map(project),
+                    privateProject, projectFramework, compilerServer, cancellation, log) : null;
             build = await BuildAsync(privateProject, cancellation, server: compilerServer, discovery: discovery);
             if (build.Outcome == Outcome.Passed)
-                cleanProjectInputs = discovery?.Read();
+                cleanProjectInputs = discovery is null ? null : await discovery.ReadAsync(cancellation);
         }
         finally
         {
@@ -990,10 +990,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverProjectAsync(
         string production, CancellationToken cancellation)
     {
-        if (cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
-            !(directAssemblyLaunch || nunitFrameworkLaunch))
-            return await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
-
         if (cleanProjectInputs is { } inputs &&
             inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), StringComparer.Ordinal))
         {
@@ -1001,6 +997,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke("Captured clean project sources and targets during baseline compilation.");
             return (new RunResult(Outcome.Passed), inputs.Sources, inputs.Production);
         }
+
+        if (cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
+            !(directAssemblyLaunch || nunitFrameworkLaunch))
+            return await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
 
         // These are evaluation-only queries against the same completed baseline.
         // Join both before restoring the snapshot or writing any switched sources.
