@@ -121,8 +121,11 @@ internal static class NativeRunner
                             (session.SwitchedWorkers == 2 && preparation.FirstMutant.Length == 64)) &&
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
+                        var baselinePipe = session.BaselineCompilerPipe;
                         var prepared = await session.PrepareSwitchedAsync(
                             preparation.Files, preparation.FirstMutant, cancellation);
+                        if (baselinePipe is not null && session.BlockProbeCompilerPipe == baselinePipe)
+                            log($"Transferred baseline compiler pipe: {baselinePipe}");
                         foreach (var diagnostic in session.SwitchedPreparationDiagnostics)
                             log(diagnostic);
                         log(prepared.Build switch

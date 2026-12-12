@@ -332,6 +332,14 @@ def switched_count(log, mutants, minimum):
     return len(switches)
 
 
+def verify_warm_compiler(log):
+    transferred = re.findall(r"^Transferred baseline compiler pipe: (rmut-[0-9a-f]{32})$", log, re.M)
+    fresh = re.findall(r"^Fresh compiler pipe: (.+)$", log, re.M)
+    if len(transferred) != 1 or fresh != transferred:
+        raise ValueError("Expected the baseline compiler pipe for every fresh classification")
+    return transferred[0]
+
+
 def verify_snapshot_route(log, expected_downstream=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
@@ -398,6 +406,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
                     and "[" in line for line in log.splitlines()
                 )
+                if scoped and spec.get("require_warm_compiler"):
+                    result["baseline_compiler_pipe"] = verify_warm_compiler(log)
                 if scoped and spec.get("require_captured_snapshot"):
                     result["persistent_compilations"] = verify_snapshot_route(
                         log, spec.get("expected_downstream_replays", 0))

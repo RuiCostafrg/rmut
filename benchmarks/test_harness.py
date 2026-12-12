@@ -9,10 +9,20 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_snapshot_route)
+                 summarize, switched_count, verify_snapshot_route, verify_warm_compiler)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_warm_compiler_requires_matching_unique_pipes(self):
+        pipe = "rmut-" + "a" * 32
+        transfer = f"Transferred baseline compiler pipe: {pipe}\n"
+        fresh = f"Fresh compiler pipe: {pipe}\n"
+        self.assertEqual(verify_warm_compiler(transfer + fresh), pipe)
+        for log in (fresh, transfer, transfer * 2 + fresh, transfer + fresh * 2,
+                    transfer + fresh.replace(pipe, "rmut-" + "b" * 32)):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_warm_compiler(log)
+
     def test_full_run_switches_must_be_distinct_reported_mutants(self):
         mutants = [{"id": char * 64} for char in "AB"]
         a, b, unknown = [f"Switched execution {char * 64}\n" for char in "ABC"]

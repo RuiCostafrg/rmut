@@ -6,6 +6,30 @@ namespace Rmut.Cli.Tests;
 public sealed class CompilerClientTests
 {
     [Fact]
+    public void ProbeHandoffRequiresTheSameSdkAndOriginalInputs()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-handoff-");
+        try
+        {
+            CompilerServer Server(string version) => new(Path.Combine(root.FullName, version, "Roslyn", "bincore", "VBCSCompiler.dll"));
+            var project = Path.Combine(root.FullName, "Subject.csproj");
+            File.WriteAllText(project, "<Project />");
+            var before = FreshBuildSnapshot.Fingerprint(root.FullName, default);
+            var baseline = Server("10.0.404");
+            Assert.True(baseline.CanReuseForProbes(Server("10.0.404"), before, root.FullName, default));
+            Assert.False(baseline.CanReuseForProbes(Server("10.0.403"), before, root.FullName, default));
+            File.WriteAllText(project, "<Project Sdk='Microsoft.NET.Sdk' />");
+            Assert.False(baseline.CanReuseForProbes(Server("10.0.404"), before, root.FullName, default));
+            Assert.Throws<OperationCanceledException>(() =>
+                baseline.CanReuseForProbes(Server("10.0.404"), before, root.FullName, new CancellationToken(true)));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task MissingCompilerReportsChildErrorBeforeFallback()
     {
         if (!OperatingSystem.IsLinux())

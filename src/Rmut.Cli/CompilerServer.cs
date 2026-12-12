@@ -8,6 +8,10 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     public bool UsesSameSdk(CompilerServer other) => other.IsSdkDirectory(SdkDirectory.FullName);
 
+    internal bool CanReuseForProbes(CompilerServer selected, byte[] currentInputs, string originalRoot,
+        CancellationToken cancellation) =>
+        UsesSameSdk(selected) && currentInputs.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(originalRoot, cancellation));
+
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
         $"-p:SharedCompilationId={pipe}"];
 
