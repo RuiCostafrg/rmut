@@ -105,14 +105,14 @@ internal sealed class CompilerReplay : IDisposable
         string[] Arguments, HashSet<string> Sources)
     {
         public async Task<RunResult?> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
-            CancellationToken cancellation)
+            CancellationToken cancellation, bool rejectFrameworkTypeConflicts)
         {
             if (!Sources.Contains(source))
                 return null;
 
             File.Delete(Reference);
             var build = await server.ReplayAsync(Directory, timeout, cancellation, Arguments,
-                rejectFrameworkTypeConflicts: false);
+                rejectFrameworkTypeConflicts);
             if (build.TimedOut)
                 return null;
 

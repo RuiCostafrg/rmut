@@ -357,6 +357,28 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task BlockProbeRejectsFrameworkShadowingWhileOrdinaryCompilationAllowsTheWarning()
+    {
+        const string baseline = """
+            namespace System { internal static class Environment { public static int Value => 6; } }
+            public static class Calculator { public static int Tested() => 5; }
+            """;
+        var shadowed = baseline.Replace("=> 5;", "=> global::System.Environment.Value;");
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", baseline);
+        await using var session = fixture.CreateFreshSession(probeBlocks: true);
+        var discovery = await session.DiscoverAsync(default);
+        var index = Array.FindIndex(discovery.Paths.ToArray(), source => source.Content == baseline);
+        Assert.True(index >= 0);
+
+        var probe = await session.CompileBlockProbeAsync(index, shadowed, default);
+        Assert.Equal(Outcome.BuildFailed, probe.Outcome);
+        Assert.Contains("CS0436", probe.Details);
+        var ordinary = await session.EvaluateMutantAsync(index, shadowed, default, compileOnly: true);
+        Assert.Equal(Outcome.Passed, ordinary.Outcome);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task CompileOnlyReplayReportsProductionErrorsAndRecoversForNextCandidate()
     {
         const string baseline = "public static class Calculator { public static int Tested() => 5; }";

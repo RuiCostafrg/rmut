@@ -200,6 +200,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 await InitializeBlockProbeCompilerAsync(cancellation);
             }
 
+            if (blockProbeCompiler is not null && useFreshCompilerServer)
+            {
+                await InitializeFreshSnapshotAsync(true, cancellation, forProbe: true);
+                if (freshBuildSnapshot is { ProbeValidated: true, Compilation: not null } snapshot)
+                {
+                    var classification = await TryFreshBuildAsync(snapshot, index, content, cancellation,
+                        compileOnly: true, forProbe: true);
+                    if (classification is not null)
+                        return classification;
+                }
+            }
+
             using var workspace = new Workspace(root, cancellation);
             var privateTest = workspace.Map(testProject);
             var guardedCompiler = CanUseBlockProbeCompiler(workspace, privateTest, cancellation);
@@ -286,13 +298,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             FreshBuildDiagnostic = null;
-            if (initializeFreshBuild)
-            {
-                initializeFreshBuild = false;
-                var seedStarted = Stopwatch.GetTimestamp();
-                freshBuildSnapshot = await SeedFreshBuildAsync(compileOnly || changedSources is not null, cancellation);
-                RecordPhase("snapshot seed", seedStarted);
-            }
+            await InitializeFreshSnapshotAsync(compileOnly || changedSources is not null, cancellation);
             if (freshBuildSnapshot is { } snapshot)
             {
                 var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly);
@@ -314,7 +320,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(bool captureCompileOnly, CancellationToken cancellation)
+    private async Task InitializeFreshSnapshotAsync(bool captureCompileOnly, CancellationToken cancellation,
+        bool forProbe = false)
+    {
+        if (!initializeFreshBuild)
+            return;
+
+        initializeFreshBuild = false;
+        var started = Stopwatch.GetTimestamp();
+        freshBuildSnapshot = await SeedFreshBuildAsync(captureCompileOnly, cancellation, forProbe);
+        RecordPhase("snapshot seed", started);
+    }
+
+    private async Task<FreshBuildSnapshot?> SeedFreshBuildAsync(bool captureCompileOnly, CancellationToken cancellation,
+        bool forProbe)
     {
         Workspace? workspace = null;
         try
@@ -349,7 +368,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var capture = captureCompileOnly && useFreshCompilerServer &&
                 privateProject.IndexOfAny(unsafePropertyCharacters) < 0 && privateTest.IndexOfAny(unsafePropertyCharacters) < 0
                 ? CompilerReplay.CaptureFreshBuild(privateProject, privateTest) : null;
-            var build = await BuildAsync(privateTest, cancellation, capture: capture);
+            var build = await BuildAsync(privateTest, cancellation, capture: capture,
+                rejectFrameworkTypeConflicts: forProbe);
+            var capturedBuildPassed = build.Outcome == Outcome.Passed;
             if (build.Outcome != Outcome.Passed && capture is not null)
             {
                 workspace.Dispose();
@@ -385,10 +406,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var dependencies = FreshBuildSnapshot.CaptureDependencies(privateProject, privateTest);
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
-            var compilation = capture is null ? null :
+            var compilation = capture is null || !capturedBuildPassed ? null :
                 await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
-                dependencies, packageFiles) { Compilation = compilation };
+                dependencies, packageFiles) { Compilation = compilation, ProbeValidated = forProbe && compilation is not null };
             // Probes and fresh evaluations run sequentially in this session. Keep
             // their workspaces separate while reusing the validated SDK process.
             if (useFreshCompilerServer)
@@ -414,7 +435,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,
-        CancellationToken cancellation, bool compileOnly)
+        CancellationToken cancellation, bool compileOnly, bool forProbe = false)
     {
         try
         {
@@ -454,9 +475,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.DependenciesMatch())
             {
                 var replayStarted = Stopwatch.GetTimestamp();
-                var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation);
+                var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation, forProbe);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
+                    if (forProbe)
+                    {
+                        RecordPhase("verified block probe replay", replayStarted);
+                        return classification;
+                    }
                     var passed = classification.Outcome == Outcome.Passed;
                     RecordPhase(passed ? "verified compiler replay" : "compiler replay rejection", replayStarted);
                     FreshBuildDiagnostic = passed
@@ -466,6 +492,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 }
                 RecordPhase("compiler replay fallback", replayStarted);
 
+                if (forProbe)
+                    return null;
+
                 // Replay can leave compiler outputs behind, including after a failure.
                 resetStarted = Stopwatch.GetTimestamp();
                 reset = snapshot.Reset(root, cancellation);
@@ -474,6 +503,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     return null;
                 await File.WriteAllTextAsync(source, mutatedSource, cancellation);
             }
+
+            // Ambiguous probes use the original strict build in a pristine workspace.
+            if (forProbe)
+                return null;
 
             // The reset restored the validated assets and generated NuGet imports at their original paths.
             var reuseRestore = compiler is not null && snapshot.DependenciesMatch();

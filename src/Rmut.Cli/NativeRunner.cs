@@ -163,11 +163,14 @@ internal static class NativeRunner
                         break;
                     case CompileBlockProbe probe when (uint)probe.Index < (uint)sourceCount && probe.Content is not null:
                         var previousPipe = session.BlockProbeCompilerPipe;
+                        var priorFreshPipe = session.FreshCompilerPipe;
                         var probeStarted = Stopwatch.GetTimestamp();
                         var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
                         session.RecordPhase("block probe", probeStarted);
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
                             log($"Block probe compiler pipe: {pipe}");
+                        if (priorFreshPipe is null && session.FreshCompilerPipe is { } probeFreshPipe)
+                            log($"Fresh compiler pipe: {probeFreshPipe}");
                         await ReplyAsync(probeResult);
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
