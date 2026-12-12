@@ -36,7 +36,7 @@ permissions:
 jobs:
   module:
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.scenario == 'incremental' && 120 || 60 }}
+    timeout-minutes: ${{ (matrix.scenario == 'incremental' || matrix.compiler == 'clean-private-nunit') && 120 || 60 }}
     strategy:
       fail-fast: false
       matrix:
