@@ -79,8 +79,42 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
                 "/noconfig", .. arguments, .. (rejectFrameworkTypeConflicts ? new[] { "/warnaserror+:0436" } : [])]);
 
+    private CompilerClient? client;
+    private bool disableClient;
+    public int ClientResponses { get; private set; }
+
+    // Fresh classifications run serially and never share this stream with switched builds.
+    public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
+        string[] arguments, bool rejectFrameworkTypeConflicts)
+    {
+        if (!OperatingSystem.IsLinux() || disableClient)
+            return await ReplayAsync(directory, timeout, cancellation, arguments, rejectFrameworkTypeConflicts);
+
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeout);
+        try
+        {
+            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe);
+            var result = await client.CompileAsync(directory,
+                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token);
+            ClientResponses++;
+            return result;
+        }
+        catch (Exception ex) when (ex is IOException or System.ComponentModel.Win32Exception or
+            System.Text.Json.JsonException or InvalidDataException or OperationCanceledException)
+        {
+            client?.Dispose();
+            client = null;
+            disableClient = true;
+            cancellation.ThrowIfCancellationRequested();
+            // The caller resets all outputs before falling back to MSBuild.
+            return new ProcessResult(-1, "", ex.Message, TimedOut: deadline.IsCancellationRequested);
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
+        client?.Dispose();
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,
             "exec", assembly, $"-pipename:{pipe}", "-shutdown");
         if (shutdown.ExitCode != 0)

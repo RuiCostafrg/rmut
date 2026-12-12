@@ -2,6 +2,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Rmut.Cli;
 
+if (args is ["compiler-client", var compilerPath, var pipeName])
+    return CompilerClient.Run(compilerPath, pipeName);
+
 const string usage = "Usage: rmut run --project PATH --test-project PATH [--json PATH] [--discovery binary|stryker] [--compatibility off|stryker] [--block-probes off|compile|compile-private-server|ignore|ignore-private-server] [--fresh-build clean|incremental|incremental-private-server] [--execution fresh|switched|switched-incremental] [--switched-test-assembly RELATIVE_DLL] [--switched-workers 1|2] [--switched-compiler standalone|private-server|private-server-replay] [--switched-baseline-build default|separate-restore] [--outcome-cache PATH --cache-inputs PATH] [--changed-source-list PATH]";
 if (args is ["--help"] or ["-h"] or ["run", "--help"])
 {

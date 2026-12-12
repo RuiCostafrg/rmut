@@ -478,7 +478,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 snapshot.DependenciesMatch())
             {
                 var replayStarted = Stopwatch.GetTimestamp();
+                var responses = compiler.ClientResponses;
                 var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation, forProbe);
+                if (compiler.ClientResponses > responses)
+                    RecordPhase("persistent compiler client", replayStarted);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
                     if (forProbe)
