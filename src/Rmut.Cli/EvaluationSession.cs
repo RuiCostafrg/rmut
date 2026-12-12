@@ -41,7 +41,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool directAssemblyLaunch;
     private readonly bool nunitFrameworkLaunch;
     private NUnitLauncher? nunitLauncher;
-    private string? baselineTestFingerprint;
     private AssemblyTestLauncher? assemblyLauncher;
     private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
@@ -196,10 +195,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 : null;
             if (seed is not null)
                 LogProfilePhase("Seed artifact staging", storeStarted);
-            if (cleanProjectInputs is { } captured && projectBuildSnapshot is not null)
-                baselineTestFingerprint = await NUnitLauncher.TestFingerprintAsync(captured.Test, cancellation);
             var result = await TestAsync(privateProject, cancellation,
-                executedTests: coveragePath is not null || baselineTestFingerprint is not null ? baselineTests : null);
+                executedTests: coveragePath is not null || nunitFrameworkLaunch ? baselineTests : null);
             if (result.Outcome == Outcome.Passed)
                 seed?.Commit();
             LogProfilePhase("Baseline total", started);
@@ -584,6 +581,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
     {
+        nunitLauncher = null;
         if (selector is null)
             return false;
 
@@ -768,6 +766,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (testTarget is null)
                 return false;
 
+            // The snapshot predates the original test run and is consumed by RestoreSnapshot.
+            var originalFingerprint = nunitFrameworkLaunch && baselineTests.Count > 0 &&
+                Workspace.Contains(baselineWorkspace.Root, testTarget)
+                ? await NUnitLauncher.TestFingerprintAsync(snapshot.Map(testTarget), cancellation) : null;
             var restoreStarted = Stopwatch.GetTimestamp();
             if (pendingCacheValidation is not null)
                 replayStarted = restoreStarted;
@@ -793,18 +795,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 !bytes.AsSpan().SequenceEqual(productionBytes))
                 return false;
 
-            if (baselineTestFingerprint is { } fingerprint && cleanProjectInputs?.Test == testTarget &&
-                baselineTests.Count > 0 && fingerprint == await NUnitLauncher.TestFingerprintAsync(testTarget, cancellation))
+            var verifiedInputs = nunitFrameworkLaunch && originalFingerprint is not null &&
+                originalFingerprint == await NUnitLauncher.TestFingerprintAsync(testTarget, cancellation);
+            var verifiedControl = false;
+            if (verifiedInputs && cleanProjectInputs?.Test == testTarget)
             {
                 var started = Stopwatch.GetTimestamp();
-                if (await TryNUnitControlAsync(testTarget, baselineTests, cancellation))
+                verifiedControl = await TryNUnitControlAsync(testTarget, baselineTests, cancellation);
+                if (verifiedControl)
                 {
                     LogSwitchedTestTime(null, started);
                     log?.Invoke("Switched NUnit control verified against the original project inventory.");
                 }
             }
 
-            if (nunitLauncher is null && !await TryProjectControlAsync(privateProject, testTarget, cancellation))
+            if (!verifiedControl && !await TryProjectControlAsync(privateProject, testTarget,
+                    verifiedInputs && cleanProjectInputs is null, cancellation))
                 return false;
 
             log?.Invoke("MSBuild reused baseline build for switched project.");
@@ -821,7 +827,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<bool> TryNUnitControlAsync(string target, List<ExecutedTest> tests, CancellationToken cancellation)
     {
-        if (tests.Count == 0 || tests.Any(test => test.NUnitName is null))
+        if (!nunitFrameworkLaunch || tests.Count == 0 || tests.Any(test => test.NUnitName is null))
             return false;
         var candidate = new NUnitLauncher(target, tests);
         using var independent = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
@@ -832,7 +838,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return true;
     }
 
-    private async Task<bool> TryProjectControlAsync(string privateProject, string testTarget, CancellationToken cancellation)
+    private async Task<bool> TryProjectControlAsync(string privateProject, string testTarget, bool verifiedInputs,
+        CancellationToken cancellation)
     {
         var controlStarted = Stopwatch.GetTimestamp();
         using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
@@ -841,7 +848,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation, executedTests: tests)).Outcome != Outcome.Passed)
             return false;
         if (nunitFrameworkLaunch && tests is not null)
-            await TryNUnitControlAsync(testTarget, tests, cancellation);
+        {
+            if (tests.Count > 0 && baselineTests.Count > 0 && !AttributedCoverage.SameTests(tests, baselineTests))
+                return false;
+            if (verifiedInputs && tests.Count > 0 && baselineTests.Count > 0)
+                await TryNUnitControlAsync(testTarget, baselineTests, cancellation);
+        }
         else if (directAssemblyLaunch && tests is { Count: > 0 } && await AssemblyTestLauncher.TryCreateAsync(
                 Path.GetDirectoryName(privateProject)!, timeout, cancellation) is { } launcher)
         {
