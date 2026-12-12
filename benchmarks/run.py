@@ -323,6 +323,15 @@ def raw_control_differential(control, sample, selected_paths=None):
     return raw
 
 
+def switched_count(log, mutants, minimum):
+    switches = re.findall(r"^Switched execution ([A-F0-9]{64})$", log, re.M)
+    if len(set(switches)) != len(switches) or not set(switches) <= {m["id"] for m in mutants}:
+        raise ValueError("Duplicate or unknown switched mutant")
+    if len(switches) < minimum:
+        raise ValueError(f"Expected at least {minimum} switched mutants, observed {len(switches)}")
+    return len(switches)
+
+
 def verify_snapshot_route(log):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
@@ -377,17 +386,18 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["mutant_ids"] = sorted(mutant["id"] for mutant in data["mutants"])
                     result["cache_state"] = state[1] if state else None
                     result["reused_outcomes"] = log.splitlines().count("Outcome cache hit.")
-                result["switched_mutants"] = len(re.findall(r"^Switched execution [A-F0-9]{64}$", log, re.M))
+                scoped = args.scenario == "incremental" and not seed and not fresh
+                minimum = 0 if scoped else spec.get("minimum_full_run_switches", 1)
+                result["switched_mutants"] = switched_count(log, data["mutants"], minimum)
                 result["fresh_fallback_reasons"] = dict(Counter(re.findall(
                     r"^Fresh fallback [A-F0-9]{64}: (.+)$", log, re.M)))
                 result["required_classification_builds"] = sum(
                     bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
                     and "[" in line for line in log.splitlines()
                 )
-                scoped = args.scenario == "incremental" and not seed and not fresh
                 if scoped and spec.get("require_captured_snapshot"):
                     result["persistent_compilations"] = verify_snapshot_route(log)
-                if (not scoped and not result["switched_mutants"]) or not result["required_classification_builds"]:
+                if not result["required_classification_builds"]:
                     raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:
                 log = (directory / "tool.log").read_text()
