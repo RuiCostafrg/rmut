@@ -477,6 +477,7 @@ pub fn discover<'a>(
                         edits.push(Edit {
                             block: false,
                             block_epilogue: String::new(),
+                            repair_may_change_reference: false,
                             pattern_statement: None,
                             terminal_throw: false,
                             preserves_assignment_on_removal: false,
@@ -514,6 +515,7 @@ pub fn discover<'a>(
             |Edit {
                  block,
                  block_epilogue,
+                 repair_may_change_reference,
                  pattern_statement,
                  terminal_throw,
                  preserves_assignment_on_removal,
@@ -530,22 +532,6 @@ pub fn discover<'a>(
                     - prefix.matches("\r\n").count();
                 previous = range.start;
                 let identity = format!("{offset}:{original}:{replacement}:{path}");
-                // Removing a closure can change synthesized metadata in the reference assembly.
-                let repair_may_change_reference = block_epilogue == " return default;"
-                    && tree
-                        .root_node()
-                        .named_descendant_for_byte_range(range.start, range.end)
-                        .is_some_and(|node| {
-                            ancestors(node).any(|parent| parent.kind() == "local_function_statement")
-                                || contains_syntax(
-                                    node,
-                                    &[
-                                        "lambda_expression",
-                                        "anonymous_method_expression",
-                                        "local_function_statement",
-                                    ],
-                                )
-                        });
                 Mutation {
                     id: format!("{:X}", Sha256::digest(identity.as_bytes())),
                     line,
@@ -573,6 +559,7 @@ pub fn discover<'a>(
 
 struct Edit<'a> {
     block: bool,
+    repair_may_change_reference: bool,
     block_epilogue: String,
     pattern_statement: Option<(Range<usize>, Range<usize>)>,
     terminal_throw: bool,
@@ -1199,13 +1186,27 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
         } else {
             None
         };
+        let block = node.kind() == "block";
+        let epilogue = if block {
+            block_epilogue(node, source)
+        } else {
+            String::new()
+        };
+        // A removed closure can change synthesized metadata in the reference assembly.
+        let repair_may_change_reference = epilogue == " return default;"
+            && (ancestors(node).any(|parent| parent.kind() == "local_function_statement")
+                || contains_syntax(
+                    node,
+                    &[
+                        "lambda_expression",
+                        "anonymous_method_expression",
+                        "local_function_statement",
+                    ],
+                ));
         edits.push(Edit {
-            block: node.kind() == "block",
-            block_epilogue: if node.kind() == "block" {
-                block_epilogue(node, source)
-            } else {
-                String::new()
-            },
+            block,
+            block_epilogue: epilogue,
+            repair_may_change_reference,
             pattern_statement: pattern_statement(node),
             preserves_assignment_on_removal: node.kind() == "block"
                 && node.parent().is_some_and(|parent| {
@@ -1707,6 +1708,7 @@ mod tests {
             .root_node()
             .has_error());
     }
+
     #[test]
     fn block_repair_can_remove_synthesized_reference_metadata() {
         let source = "class C {
@@ -1719,15 +1721,20 @@ mod tests {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
         let discovery = discover(&mut parser, "C.cs", source, true).unwrap();
-        let hinted: Vec<_> = discovery.mutations.iter()
+        let hinted: Vec<_> = discovery
+            .mutations
+            .iter()
             .filter(|mutation| mutation.repair_may_change_reference)
             .map(|mutation| mutation.original)
             .collect();
-        assert_eq!(hinted, [
-            "{ System.Func<int> f = () => 1; return f(); }",
-            "{ int Local() { return x; } return Local(); }",
-            "{ return x; }",
-        ]);
+        assert_eq!(
+            hinted,
+            [
+                "{ System.Func<int> f = () => 1; return f(); }",
+                "{ int Local() { return x; } return Local(); }",
+                "{ return x; }",
+            ]
+        );
     }
 
     #[test]
