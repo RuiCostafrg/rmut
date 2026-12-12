@@ -43,13 +43,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
 
-    public void RecordPhase(string phase, long started)
+    public void RecordPhase(string phase, long started, int count = 1)
     {
         if (changedSources is null)
             return;
 
         var prior = phaseTimings.GetValueOrDefault(phase);
-        phaseTimings[phase] = (prior.Count + 1, prior.Elapsed + Stopwatch.GetElapsedTime(started));
+        phaseTimings[phase] = (prior.Count + count, prior.Elapsed + Stopwatch.GetElapsedTime(started));
     }
 
     public IEnumerable<string> PhaseTimings => phaseTimings.Select(entry =>
@@ -294,7 +294,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation,
-        bool compileOnly = false, bool preferMsbuild = false)
+        bool compileOnly = false, bool checkDownstream = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
@@ -304,7 +304,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (freshBuildSnapshot is { } snapshot)
             {
                 var reused = await TryFreshBuildAsync(snapshot, index, mutatedSource, cancellation, compileOnly,
-                    preferMsbuild: preferMsbuild);
+                    checkDownstream: checkDownstream);
                 if (reused is not null)
                     return reused;
             }
@@ -448,7 +448,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult?> TryFreshBuildAsync(FreshBuildSnapshot snapshot, int index, string mutatedSource,
-        CancellationToken cancellation, bool compileOnly, bool forProbe = false, bool preferMsbuild = false)
+        CancellationToken cancellation, bool compileOnly, bool forProbe = false, bool checkDownstream = false)
     {
         try
         {
@@ -484,15 +484,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             var source = workspace.Map(originals[index]);
             await File.WriteAllTextAsync(source, mutatedSource, cancellation);
-            // A repair that may remove a closure can go directly to the build that checks the test project.
-            if (compileOnly && !preferMsbuild && compiler is not null && snapshot.Compilation is { } compilation &&
-                snapshot.DependenciesMatch())
+            // A closure-removing repair needs the downstream project if its reference changes.
+            if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
+                (!checkDownstream || compilation.Downstream is not null) && snapshot.DependenciesMatch())
             {
                 var replayStarted = Stopwatch.GetTimestamp();
                 var responses = compiler.ClientResponses;
-                var classification = await compilation.ClassifyAsync(compiler, source, timeout, cancellation, forProbe);
+                var (classification, recompiledTests) = await compilation.ClassifyAsync(
+                    compiler, source, timeout, cancellation, forProbe, checkDownstream);
                 if (compiler.ClientResponses > responses)
-                    RecordPhase("persistent compiler client", replayStarted);
+                    RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
                     if (forProbe)
@@ -502,6 +503,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     }
                     var passed = classification.Outcome == Outcome.Passed;
                     RecordPhase(passed ? "verified compiler replay" : "compiler replay rejection", replayStarted);
+                    if (recompiledTests)
+                    {
+                        RecordPhase("verified downstream replay", replayStarted);
+                        FreshBuildDiagnostic = "Fresh compile-only classification recompiled tests against the changed reference.";
+                        return classification;
+                    }
                     FreshBuildDiagnostic = passed
                         ? "Fresh compile-only classification reused the verified test reference."
                         : "Fresh compile-only classification rejected by the production compiler.";

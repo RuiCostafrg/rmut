@@ -56,6 +56,11 @@ Incremental phase verified compiler replay: 3 calls, 1 elapsed seconds.
 Incremental phase compiler replay rejection: 2 calls, 1 elapsed seconds.
 """
         self.assertEqual(verify_snapshot_route(log), 6)
+        downstream = log.replace("6 calls", "7 calls") + "Incremental phase verified downstream replay: 1 calls, 1 elapsed seconds.\n"
+        self.assertEqual(verify_snapshot_route(downstream, 1), 7)
+        for invalid in (log, downstream.replace("7 calls", "6 calls"), downstream.replace("1 calls", "2 calls")):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                verify_snapshot_route(invalid, 1)
         for invalid in (log.split("\n", 1)[1], log.replace("6 calls", "5 calls"),
                         log + "Incremental phase compiler replay fallback: 1 calls,", log + log):
             with self.subTest(log=invalid), self.assertRaises(ValueError):

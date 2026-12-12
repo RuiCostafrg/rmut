@@ -105,7 +105,7 @@ enum Request<'a> {
         index: usize,
         mutated_source: String,
         compile_only: bool,
-        prefer_msbuild: bool,
+        check_downstream: bool,
     },
     Log {
         text: String,
@@ -483,7 +483,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     index,
                     mutated_source: mutant.apply(&source.content),
                     compile_only: true,
-                    prefer_msbuild: false,
+                    check_downstream: false,
                 })?;
                 if !matches!(check.outcome, Outcome::Passed) {
                     rejected.push((&mutant.id, check));
@@ -561,7 +561,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                         index,
                         mutated_source: mutant.apply(&source.content),
                         compile_only: !source.selected,
-                        prefer_msbuild: false,
+                        check_downstream: false,
                     })?
                 }
             };
@@ -579,7 +579,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                         index,
                         mutated_source: content,
                         compile_only: !source.selected,
-                        prefer_msbuild: mutant.repair_may_change_reference,
+                        check_downstream: mutant.repair_may_change_reference,
                     })?;
                     log_result(
                         host,
