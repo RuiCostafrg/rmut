@@ -4,10 +4,20 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, project_overlap_seconds, summarize, verify_clean_discovery
+from run import GATES, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_attributed_rebuild_requires_one_verified_suite(self):
+        node = "MSBuild limited to one build node."
+        build = "Switched build: 1.0 s"
+        inventory = "Reused attributed build matched 927 original project tests."
+        log = [node, node, build, inventory]
+        verify_attributed_build(log, 927)
+        for invalid in (log[:-1], log[1:], log + [build], log + [inventory], log[:-1] + [inventory.replace("927", "1")]):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                verify_attributed_build(invalid, 927)
+
     def test_clean_discovery_requires_both_evaluation_and_reuse(self):
         query = "Resolved clean test target alongside production discovery."
         reuse = "Reused evaluated test target for switched project."

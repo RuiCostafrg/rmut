@@ -182,6 +182,14 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
+def verify_attributed_build(log, expected_tests):
+    matches = [line for line in log if line.startswith("Reused attributed build matched ")]
+    if (matches != [f"Reused attributed build matched {expected_tests} original project tests."]
+            or log.count("MSBuild limited to one build node.") != 2
+            or sum(line.startswith("Switched build: ") for line in log) != 1):
+        raise ValueError("Expected one attributed rebuild with the original test inventory")
+
+
 def verify_clean_discovery(log, scenario):
     if (scenario != "clean"
             or log.count("Resolved clean test target alongside production discovery.") != 1
@@ -489,6 +497,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
+            if spec.get("require_attributed_build_tests") and not fresh and not hits:
+                verify_attributed_build(log, spec["require_attributed_build_tests"])
+                result["attributed_build_reused"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
                 result["attributed_test_selection"] = [

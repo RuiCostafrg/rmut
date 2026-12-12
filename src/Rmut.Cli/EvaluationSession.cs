@@ -642,7 +642,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!reuseProjectBuild && (await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
             return false;
 
-        if (projectBuildSnapshot is { SkippedLinks: false } projectSnapshot &&
+        if (coveragePath is null && projectBuildSnapshot is { SkippedLinks: false } projectSnapshot &&
             productionTargetPath is { } targetPath &&
             await TryPrepareIncrementalProjectAsync(projectSnapshot, targetPath, files, cancellation))
             return true;
@@ -651,35 +651,28 @@ internal sealed class EvaluationSession : IAsyncDisposable
         Workspace? template = null;
         try
         {
-            var workspaceStarted = Stopwatch.GetTimestamp();
-            template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
-            LogProfilePhase("Switched source workspace", workspaceStarted);
-            if (switchedTestAssembly is { } assembly)
+            template = await TryReuseCoverageBuildAsync(files, cancellation);
+            var reusedCoverageBuild = template is not null;
+            if (template is null)
             {
-                // Custom output directories may already contain artifacts in the input.
-                var templateAssembly = template.Map(InputPath(assembly));
-                if (File.Exists(templateAssembly))
-                    File.Delete(templateAssembly);
-            }
+                var workspaceStarted = Stopwatch.GetTimestamp();
+                template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+                LogProfilePhase("Switched source workspace", workspaceStarted);
+                if (switchedTestAssembly is { } assembly)
+                {
+                    // Custom output directories may already contain artifacts in the input.
+                    var templateAssembly = template.Map(InputPath(assembly));
+                    if (File.Exists(templateAssembly))
+                        File.Delete(templateAssembly);
+                }
 
-            foreach (var file in files)
-            {
-                var content = file.Content;
-                if (coveragePath is not null)
-                    content += AttributedCoverage.ProbeSource(selector, coveragePath, Path.GetFileNameWithoutExtension(switchedTestAssembly!));
-                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), content, cancellation);
+                if (!await BuildInstrumentedAsync(template, files, skipRestore: false, cancellation))
+                    return false;
             }
-
-            var buildStarted = Stopwatch.GetTimestamp();
-            var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true);
-            if (coveragePath is not null)
-                log?.Invoke(FormattableString.Invariant($"Switched build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
-            if (build.Outcome != Outcome.Passed)
-                return false;
 
             if (directAssemblyLaunch)
                 assemblyLauncher = await AssemblyTestLauncher.TryCreateAsync(
-                    Path.GetDirectoryName(template.Map(InputPath(testProject)))!, timeout, cancellation);
+                    Path.GetDirectoryName(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)))!, timeout, cancellation);
 
             // Run a control with every switch off in the same kind of private copy
             // used for mutants. Keep the compiled template pristine.
@@ -690,8 +683,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var result = await TestSwitchedAsync(template, control, cancellation, executedTests: observed);
             if (coveragePath is not null)
             {
-                if (result.Outcome == Outcome.Passed && observed is not null && baselineTests.Count > 0 &&
-                    AttributedCoverage.SameTests(observed, baselineTests))
+                var matchesBaseline = result.Outcome == Outcome.Passed && observed is not null &&
+                    baselineTests.Count > 0 && AttributedCoverage.SameTests(observed, baselineTests);
+                if (reusedCoverageBuild && !matchesBaseline)
+                    return false;
+                if (reusedCoverageBuild)
+                    log?.Invoke($"Reused attributed build matched {baselineTests.Count} original project tests.");
+                if (matchesBaseline)
                 {
                     try
                     {
@@ -738,6 +736,58 @@ internal sealed class EvaluationSession : IAsyncDisposable
         finally
         {
             template?.Dispose();
+        }
+    }
+
+    private async Task<bool> BuildInstrumentedAsync(Workspace template, IReadOnlyList<InstrumentedFile> files,
+        bool skipRestore, CancellationToken cancellation)
+    {
+        foreach (var file in files)
+        {
+            var content = file.Content;
+            if (coveragePath is not null)
+                content += AttributedCoverage.ProbeSource(selector!, coveragePath, Path.GetFileNameWithoutExtension(switchedTestAssembly!));
+            await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), content, cancellation);
+        }
+
+        var buildStarted = Stopwatch.GetTimestamp();
+        var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true, skipRestore: skipRestore);
+        if (coveragePath is not null)
+            log?.Invoke(FormattableString.Invariant($"Switched build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
+        return build.Outcome == Outcome.Passed;
+    }
+
+    private async Task<Workspace?> TryReuseCoverageBuildAsync(IReadOnlyList<InstrumentedFile> files,
+        CancellationToken cancellation)
+    {
+        if (coveragePath is null || selector is null || baselineTests.Count == 0 ||
+            projectBuildSnapshot is not { SkippedLinks: false } snapshot || baselineWorkspace.SkippedLinks ||
+            productionTargetPath is not { } target || !Path.IsPathFullyQualified(target) ||
+            !Workspace.Contains(baselineWorkspace.Root, target) || switchedTestAssembly is null)
+            return null;
+
+        try
+        {
+            // Restore pre-test intermediates at their original absolute paths.
+            baselineWorkspace.RestoreSnapshot(snapshot);
+            var assembly = baselineWorkspace.Map(InputPath(switchedTestAssembly));
+            var testBuild = await AttributedCoverage.TestBuild.CaptureAsync(
+                baselineWorkspace.Map(InputPath(testProject)), assembly, cancellation);
+            if (testBuild is null)
+                return null;
+            // MSBuild must repopulate the selected output from its intermediate assembly.
+            File.Delete(assembly);
+            if (!await BuildInstrumentedAsync(baselineWorkspace, files, skipRestore: true, cancellation) ||
+                !await testBuild.VerifyAsync(target, selector, cancellation))
+                return null;
+
+            // Keep the marker directory outside the immutable switched template.
+            return new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"Attributed build reuse unavailable: {ex.Message}");
+            return null;
         }
     }
 
@@ -982,7 +1032,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverProjectAsync(
         string production, CancellationToken cancellation)
     {
-        if (cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
+        if (coveragePath is not null || cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
             !(directAssemblyLaunch || nunitFrameworkLaunch))
             return await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
 

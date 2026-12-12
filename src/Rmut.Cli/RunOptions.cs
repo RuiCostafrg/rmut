@@ -95,7 +95,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         var projectBuild = paths.GetValueOrDefault("--switched-project-build", "clean");
         if (projectBuild is not ("clean" or "reuse-baseline") ||
-            (projectBuild == "reuse-baseline" && (execution != "switched" || assembly is not null)))
+            (projectBuild == "reuse-baseline" && (execution != "switched" || (assembly is not null && coverage != "attributed"))))
             return false;
 
         var validation = paths.GetValueOrDefault("--cache-validation", "serial");
@@ -118,7 +118,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var artifacts = paths.GetValueOrDefault("--project-build-artifacts");
-        if (artifacts is not null && (projectBuild != "reuse-baseline" || inputs is null ||
+        if (artifacts is not null && (projectBuild != "reuse-baseline" || coverage == "attributed" || inputs is null ||
             !paths.ContainsKey("--mutate-file")))
             return false;
 
