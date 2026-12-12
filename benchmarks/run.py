@@ -497,9 +497,12 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["compiler_replay"] = "Switched compiler replay used." in log
                 if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
                     raise ValueError("Rmut did not use the guarded compiler replay")
-            if spec.get("require_attributed_build_tests") and not fresh and not hits:
-                verify_attributed_build(log, spec["require_attributed_build_tests"])
-                result["attributed_build_reused"] = True
+            if spec.get("require_attributed_build_tests") and not fresh:
+                # Ignored blocks have executable witnesses, never their own cache hits.
+                executable = {m["id"] for m in data["mutants"] if m["outcome"] != "ignored"}
+                if set(hits) != executable or any(line.startswith("Switched build: ") for line in log):
+                    verify_attributed_build(log, spec["require_attributed_build_tests"])
+                    result["attributed_build_reused"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
                 result["attributed_test_selection"] = [
