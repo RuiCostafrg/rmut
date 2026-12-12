@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -37,6 +39,52 @@ internal sealed class NUnitLauncher(string assembly, IReadOnlyList<ExecutedTest>
         {
             return null;
         }
+    }
+
+    internal static bool HasDefaultSettings(string trace)
+    {
+        const string marker = "TestRequestSender.StartTestRun: Sending test run with message: ";
+        try
+        {
+            var messages = File.ReadLines(trace).Where(line => line.Contains(marker, StringComparison.Ordinal))
+                .Take(2).ToArray();
+            if (messages is not [var line])
+                return false;
+            using var request = JsonDocument.Parse(line[(line.IndexOf(marker, StringComparison.Ordinal) + marker.Length)..]);
+            var root = request.RootElement;
+            if (root.GetProperty("MessageType").GetString() != "TestExecution.StartWithSources")
+                return false;
+            var payload = root.GetProperty("Payload");
+            if (payload.GetProperty("TestExecutionContext").GetProperty("TestCaseFilter").ValueKind != JsonValueKind.Null ||
+                payload.GetProperty("RunSettings").GetString() is not { } settings)
+                return false;
+            return SupportsSettings(XElement.Parse(settings));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
+            InvalidOperationException or KeyNotFoundException or XmlException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool SupportsSettings(XElement settings)
+    {
+        // NUnit, TestRunParameters, collectors and environment overrides can
+        // change behavior even when every control test has the same name.
+        if (settings.Name != "RunSettings" || settings.HasAttributes ||
+            settings.Elements().Any(item => item.Name != "RunConfiguration" && item.Name != "LoggerRunSettings") ||
+            settings.Elements("RunConfiguration").ToArray() is not [var config] || config.HasAttributes)
+            return false;
+        return config.Elements().All(item => !item.HasElements && !item.HasAttributes &&
+            item.Name.Namespace == XNamespace.None && item.Name.LocalName switch
+            {
+                "ResultsDirectory" => true,
+                "TargetPlatform" => item.Value.Equals(RuntimeInformation.ProcessArchitecture.ToString(), StringComparison.OrdinalIgnoreCase),
+                "IsTargetPlatformInferred" => item.Value.Equals("True", StringComparison.OrdinalIgnoreCase),
+                "TargetFrameworkVersion" => item.Value == ".NETCoreApp,Version=v10.0",
+                "DesignMode" or "CollectSourceInformation" => item.Value.Equals("False", StringComparison.OrdinalIgnoreCase),
+                _ => false
+            });
     }
 
     internal static RunResult? Validate(XElement suite, IReadOnlyList<ExecutedTest> expected)
