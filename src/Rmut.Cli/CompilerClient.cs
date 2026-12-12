@@ -9,6 +9,7 @@ namespace Rmut.Cli;
 internal sealed class CompilerClient : IDisposable
 {
     private readonly Process process;
+    private readonly Task<string> standardError;
 
     internal CompilerClient(string compiler, string pipe)
     {
@@ -23,7 +24,42 @@ internal sealed class CompilerClient : IDisposable
         foreach (var arg in new[] { "exec", typeof(CompilerClient).Assembly.Location, "compiler-client", compiler, pipe })
             start.ArgumentList.Add(arg);
         process = Process.Start(start) ?? throw new IOException("Cannot start the SDK compiler client.");
-        _ = process.StandardError.BaseStream.CopyToAsync(Stream.Null);
+        standardError = DrainErrorAsync(process.StandardError);
+    }
+
+    // Drain continuously to avoid blocking the child, but retain only the
+    // beginning of the diagnostic (exception type and message).
+    private static async Task<string> DrainErrorAsync(StreamReader reader)
+    {
+        const int limit = 4096;
+        var buffer = new char[1024];
+        var message = new System.Text.StringBuilder();
+        try
+        {
+            int read;
+            while ((read = await reader.ReadAsync(buffer.AsMemory())) > 0)
+                message.Append(buffer, 0, Math.Min(read, limit - message.Length));
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
+        return message.ToString().Trim();
+    }
+
+    internal async Task<string> StopAfterFailureAsync()
+    {
+        try
+        {
+            Stop();
+            // An inherited pipe must not hold up the fallback indefinitely.
+            return await standardError.WaitAsync(TimeSpan.FromSeconds(1));
+        }
+        catch (TimeoutException)
+        {
+            return "";
+        }
+        finally
+        {
+            process.Dispose();
+        }
     }
 
     private sealed record Request(string Directory, string[] Arguments);
@@ -65,7 +101,7 @@ internal sealed class CompilerClient : IDisposable
         return 0;
     }
 
-    public void Dispose()
+    private void Stop()
     {
         try
         {
@@ -76,7 +112,12 @@ internal sealed class CompilerClient : IDisposable
         finally
         {
             process.WaitForExit();
-            process.Dispose();
         }
+    }
+
+    public void Dispose()
+    {
+        try { Stop(); }
+        finally { process.Dispose(); }
     }
 }

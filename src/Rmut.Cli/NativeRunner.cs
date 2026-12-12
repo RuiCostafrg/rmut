@@ -91,6 +91,7 @@ internal static class NativeRunner
         {
             // Each line is one request. Only requests that invoke the SDK receive a reply.
             var sourceCount = 0;
+            var loggedClientFailure = false;
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
                 var request = JsonSerializer.Deserialize<Request>(line, Protocol);
@@ -219,6 +220,11 @@ internal static class NativeRunner
                         return finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
+                }
+                if (!loggedClientFailure && session.CompilerClientFailure is { } failure)
+                {
+                    log($"Persistent compiler client disabled. Retrying through MSBuild. {failure}");
+                    loggedClientFailure = true;
                 }
             }
 
