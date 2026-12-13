@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
+from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
@@ -23,6 +23,21 @@ class ProjectOverlapTests(unittest.TestCase):
                 verify_xunit_host(bad, selected)
         with self.assertRaises(ValueError):
             verify_xunit_host(log, selected[:-1])
+
+    def test_attributed_compiler_requires_same_pipe_and_ordered_shutdown(self):
+        pipe = "rmut-" + "a" * 32
+        log = [f"Attributed baseline compiler pipe: {pipe}", "Baseline: Passed",
+               f"Attributed switched compiler pipe: {pipe}", "Switched build: 1.0 s",
+               "Attributed compiler stopped before switched control.",
+               "Coverage test phase: coverage control, 1.0 s."]
+        verify_attributed_compiler(log)
+        for i in range(len(log)):
+            with self.subTest(missing=i), self.assertRaises(ValueError):
+                verify_attributed_compiler(log[:i] + log[i+1:])
+        for bad in (log[:2] + [log[2].replace("a" * 32, "b" * 32)] + log[3:],
+                    log[:4] + log[4:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
+            with self.assertRaises(ValueError):
+                verify_attributed_compiler(bad)
 
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."
@@ -50,6 +65,10 @@ class ProjectOverlapTests(unittest.TestCase):
             with patch("run.tool_command", return_value=([], root, report)), \
                     patch("run.execute", return_value={"exit_code": 0}), \
                     patch("run.rmut_records", return_value={("file",): {"outcome": "killed"}}):
+                with self.subTest("expected compiler evidence"):
+                    (root / "tool.log").write_text(partial + build)
+                    result, _ = invoke("rmut", args, dict(spec, verify_attributed_compiler=True), root, root)
+                    self.assertIn("Expected one private compiler", result["error"])
                 for log, valid in ((partial, False), (partial + build, True), (complete, True),
                                    (partial + build.replace("927", "1"), False)):
                     with self.subTest(log=log):

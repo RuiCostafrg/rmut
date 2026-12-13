@@ -194,6 +194,22 @@ def verify_xunit_host(log, selected):
     return len(launches)
 
 
+def verify_attributed_compiler(log):
+    markers = [line for line in log if line.startswith((
+        "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
+        "Attributed compiler stopped", "Private compiler cleanup failed:", "Baseline: ",
+        "Switched build: ", "Coverage test phase: coverage control,"))]
+    if len(markers) != 6:
+        raise ValueError("Expected one private compiler across both attributed builds")
+    pipe = re.fullmatch(r"Attributed baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
+    if (not pipe or markers[1] != "Baseline: Passed"
+            or markers[2] != f"Attributed switched compiler pipe: {pipe[1]}"
+            or not markers[3].startswith("Switched build: ")
+            or markers[4] != "Attributed compiler stopped before switched control."
+            or not markers[5].startswith("Coverage test phase: coverage control,")):
+        raise ValueError("Expected matching compiler pipes and shutdown before the switched control")
+
+
 def verify_attributed_build(log, expected_tests):
     matches = [line for line in log if line.startswith("Reused attributed build matched ")]
     if (matches != [f"Reused attributed build matched {expected_tests} original project tests."]
@@ -524,6 +540,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if set(hits) != executable or any(line.startswith("Switched build: ") for line in log):
                     verify_attributed_build(log, spec["require_attributed_build_tests"])
                     result["attributed_build_reused"] = True
+                    if spec.get("verify_attributed_compiler"):
+                        verify_attributed_compiler(log)
+                        result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
                 result["attributed_test_selection"] = [
@@ -746,6 +765,7 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--attributed-compiler", action="store_true")
     parser.add_argument("--xunit-host", action="store_true")
     parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
                         help="Set both tools to two workers on the full attributed validator workload")
@@ -768,6 +788,8 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.attributed_compiler and not args.xunit_host:
+        parser.error("--attributed-compiler requires --xunit-host")
     if args.xunit_host and args.worker_budget != 2:
         parser.error("--xunit-host requires the two-worker full workload")
     if args.worker_budget == 2:
@@ -781,6 +803,9 @@ def main():
                 if args.xunit_host:
                     options[options.index("--switched-assembly-launch") + 1] = "xunit"
                     spec["verify_xunit_host"] = True
+                    if args.attributed_compiler:
+                        options[options.index("--switched-project-compiler") + 1] = "single-node-private"
+                        spec["verify_attributed_compiler"] = True
         for key in ("stryker_config", "stryker_seed_config"):
             if key in spec:
                 spec[key]["concurrency"] = 2
