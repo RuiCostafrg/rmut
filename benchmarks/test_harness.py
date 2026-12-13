@@ -7,11 +7,20 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
+from run import verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_ignored_block_requires_completed_nested_witness(self):
+        block = {"id": "block", "outcome": "ignored", "details": "Enclosed executable mutant: edit"}
+        for outcome in ("killed", "survived", "noCoverage"):
+            verify_block_witnesses([block, {"id": "edit", "outcome": outcome}])
+        for invalid in ([], [{"id": "other", "outcome": "noCoverage"}],
+                        [{"id": "edit", "outcome": "buildFailed"}], [{"id": "edit", "outcome": "timedOut"}]):
+            with self.assertRaises(ValueError):
+                verify_block_witnesses([block, *invalid])
+
     def test_uncovered_requires_matching_id_and_complete_suite(self):
         target = "A" * 64
         mutants = [{"id": target, "outcome": "noCoverage"}]

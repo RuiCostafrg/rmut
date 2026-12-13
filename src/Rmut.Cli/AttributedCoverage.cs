@@ -50,11 +50,13 @@ internal static class AttributedCoverage
             public static bool Select(string id)
             {
                 var selected = global::System.Environment.GetEnvironmentVariable("{{selector}}");
+                // Ordinary mutant execution never inspects the stack or writes coverage.
+                if (selected is not null && (selected.Length != 65 || selected[0] != '~'))
+                    return selected == id;
+
                 var root = {{JsonSerializer.Serialize(markerPath)}};
                 if (selected is not null)
                 {
-                    if (selected.Length != 65 || selected[0] != '~')
-                        return selected == id;
                     selected = selected.Substring(1);
                     foreach (var c in selected)
                         if (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'F'))

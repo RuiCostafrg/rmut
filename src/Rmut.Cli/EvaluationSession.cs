@@ -1344,7 +1344,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        if (selection is not null && nunitLauncher is { } nunit)
+        // The project shortcuts validate their own inventory. Requests for
+        // per-test coverage evidence must use a launcher that returns it.
+        if (executedTests is null && selection is not null && nunitLauncher is { } nunit)
         {
             if (await nunit.TryRunAsync(workspace, selection, timeout, cancellation) is { } resultFromNUnit)
             {
@@ -1358,7 +1360,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             return await TestSwitchedAsync(template, clean, cancellation, selection);
         }
-        if (selection is not null && projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
+        if (executedTests is null && selection is not null &&
+            projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
         {
             var observed = new List<ExecutedTest>();
             var assembly = workspace.Map(suite.Assembly);

@@ -292,6 +292,15 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     )
 
 
+def verify_block_witnesses(mutants):
+    executed = {m["id"] for m in mutants if m["outcome"] in {"killed", "survived", "noCoverage"}}
+    for mutant in mutants:
+        if mutant["outcome"] == "ignored":
+            prefix, separator, witness = (mutant.get("details") or "").partition(": ")
+            if prefix != "Enclosed executable mutant" or not separator or witness not in executed:
+                raise ValueError("An ignored block has no executable witness")
+
+
 def verify_uncovered(log, mutants, hits, expected_tests):
     ids = [m["id"] for m in mutants if m["outcome"] == "noCoverage"]
     evidence = [line for line in log if line.startswith("Verified uncovered ")]
@@ -632,13 +641,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not hits and not selected:
                     raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):
-                by_id = {mutant["id"]: mutant for mutant in data["mutants"]}
-                for mutant in data["mutants"]:
-                    if mutant["outcome"] != "ignored":
-                        continue
-                    witness = (mutant.get("details") or "").removeprefix("Enclosed executable mutant: ")
-                    if by_id.get(witness, {}).get("outcome") not in {"killed", "survived"}:
-                        raise ValueError("An ignored block has no executable witness")
+                verify_block_witnesses(data["mutants"])
                 if not fresh:
                     log = (directory / "tool.log").read_text().splitlines()
                     result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
