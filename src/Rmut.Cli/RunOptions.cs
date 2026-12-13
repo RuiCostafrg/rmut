@@ -113,7 +113,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var projectCompiler = paths.GetValueOrDefault("--switched-project-compiler", "standalone");
-        if (projectCompiler is not ("standalone" or "private-server" or "single-node") ||
+        if (projectCompiler is not ("standalone" or "private-server" or "single-node" or "single-node-private") ||
             (projectCompiler != "standalone" && projectBuild != "reuse-baseline"))
             return false;
 
@@ -126,8 +126,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher == "direct",
-            projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler == "private-server", artifacts,
-            projectCompiler == "single-node", launcher == "nunit");
+            projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler is "private-server" or "single-node-private", artifacts,
+            projectCompiler is "single-node" or "single-node-private", launcher == "nunit");
         return true;
     }
 

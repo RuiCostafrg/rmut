@@ -60,6 +60,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private long cacheValidationStarted;
     private long replayStarted;
     private string? evaluatedTestTarget;
+    private (string Production, string Test, string[] Sources)? cleanProjectInputs;
     private long replayPreparationFinished;
     private readonly bool directBaseline;
     private readonly bool directSwitchedTests;
@@ -317,7 +318,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var stopped = false;
         try
         {
-            build = await BuildAsync(privateProject, cancellation, server: compilerServer);
+            using var discovery = singleBuildNode && cache is null && nunitFrameworkLaunch &&
+                projectFramework is not null && projectFramework == testFramework && mutateFile is not null &&
+                !baselineWorkspace.SkippedLinks
+                ? await ProjectDiscovery.TryCreateAsync(baselineWorkspace.Root, baselineWorkspace.Map(project),
+                    privateProject, projectFramework, compilerServer, cancellation, log) : null;
+            build = await BuildAsync(privateProject, cancellation, server: compilerServer, discovery: discovery);
+            if (build.Outcome == Outcome.Passed)
+                cleanProjectInputs = discovery is null ? null : await discovery.ReadAsync(cancellation);
         }
         finally
         {
@@ -982,6 +990,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverProjectAsync(
         string production, CancellationToken cancellation)
     {
+        if (cleanProjectInputs is { } inputs &&
+            inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), StringComparer.Ordinal))
+        {
+            evaluatedTestTarget = inputs.Test;
+            log?.Invoke("Captured clean project sources and targets during baseline compilation.");
+            return (new RunResult(Outcome.Passed), inputs.Sources, inputs.Production);
+        }
+
         if (cache is not null || !singleBuildNode || projectBuildSnapshot is null ||
             !(directAssemblyLaunch || nunitFrameworkLaunch))
             return await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
@@ -1050,7 +1066,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
-        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false)
+        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false,
+        ProjectDiscovery? discovery = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -1059,6 +1076,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--framework", testFramework];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
+        if (discovery is not null)
+            arguments = [.. arguments, discovery.Argument];
         var environment = server is null ? null : new Dictionary<string, string>
         {
             ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
