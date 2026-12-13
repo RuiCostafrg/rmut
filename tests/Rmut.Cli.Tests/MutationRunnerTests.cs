@@ -16,6 +16,18 @@ public sealed class MutationRunnerTests
         """;
 
     [Theory]
+    [InlineData("DOTNET_GCHeapHardLimit")]
+    [InlineData("COMPlus_GCHeapHardLimitPercent")]
+    [InlineData("DOTNET_GCHeapHardLimitSOHPercent")]
+    [InlineData("COMPlus_GCHeapHardLimitLOH")]
+    [InlineData("DOTNET_GCHeapHardLimitPOH")]
+    public void PreserveConfiguredCompilerHeapLimits(string setting)
+    {
+        Assert.True(EvaluationSession.CanLimitCompilerHeap(_ => null));
+        Assert.False(EvaluationSession.CanLimitCompilerHeap(key => key == setting ? "1" : null));
+    }
+
+    [Theory]
     [InlineData("standalone", false, false)]
     [InlineData("single-node", true, false)]
     [InlineData("private-server", false, true)]

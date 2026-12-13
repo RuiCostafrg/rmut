@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       clean_private_trial:
-        description: Compare single-node NUnit builds with and without a private baseline compiler
+        description: Compare single-node NUnit builds with and without a shared private compiler
         type: boolean
         default: false
       clean_nunit_trial:
@@ -165,6 +165,7 @@ jobs:
               | .require_private_project_compiler = true
               | .require_baseline_discovery = true
               | .require_baseline_inventory = true
+              | .require_nunit_compiler_reuse = true
             ))' "$reference" > "$manifest"
           fi
           common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
@@ -220,12 +221,19 @@ jobs:
               }
           if set(builds) != {"original", "switched"} or any(not row["csc_calls"] for row in builds.values()):
               raise SystemExit("Missing original or switched Csc evidence")
-          if (report / "parity/environment.json").is_file():
-              config = json.loads((report / "parity/environment.json").read_text())["spec"]
-              if config.get("require_private_project_compiler") and (
-                  builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
-              ):
-                  raise SystemExit("Baseline Csc calls did not all use the private server")
+          config = json.loads((report / "parity/environment.json").read_text())["spec"]
+          if config.get("require_private_project_compiler") and (
+              builds["original"]["shared_compilations"] != builds["original"]["csc_calls"]
+          ):
+              raise SystemExit("Baseline Csc calls did not all use the private server")
+          if config.get("require_nunit_compiler_reuse"):
+              if builds["switched"]["shared_compilations"] != builds["switched"]["csc_calls"]:
+                  raise SystemExit("Switched compilation bypassed the private server")
+              pipe = json.loads((report / "parity/pair-01/rmut/result.json").read_text())["nunit_compiler_pipe"]
+              events = [line for line in (report / "processes.log").read_text().splitlines()
+                        if "execve(" in line and "VBCSCompiler" in line and f'"-pipename:{pipe}"' in line]
+              if len(events) != 2 or "-shutdown" in events[0] or "-shutdown" not in events[1]:
+                  raise SystemExit("Expected one private compiler start and shutdown")
           (report / "compiler-builds.json").write_text(json.dumps(builds, indent=2) + "\n")
           PY
           parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -243,6 +251,9 @@ jobs:
                 "${common[@]}" --manifest benchmarks/nodatime-workloads.json "${edit[@]}" \
                 --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/same-host-standalone"
             elif [[ "$PROJECT_COMPILER" == clean-private-nunit ]]; then
+              # Sample both tools separately from the acceptance pairs.
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+                "${common[@]}" --memory-profile --cgroup "$parent" --output "$report/memory-profile"
               # The private manifest was measured in results above. Repeat with the non-private control.
               taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
                 "${common[@]}" --manifest "$reference" "${edit[@]}" \
@@ -282,6 +293,7 @@ jobs:
           path: |
             ${{ runner.temp }}/nodatime-evidence/**/*.json
             ${{ runner.temp }}/nodatime-evidence/**/*.log
+            ${{ runner.temp }}/nodatime-evidence/**/memory.jsonl
             !${{ runner.temp }}/nodatime-evidence/**/source/**
             !${{ runner.temp }}/nodatime-evidence/**/input/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
