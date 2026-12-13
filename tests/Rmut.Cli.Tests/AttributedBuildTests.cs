@@ -89,6 +89,16 @@ public sealed class AttributedBuildTests
         string[] attributed = [.. basic, "--coverage", "attributed"];
         Assert.True(RunOptions.TryParse(attributed, out var options));
         Assert.True(options.ReuseProjectBuild && options.AttributeCoverage);
+        Assert.False(options.BaselineAfterBuild);
+        Assert.False(RunOptions.TryParse([.. attributed, "--switched-baseline", "after-build"], out _));
+        string[] deferred = [.. attributed, "--switched-project-compiler", "single-node-private",
+            "--switched-baseline", "after-build"];
+        Assert.True(RunOptions.TryParse(deferred, out var after));
+        Assert.True(after.BaselineAfterBuild);
+        Assert.False(after.DirectBaseline);
+        Assert.False(RunOptions.TryParse([.. deferred, "--cache-validation", "overlap"], out _));
+        Assert.True(RunOptions.TryParse([.. deferred, "--cache-validation", "overlap", "--outcome-cache",
+            "results", "--cache-inputs", "inputs.json"], out _));
         Assert.False(RunOptions.TryParse([.. attributed, "--project-build-artifacts", "seed",
             "--outcome-cache", "outcomes.bin", "--cache-inputs", "cache-inputs.json"], out _));
     }

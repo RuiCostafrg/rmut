@@ -466,6 +466,20 @@ outcomes. The harness keeps this difference in `fresh_differential`. The
 test-only control checks the known difference separately because Stryker's
 since filter ignores the constructor. It does not establish exact parity.
 
+### Original tests after private compiler shutdown
+
+Select `after_build_trial` in the FluentValidation all-operator workflow for
+clean and production-edit measurements on two workers. The benchmark requires
+the same private compiler for both builds, followed by shutdown, restoration
+of the original project snapshot, a passing original suite and the switched
+control. A failing original baseline prevents mutant execution.
+
+The trial uses `--switched-baseline after-build` with attributed coverage and
+`--switched-project-compiler single-node-private`. With an incremental cache,
+`--cache-validation overlap` lets the immutable input fingerprint run during
+switched compilation on a verified cache miss. The harness requires positive
+overlap and still checks the independent fresh run and all 22 outcomes.
+
 ### Private compiler trial for attributed coverage
 
 Enable `full_trial` and `attributed_compiler` in the FluentValidation

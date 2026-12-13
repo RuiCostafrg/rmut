@@ -70,6 +70,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool directSwitchedTests;
     private BaselineTestPlan? directTestPlan;
     private bool baselinePending;
+    private readonly bool baselineAfterBuild;
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
@@ -110,9 +111,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         standaloneReplay = options.StandaloneReplay;
         SwitchedWorkers = options.SwitchedWorkers;
         replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
+        baselineAfterBuild = options.BaselineAfterBuild;
         directBaseline = options.DirectBaseline;
         directSwitchedTests = options.DirectSwitchedTests;
         var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
+        if (baselineAfterBuild)
+            execution += ":baseline-after-build";
         if (directSwitchedTests)
             execution += ":direct-all";
         else if (directBaseline)
@@ -194,6 +198,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     log?.Invoke($"Baseline build snapshot unavailable: {ex.Message}");
                 }
                 LogProfilePhase("Baseline build snapshot", snapshotStarted);
+            }
+            if (baselineAfterBuild && coveragePath is not null && compilerServer is not null &&
+                projectBuildSnapshot is { SkippedLinks: false } && !baselineWorkspace.SkippedLinks)
+            {
+                // Keep the original snapshot untouched until the compiler exits.
+                baselinePending = true;
+                return buildResult;
             }
             var storeStarted = Stopwatch.GetTimestamp();
             using var seed = projectArtifacts is not null &&
@@ -414,7 +425,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        var result = await TestAsync(privateProject, cancellation, baseline: plan,
+            executedTests: baselineAfterBuild ? baselineTests : null);
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -436,6 +448,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
         else
         {
+            if (baselineAfterBuild)
+            {
+                baselineWorkspace.RestoreSnapshot(projectBuildSnapshot!);
+                log?.Invoke("Restored original attributed build before baseline tests.");
+            }
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
                 compilerReplay is { } replay && replayCompilerSdk is { } server &&
@@ -523,7 +540,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
-        if (captured is null && baselinePending &&
+        if (captured is null && baselinePending && !baselineAfterBuild &&
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
@@ -721,17 +738,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (coveragePath is null && cleanProjectInputs is not null && !await TryStopCompilerAsync())
             return false;
 
-        await CompleteCacheValidationAsync();
+        if (pendingCacheValidation is not null && baselineAfterBuild)
+            replayStarted = Stopwatch.GetTimestamp();
+        else
+            await CompleteCacheValidationAsync();
         Workspace? template = null;
         try
         {
             template = await TryReuseCoverageBuildAsync(files, cancellation);
+            if (pendingCacheValidation is not null)
+                await FinishReplayPreparationAsync();
             if (coveragePath is not null && compilerServer is not null)
             {
                 if (!await TryStopCompilerAsync())
                     return false;
                 log?.Invoke("Attributed compiler stopped before switched control.");
             }
+            if (baselinePending && baselineAfterBuild &&
+                (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+                return false;
             var reusedCoverageBuild = template is not null;
             if (template is null)
             {
@@ -857,7 +882,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<Workspace?> TryReuseCoverageBuildAsync(IReadOnlyList<InstrumentedFile> files,
         CancellationToken cancellation)
     {
-        if (coveragePath is null || selector is null || baselineTests.Count == 0 ||
+        if (coveragePath is null || selector is null || (baselineTests.Count == 0 && !baselinePending) ||
             projectBuildSnapshot is not { SkippedLinks: false } snapshot || baselineWorkspace.SkippedLinks ||
             productionTargetPath is not { } target || !Path.IsPathFullyQualified(target) ||
             !Workspace.Contains(baselineWorkspace.Root, target) || switchedTestAssembly is null)
@@ -865,8 +890,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
-            // Restore pre-test intermediates at their original absolute paths.
-            baselineWorkspace.RestoreSnapshot(snapshot);
+            // Deferred runs already have pristine intermediates at the original
+            // paths and need the untouched snapshot for their baseline tests.
+            if (!baselinePending)
+                baselineWorkspace.RestoreSnapshot(snapshot);
             var assembly = baselineWorkspace.Map(InputPath(switchedTestAssembly));
             var testBuild = await AttributedCoverage.TestBuild.CaptureAsync(
                 baselineWorkspace.Map(InputPath(testProject)), assembly, cancellation);
