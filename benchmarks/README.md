@@ -463,8 +463,17 @@ The attributed build trial now requires exact statuses for clean and production
 edits, including `noCoverage` for the constructor. The uninstrumented fresh
 Rmut control must report that same edit as surviving and match all other
 outcomes. The harness keeps this difference in `fresh_differential`. The
-test-only control checks the known difference separately because Stryker's
-since filter ignores the constructor. It does not establish exact parity.
+test-only control compares both reports exactly. Use `--test-changes` with
+the incremental comparison to pass `--since-filter test-changes` to Rmut
+during the seed and edited runs. The uninstrumented control runs separately.
+
+This opt-in filter requires attributed coverage and an outcome cache. Only
+the contents of existing C# files under a separate test directory may change.
+The full cache key still invalidates. After execution, an edit uncovered in
+both runs is reported as ignored, with its measured outcome and explanation
+in `rawOutcome` and `rawDetails`. The harness checks the raw evidence against
+the seed, the full-suite log and the independent fresh run. The test-only
+comparison contributes no performance samples.
 
 ### Private compiler trial for attributed coverage
 
@@ -480,7 +489,7 @@ the xUnit trial does not use. The clean trial records an additional
 unmeasured cgroup profile after the timed runs to identify peak contributors.
 
 The clean and production-edit cases use five measured pairs
-after a warmup. The test-only case checks the known incremental difference.
+after a warmup. The test-only case checks filtered and raw results separately.
 
 The [isolated host trial](https://github.com/RuiCostafrg/rmut/actions/runs/49052009332)
 used identical worker budgets and captured 18 filtered witnesses in every pair.

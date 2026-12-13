@@ -12,7 +12,11 @@ internal sealed record CacheAttribution(string SdkPath, string AssetsPath, strin
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? WorkspaceFingerprint = null);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? WorkspaceFingerprint = null,
+        string? NonTestFingerprint = null);
+    private bool testChanges;
+    private string? nonTestFingerprint;
+    private Dictionary<string, Outcome>? priorTestBaseline;
 
     private readonly string path;
     private readonly string manifestPath;
@@ -49,7 +53,10 @@ internal sealed class OutcomeCache
         var manifest = Path.GetFullPath(options.InputsPath);
         if (Workspace.Contains(root, path) || Workspace.Contains(path, manifest))
             throw new IOException("The outcome cache must be outside the input workspace and separate from the input manifest.");
-        return new OutcomeCache(path, manifest, root, project, testProject, execution);
+        return new OutcomeCache(path, manifest, root, project, testProject, execution)
+        {
+            testChanges = options.TestChanges && !Workspace.Contains(Path.GetDirectoryName(testProject)!, project)
+        };
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
@@ -103,8 +110,9 @@ internal sealed class OutcomeCache
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
             var hashStarted = Stopwatch.GetTimestamp();
+            using var nonTest = testChanges ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
             var current = deferredHashTiming is null
-                ? Fingerprint(snapshot, cancellation)
+                ? Fingerprint(snapshot, cancellation, nonTest: nonTest)
                 : await Task.Run(() =>
                 {
                     var started = Stopwatch.GetTimestamp();
@@ -121,6 +129,7 @@ internal sealed class OutcomeCache
                 $"Outcome cache fingerprint: {Stopwatch.GetElapsedTime(hashStarted).TotalSeconds:F6} s"));
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
+            nonTestFingerprint = nonTest is null ? null : Convert.ToHexString(nonTest.GetHashAndReset());
             fingerprint = current;
             snapshotRoot = snapshot;
             if (captured is not null && !evaluatedProject)
@@ -131,8 +140,13 @@ internal sealed class OutcomeCache
             return;
         }
 
-        if (deferredHashTiming is null && ReadEntry() is { } entry && entry.Fingerprint == fingerprint)
-            previous = entry;
+        if (deferredHashTiming is null && ReadEntry() is { } entry)
+        {
+            if (entry.Fingerprint == fingerprint)
+                previous = entry;
+            else if (nonTestFingerprint is not null && entry.NonTestFingerprint == nonTestFingerprint)
+                priorTestBaseline = entry.Outcomes;
+        }
     }
 
     public bool CanDeferMiss(string snapshot, CancellationToken cancellation)
@@ -240,21 +254,21 @@ internal sealed class OutcomeCache
             recorded[key] = result.Outcome;
     }
 
-    public void Save(RunReport report, CancellationToken cancellation)
+    public RunReport Save(RunReport report, CancellationToken cancellation)
     {
         if (fingerprint is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null ||
             recorded.Count == 0 || report.Mutants.Count(mutant => mutant.Outcome != Outcome.Ignored) != recorded.Count)
-            return;
+            return report;
 
         try
         {
             if (previous is not null && previous.Outcomes.Count == recorded.Count &&
                 recorded.All(row => previous.Outcomes.TryGetValue(row.Key, out var outcome) && outcome == row.Value))
-                return;
+                return report;
             if (!revalidated && Fingerprint(snapshotRoot!, cancellation) != fingerprint)
-                return;
+                return report;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, workspaceFingerprint));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, workspaceFingerprint, nonTestFingerprint));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -276,13 +290,36 @@ internal sealed class OutcomeCache
         catch (Exception ex) when (Unavailable(ex))
         {
             // The completed run is still valid if the optional cache cannot be published.
+            return report;
         }
+        return FilterTestChanges(report, priorTestBaseline);
     }
 
-    private string Fingerprint(string snapshot, CancellationToken cancellation, bool workspaceOnly = false)
+    internal static RunReport FilterTestChanges(RunReport report, Dictionary<string, Outcome>? prior)
+    {
+        if (prior is null || prior.Count != report.Mutants.Count(m => m.Outcome != Outcome.Ignored) ||
+            report.Mutants.Any(m => m.Outcome != Outcome.Ignored && !prior.ContainsKey(m.Id)))
+            return report;
+
+        // Only project the incremental report. The cache keeps the actual full-suite outcome.
+        return report with { Mutants = report.Mutants.Select(m =>
+            m.Outcome == Outcome.NoCoverage && prior[m.Id] == Outcome.NoCoverage
+                ? m with { RawOutcome = m.Outcome, RawDetails = m.Details, Outcome = Outcome.Ignored,
+                    Details = "Removed by since filter" }
+                : m).ToArray() };
+    }
+
+    internal string Fingerprint(string snapshot, CancellationToken cancellation, bool workspaceOnly = false,
+        IncrementalHash? nonTest = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+        var testDirectory = Path.GetFullPath(Path.GetRelativePath(root, Path.GetDirectoryName(testProject)!), snapshot);
+        void Add(string value)
+        {
+            var bytes = SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value));
+            hash.AppendData(bytes);
+            nonTest?.AppendData(bytes);
+        }
 
         void AddTree(string name, string file)
         {
@@ -308,7 +345,13 @@ internal sealed class OutcomeCache
                 Add(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
             var target = new FileInfo(file).LinkTarget;
             Add(target ?? "");
-            hash.AppendData(FileDigest(file));
+            var digest = FileDigest(file);
+            hash.AppendData(digest);
+            // Retain names, modes, links and the rest of the input graph. Only
+            // contents of existing C# files under the test project may vary.
+            if (nonTest is not null && !(target is null && file.EndsWith(".cs", StringComparison.Ordinal) &&
+                Workspace.Contains(testDirectory, file)))
+                nonTest.AppendData(digest);
         }
 
         Add("rmut-outcomes-v2");

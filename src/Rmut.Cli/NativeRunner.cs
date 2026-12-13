@@ -65,9 +65,7 @@ internal static class NativeRunner
             var compilerStopped = await session.TryStopCompilerAsync();
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
-                if (compilerStopped)
-                    session.Save(report, cancellation);
-                return report;
+                return compilerStopped ? session.Save(report, cancellation) : report;
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");

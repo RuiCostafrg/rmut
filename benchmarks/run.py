@@ -307,6 +307,8 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         command = [str(args.rmut), "run", "--project", spec["project"],
                    "--test-project", spec["test_project"], "--json", str(report)]
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
+        if spec.get("test_changes") and not fresh:
+            options = [*options, "--since-filter", "test-changes"]
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
@@ -346,6 +348,21 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         (workspace / spec["test_project"]).parent,
         None,
     )
+
+
+def verified_test_changes(data):
+    # Compare the public report as emitted. Validate coverage and block witnesses
+    # separately against the unfiltered evidence from the exact same execution.
+    filtered = [m for m in data["mutants"] if "rawOutcome" in m or "rawDetails" in m]
+    if len(filtered) != 1:
+        raise ValueError("Expected one raw outcome for the test-only edit")
+    row = filtered[0]
+    if (row["outcome"] != "ignored" or row.get("details") != "Removed by since filter"
+            or row.get("rawOutcome") != "noCoverage"
+            or row.get("rawDetails") != "Full suite passed without reaching the selected edit."):
+        raise ValueError("Invalid test-only coverage evidence")
+    raw = dict(row, outcome=row["rawOutcome"], details=row["rawDetails"])
+    return dict(data, mutants=[raw if m is row else m for m in data["mutants"]])
 
 
 def verify_block_witnesses(mutants):
@@ -388,7 +405,7 @@ def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow
         outcome = records.get(survivor, {})
         if counts == {"killed": 18, "noCoverage": 1, "ignored": 3} and outcome.get("outcome") == "noCoverage":
             return
-        if tool == "stryker" and allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
+        if allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
             "outcome": "ignored", "reason": "Removed by since filter",
         }:
             return
@@ -445,7 +462,15 @@ def run_tool(tool, args, spec, run_dir):
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
             if tool == "rmut" and spec.get("require_attributed_build_tests"):
-                verify_uncovered_against_fresh(result["fresh_differential"])
+                if spec.get("test_changes"):
+                    raw = {tuple(row["identity"]): {"outcome": row["outcome"], "reason": row["reason"]}
+                           for row in sample["raw_mutants"]}
+                    result["raw_fresh_differential"] = differential(fresh_records, raw)
+                    verify_uncovered_against_fresh(result["raw_fresh_differential"])
+                    if any(differential(seed[1], raw).values()):
+                        raise ValueError("Test-only edit changed raw mutation outcomes")
+                else:
+                    verify_uncovered_against_fresh(result["fresh_differential"])
                 result["verified_fresh_survivor"] = True
             elif (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
                 raise ValueError(f"{tool} outcomes differ from fresh execution")
@@ -526,6 +551,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
+            if spec.get("test_changes") and not seed and not fresh:
+                data = verified_test_changes(data)
+                evidence = rmut_records(data, workspace)
+                require_validator_inventory(tool, evidence, spec, allow_no_coverage=True)
+                result["raw_mutants"] = [{"identity": list(key), **value} for key, value in evidence.items()]
             hits = []
             if args.scenario == "incremental":
                 hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
@@ -782,7 +812,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             )
             if not since_skips:
                 require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults,
-                                            allow_since_skip=stock_incremental and not args.measure, fresh=fresh)
+                                            allow_since_skip=(stock_incremental and not args.measure) or
+                                            (tool == "rmut" and "raw_mutants" in result), fresh=fresh)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()
@@ -856,6 +887,7 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--test-changes", action="store_true")
     parser.add_argument("--attributed-compiler", action="store_true")
     parser.add_argument("--xunit-host", action="store_true")
     parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
@@ -879,6 +911,10 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.test_changes:
+        if args.measure or args.scenario != "incremental" or not spec.get("require_attributed_build_tests"):
+            parser.error("--test-changes requires an incremental attributed comparison")
+        spec["test_changes"] = True
     if args.attributed_compiler and not args.xunit_host:
         parser.error("--attributed-compiler requires --xunit-host")
     if args.xunit_host and args.worker_budget != 2:

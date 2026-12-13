@@ -470,15 +470,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cache?.Remember(key, result);
     }
 
-    public void Save(RunReport report, CancellationToken cancellation)
+    public RunReport Save(RunReport report, CancellationToken cancellation)
     {
         if (cache is null)
-            return;
+            return report;
 
         var started = Stopwatch.GetTimestamp();
-        cache.Save(report, cancellation);
+        var saved = cache.Save(report, cancellation);
         log?.Invoke(FormattableString.Invariant(
             $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return saved;
     }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
