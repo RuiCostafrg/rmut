@@ -7,6 +7,40 @@ namespace Rmut.Cli.Tests;
 public sealed class AttributedBuildTests
 {
     [Fact]
+    public void UncoveredRequiresMatchingLiveProbesAndIdenticalTests()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-coverage-check-");
+        try
+        {
+            string target = new('A', 64), other = new('B', 64), third = new('C', 64);
+            ExecutedTest test = new(Guid.NewGuid(), "Suite.Test", "Suite.Test");
+            var control = new HashSet<string> { other };
+            bool Check() => AttributedCoverage.ConfirmUncovered(target, control, root.FullName, [test], [test]);
+
+            Assert.False(Check());
+            root.CreateSubdirectory(Path.Combine(other, "unattributed"));
+            Assert.True(Check());
+            Assert.False(AttributedCoverage.ConfirmUncovered(other, control, root.FullName, [test], [test]));
+            Assert.False(AttributedCoverage.ConfirmUncovered(target, control, root.FullName, [], []));
+            Assert.False(AttributedCoverage.ConfirmUncovered(target, control, root.FullName,
+                [test], [test with { Id = Guid.NewGuid() }]));
+            control.Add(third);
+            Assert.False(Check());
+            root.CreateSubdirectory(Path.Combine(third, "static-initialization"));
+            Assert.True(Check());
+            root.CreateSubdirectory("probe-error");
+            Assert.False(Check());
+            Directory.Delete(Path.Combine(root.FullName, "probe-error"));
+            root.CreateSubdirectory(Path.Combine(target, "unattributed"));
+            Assert.False(Check());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public void ReuseWithAssemblyRequiresAttributionAndExcludesExternalSeeds()
     {
         string[] basic = ["run", "--project", "P.csproj", "--test-project", "T.csproj",

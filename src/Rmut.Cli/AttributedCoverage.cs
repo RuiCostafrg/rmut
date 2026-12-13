@@ -50,10 +50,17 @@ internal static class AttributedCoverage
             public static bool Select(string id)
             {
                 var selected = global::System.Environment.GetEnvironmentVariable("{{selector}}");
-                if (selected is not null)
-                    return selected == id;
-
                 var root = {{JsonSerializer.Serialize(markerPath)}};
+                if (selected is not null)
+                {
+                    if (selected.Length != 65 || selected[0] != '~')
+                        return selected == id;
+                    selected = selected.Substring(1);
+                    foreach (var c in selected)
+                        if (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'F'))
+                            return false;
+                    root += "-verify-" + selected;
+                }
                 try
                 {
                     var name = FindTest();
@@ -69,7 +76,7 @@ internal static class AttributedCoverage
                     try { global::System.IO.Directory.CreateDirectory(global::System.IO.Path.Combine(root, "probe-error")); }
                     catch { global::System.Environment.FailFast("Rmut coverage probe failed."); }
                 }
-                return false;
+                return selected == id;
             }
 
             private static string FindTest()
@@ -193,6 +200,16 @@ internal static class AttributedCoverage
             result.Add(mutant.Name, hits.Select(hit => hit.Name).ToHashSet(StringComparer.Ordinal));
         }
         return result;
+    }
+
+    internal static bool ConfirmUncovered(string id, IReadOnlySet<string> originalHits,
+        string verificationPath, IReadOnlyList<ExecutedTest> baseline, IReadOnlyList<ExecutedTest> observed)
+    {
+        if (originalHits.Count == 0 || originalHits.Contains(id) || baseline.Count == 0 ||
+            !SameTests(observed, baseline))
+            return false;
+        var repeated = ReadHits(verificationPath);
+        return repeated is not null && originalHits.SetEquals(repeated.Keys);
     }
 
     internal static Dictionary<string, IReadOnlyList<ExecutedTest>> AttributeHits(

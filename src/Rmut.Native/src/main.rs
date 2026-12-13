@@ -13,6 +13,7 @@ enum Outcome {
     Killed,
     Ignored,
     Survived,
+    NoCoverage,
     BuildFailed,
     TimedOut,
     RunnerError,
@@ -326,7 +327,10 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 outcome => outcome,
             };
             if sources.all_operators
-                && matches!(result.outcome, Outcome::Killed | Outcome::Survived)
+                && matches!(
+                    result.outcome,
+                    Outcome::Killed | Outcome::Survived | Outcome::NoCoverage
+                )
             {
                 executed.push((mutant.offset, end, mutant.id.clone()));
             }
@@ -359,6 +363,16 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         .iter()
         .filter(|mutant| matches!(mutant.result.outcome, Outcome::Survived))
         .count();
+    let uncovered = report
+        .mutants
+        .iter()
+        .filter(|mutant| matches!(mutant.result.outcome, Outcome::NoCoverage))
+        .count();
+    if uncovered > 0 {
+        host.send(Request::Log {
+            text: format!("Uncovered: {uncovered}."),
+        })?;
+    }
     host.send(Request::Log {
         text: format!(
             "Mutants: {}. Killed: {killed}. Survived: {survived}.",

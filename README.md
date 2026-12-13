@@ -76,7 +76,10 @@ resolved NuGet packages, and the .NET installation. Leave reuse off for time-dep
 network dependencies, or any build or test inputs you cannot enumerate.
 
 Rmut always runs the unmodified baseline and rediscovers mutants. Any change to the input
-fingerprint invalidates all outcomes. Only completed kills and survivors are eligible. Switched outcomes use a separate
+fingerprint invalidates all outcomes. The cache accepts completed kills, survivors and verified uncovered edits.
+Attributed build reuse reports `noCoverage` only when the full control and a
+passing full mutant run record the same nonempty set of hits, both miss the
+edit and both match the original test inventory. Switched outcomes use a separate
 cache fingerprint. A switched run publishes outcomes only when every mutant ran
 in the validated switched build. An unchanged run can reuse the complete set
 after the ordinary baseline passes. An unavailable dependency, an unresolved project reference, or a damaged cache

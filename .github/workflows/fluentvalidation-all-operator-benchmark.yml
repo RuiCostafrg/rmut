@@ -109,14 +109,14 @@ jobs:
           for tool in (stryker, rmut):
               for stage in (tool, tool["seed"], tool["fresh"]):
                   assert stage["exit_code"] == 0 and "error" not in stage, stage.get("error")
-          assert rmut["reused_outcomes"] == 0 and not any(rmut["fresh_differential"].values())
+          assert rmut["reused_outcomes"] == 0 and rmut["verified_fresh_survivor"]
           assert not any(rmut["seed_differential"].values())
           assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
           assert stryker["git_changed_files"] == 1
           diff = pair["differential"]
           assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"]
           [survivor] = diff["outcome_mismatches"]
-          assert survivor["identity"][1] == 1848 and survivor["rmut"]["outcome"] == "survived"
+          assert survivor["identity"][1] == 1848 and survivor["rmut"]["outcome"] == "noCoverage"
           assert survivor["stryker"] == {"outcome": "ignored", "reason": "Removed by since filter"}
           assert sys.argv[2] == "1"
           scope = survivor["identity"][0]
