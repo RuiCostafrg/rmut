@@ -123,7 +123,7 @@ def stryker_records(report, root, project):
     return records
 
 
-def rmut_records(report, root):
+def rmut_records(report, root, *, raw=True):
     if report["baseline"]["outcome"] != "passed" or report.get("error"):
         raise ValueError("Rmut did not complete a passing baseline and mutation run")
     records = {}
@@ -155,7 +155,9 @@ def rmut_records(report, root):
         if len(candidates) != 1:
             raise ValueError(f"Cannot locate Rmut mutant {mutant['id']} in {path}")
         identity = canonical_edit(path, source, candidates[0], original, replacement)
-        unique(records, identity, mutant["outcome"], mutant.get("details"))
+        outcome = mutant.get("rawOutcome", mutant["outcome"]) if raw else mutant["outcome"]
+        reason = mutant.get("rawDetails", mutant.get("details")) if raw else mutant.get("details")
+        unique(records, identity, outcome, reason)
     return records
 
 

@@ -62,3 +62,73 @@ The child cgroup measures peak charged memory, including charged file cache and 
 Incremental comparison uses `--scenario incremental` with a workload manifest that supplies both `stryker_seed_config` / `stryker_config` and `rmut_seed_args` / `rmut_args`. The seed and measured stages reuse the same source and output root per tool. Rmut arguments may reference `{workspace}` and `{run_dir}`. An optional `incremental_patch` relative to the workload manifest is applied after both tools have independently seeded from identical source. The seed Git commit is on branch `benchmark-base`. Incremental timing remains disabled until Rmut exposes verifiable cache reuse.
 
 Keep `environment.json`, `summary.json`, and every `pair.json`, tool log and report for audit. The [baseline log](BASELINE.md) records current evidence.
+
+### Full SmartEnum seeded production edit
+
+`smart-enum-matched` starts with the frozen project. `smart-enum-matched-edit`
+starts clean with the production patch already applied. The latter is the
+edited-clean control.
+
+Use `smart-enum-matched-incremental --scenario incremental` to seed each
+installed tool independently, apply the same production patch once to each
+seeded checkout, then measure the second invocation. Each tool also runs an
+untimed, cache-free control from separately extracted edited inputs. The
+harness checks all 396 edit identities and reported outcomes against the
+other tool and against the changed-source selection applied to each full
+control. Rmut preserves compilation failures outside the changed source and
+marks compile-only successes as ignored, with raw outcome `notRun`. Raw
+outcome parity is required for edits in the changed source. A reported timeout
+backed by an explicit test-host crash stays visible in the raw evidence.
+
+Stryker uses the Disk baseline, a local Git target and two test sessions.
+The harness checks that Stryker loaded its own baseline and detected one
+changed file. The harness independently derives the same path from each
+seeded Git checkout. Rmut uses the same worker limit, with actual switched
+execution counts recorded separately. It enables its opt-in
+`--outcome-cache` and `--cache-inputs` options. Its cache fingerprints the
+entire authored workspace and dependencies. A production source edit
+invalidates cached isolated test outcomes. The harness requires an existing
+seed cache and zero cache hits after the edit. Rmut still runs its baseline,
+switched tests and required compatibility classification. Only completed
+isolated test outcomes are eligible for caching.
+
+The paired configurations explicitly select Stryker coverage analysis
+`off`, disable mutant mixing and bail, and set concurrency to two. The
+workload manifest records the Rmut execution, compiler and compatibility
+options. Both tools share the same two-CPU affinity during the hosted
+benchmark.
+
+Each comparison summary includes per-pair raw and reported outcome agreement
+with stock Stryker. The transition counts include identical outcomes and
+differences for shared edits. Reference, candidate and shared edit counts
+make missing edits visible.
+
+In the original and edited-clean hosted artifacts, all six pairs in each
+scenario matched 298 of 396 raw outcomes and all 396 reported outcomes.
+The seeded trial on `6826841` verified Rmut cache invalidation with zero
+hits and complete raw and reported agreement with its fresh control before
+Rmut adopted changed-source selection. Stryker loaded its own baseline and found one changed file, but reused no
+outcomes. Its since filter reported 275 edits as ignored that its fresh
+control reported as killed (83), survived (191), or timed out (1).
+The seeded comparison failed the outcome gate.
+
+
+The follow-up seeded run on `f4fa753` matched all 396 reported outcomes
+and both independent fresh controls. The eight changed-file mutants ran
+through Rmut's isolated fallback. There were 332 raw `notRun` edits and
+56 required compatibility builds. Neither tool reused an outcome.
+This was one instrumented pair and produced no performance verdict.
+
+Dispatch the matched SmartEnum workflow with workload
+`smart-enum-matched-incremental` and `measure_incremental=true` to run six
+bounded jobs, one per independent pair. Pair 1 is the warmup and the
+remaining five feed the resource gates. Tool order alternates by pair index.
+Each job uploads its seed, fresh control, measured reports and cgroup
+results. The aggregate also records the full elapsed cost of each pair,
+including seeding and controls. It withholds performance verdicts if a
+pair is missing, fails parity, changes outcomes across runs, or differs
+in frozen inputs, tool payloads or required measurement settings.
+
+The prior single-pair step took 81 minutes 31 seconds, from 19:08:59 to
+20:30:30 UTC on 2026-12-03. Six pairs at that pace would exceed the original
+350-minute job limit.

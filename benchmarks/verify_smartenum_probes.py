@@ -26,13 +26,17 @@ def server_activity(tool_log, roslyn_log):
     for line in roslyn_log.open(errors="replace"):
         if "Attempting to create process" in line and f"-pipename:{pipe}" in line:
             requests["start_attempts"] += 1
-        client = re.search(r"\bID=MSBuild (\d+) ", line)
+        client = re.search(r"\bID=(MSBuild|csc) (\d+) ", line)
         if not client:
             continue
         if f"Named pipe '{pipe}' connected" in line:
-            compiler_clients.add(client[1])
-        if client[1] in compiler_clients and "server - server processed compilation" in line:
+            compiler_clients.add(client.groups())
+        if client.groups() not in compiler_clients:
+            continue
+        if ((client[1] == "MSBuild" and "server - server processed compilation" in line)
+                or (client[1] == "csc" and "Server compilation completed: Completed" in line)):
             requests["processed"] += 1
+            requests[client[1]] += 1
     return dict(requests)
 
 

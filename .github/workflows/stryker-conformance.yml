@@ -159,6 +159,26 @@ jobs:
               if not pair["equivalent"]:
                   print("::warning::Reported outcomes or inventories differ. See pair.json.")
           PYCODE
+      - name: Verify SmartEnum block candidate evidence
+        if: matrix.workload == 'smart-enum'
+        run: |
+          evidence="$RUNNER_TEMP/result/smart-enum-evidence.json"
+          python3 -B benchmarks/smart_enum_evidence.py "$RUNNER_TEMP/result/pair-01" > "$evidence"
+          python3 - "$evidence" <<'PYCODE'
+          import json
+          import sys
+
+          with open(sys.argv[1]) as stream:
+              evidence = json.load(stream)
+          assert evidence["raw_mutants"] == 396
+          candidates = set(evidence["diagnostic_block_candidates"])
+          corroborated = {row["rmut_edit"]["id"] for row in evidence["outcome_differences"]
+                          if row["stryker"]["reason"] == "Removed by block already covered filter"}
+          assert len(candidates) == 93 and candidates <= corroborated, candidates - corroborated
+          assert set(evidence["reported_ignores"]) == candidates
+          assert not evidence["reported_unfinished"], evidence["reported_unfinished"]
+          assert not evidence["remaining_outcome_differences"], evidence["remaining_outcome_differences"]
+          PYCODE
       - name: Save comparison evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -2,12 +2,15 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace Rmut.Cli;
 
+internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath);
+
 internal enum BaselineBuildMode { Default, SeparateRestore }
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
     BaselineBuildMode BaselineBuild = BaselineBuildMode.Default, bool ReplayCompiler = false,
-    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false, bool UseBlockProbeCompilerServer = false)
+    bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false, bool UseBlockProbeCompilerServer = false,
+    bool IgnoreBlocks = false, bool StrykerCompatibility = false, OutcomeCacheOptions? OutcomeCache = null, string? ChangedSourceList = null)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -18,7 +21,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--switched-workers" or "--switched-compiler" or "--switched-baseline-build" or "--discovery" or "--block-probes" or "--fresh-build") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--switched-workers" or "--switched-compiler" or "--switched-baseline-build" or "--discovery" or "--block-probes" or "--fresh-build" or "--compatibility" or "--outcome-cache" or "--cache-inputs" or "--changed-source-list") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -42,7 +45,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var blockProbes = paths.GetValueOrDefault("--block-probes", "off");
-        if (blockProbes is not ("off" or "compile" or "compile-private-server") || (blockProbes != "off" && discovery != "stryker"))
+        if (blockProbes is not ("off" or "compile" or "compile-private-server" or "ignore" or "ignore-private-server") || (blockProbes != "off" && discovery != "stryker"))
             return false;
 
         if (execution == "switched-incremental" && assembly is null)
@@ -71,10 +74,24 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         if (freshBuild is not ("clean" or "incremental" or "incremental-private-server"))
             return false;
 
+        var compatibility = paths.GetValueOrDefault("--compatibility", "off");
+        if (compatibility is not ("off" or "stryker") || (compatibility == "stryker" && discovery != "stryker"))
+            return false;
+
+        var cache = paths.GetValueOrDefault("--outcome-cache");
+        var inputs = paths.GetValueOrDefault("--cache-inputs");
+        if ((cache is null) != (inputs is null))
+            return false;
+
+        var changedSources = paths.GetValueOrDefault("--changed-source-list");
+        if (changedSources is not null && (compatibility != "stryker" || blockProbes is not ("ignore" or "ignore-private-server")))
+            return false;
+
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,
             execution == "switched-incremental", workers == "2" ? 2 : 1, compiler != "standalone", baselineBuild.Value, compiler == "private-server-replay",
             discovery == "stryker", blockProbes != "off", freshBuild != "clean", freshBuild == "incremental-private-server",
-            blockProbes == "compile-private-server");
+            blockProbes is "compile-private-server" or "ignore-private-server", blockProbes is "ignore" or "ignore-private-server",
+            compatibility == "stryker", cache is null ? null : new OutcomeCacheOptions(cache, inputs!), changedSources);
         return true;
     }
 }

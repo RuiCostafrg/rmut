@@ -160,6 +160,7 @@ def main():
         reuse_workdirs = set(reuse_paths)
         reuse_compiler_calls = Counter()
         reuse_build_traces = []
+        snapshot_builds_without_restore = 0
         reuse_build_seconds = []
         clean_build_seconds = []
         clean_compiler_calls = Counter()
@@ -177,6 +178,7 @@ def main():
                     phase += " switched preparation or block probe"
                 if phase == "build" and child["cwd"] in reuse_workdirs:
                     reuse_build_traces.append(child)
+                    snapshot_builds_without_restore += "--no-restore" in arguments
                     reuse_compiler_server.update(child.get("compiler_server") or {})
                 if phase == "build" and child["cwd"] in reuse_workdirs and child["exit_code"] == 0:
                     calls = child.get("compiler_calls")
@@ -187,10 +189,11 @@ def main():
                 phase_child_seconds[phase] += child["finished"] - child["started"]
         # The first build seeds the snapshot. The serial IPC loop reports
         # each attempted mutant after its SDK build and test finish.
-        reuse_results = re.findall(r"^Fresh incremental (?:build|test) (used|retried clean):", log, re.M)
+        reuse_results = re.findall(
+            r"^Fresh incremental (?:build|test) (used:|retried clean:|rejected by the compiler\.)", log, re.M)
         if len(reuse_build_traces) == len(reuse_results) + 1:
             accepted_server_builds = sum(
-                result == "used" and (build.get("compiler_server") or {}).get("processed", 0) > 0
+                result == "used:" and (build.get("compiler_server") or {}).get("processed", 0) > 0
                 for build, result in zip(reuse_build_traces[1:], reuse_results)
             )
 
@@ -248,6 +251,9 @@ def main():
             "captured_source_discovery_rejection": next((line for line in log.splitlines()
                                                         if line.startswith("Captured source discovery skipped.")), None),
             "block_probe_builds": sum(line.startswith("Block probe ") for line in log.splitlines()),
+            "fresh_snapshot_builds_without_restore": snapshot_builds_without_restore,
+            "fresh_snapshot_compiler_rejections": log.splitlines().count(
+                "Fresh incremental build rejected by the compiler."),
             "phase_invocations": phase_counts,
             "phase_child_seconds_sum_includes_overlap": {
                 phase: round(seconds, 3) for phase, seconds in phase_child_seconds.items()
