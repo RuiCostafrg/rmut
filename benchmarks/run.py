@@ -332,15 +332,18 @@ def switched_count(log, mutants, minimum):
     return len(switches)
 
 
-def verify_snapshot_route(log):
+def verify_snapshot_route(log, expected_downstream=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
     clients = re.findall(r"^Incremental phase persistent compiler client: ([0-9]+) calls,", log, re.M)
+    downstream = re.findall(r"^Incremental phase verified downstream replay: ([0-9]+) calls,", log, re.M)
+    if downstream != ([str(expected_downstream)] if expected_downstream else []):
+        raise ValueError("Unexpected number of verified downstream compiler replays")
     classified = re.findall(
         r"^Incremental phase (?:verified block probe replay|verified compiler replay|compiler replay rejection): ([0-9]+) calls,",
         log, re.M)
     if (len(clients) != 1 or not classified or int(clients[0]) == 0
-            or int(clients[0]) != sum(map(int, classified))
+            or int(clients[0]) != sum(map(int, classified)) + expected_downstream
             or "Incremental phase compiler replay fallback:" in log):
         raise ValueError("Expected every isolated compiler replay to use the persistent client without fallback")
     return int(clients[0])
@@ -396,7 +399,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     and "[" in line for line in log.splitlines()
                 )
                 if scoped and spec.get("require_captured_snapshot"):
-                    result["persistent_compilations"] = verify_snapshot_route(log)
+                    result["persistent_compilations"] = verify_snapshot_route(
+                        log, spec.get("expected_downstream_replays", 0))
                 if not result["required_classification_builds"]:
                     raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:

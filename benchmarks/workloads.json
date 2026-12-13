@@ -188,6 +188,7 @@
   "smart-enum-matched-incremental": {
     "minimum_full_run_switches": 223,
     "require_captured_snapshot": true,
+    "expected_downstream_replays": 11,
     "repository": "https://github.com/ardalis/SmartEnum.git",
     "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
     "project": "src/SmartEnum/SmartEnum.csproj",

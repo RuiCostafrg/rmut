@@ -39,6 +39,10 @@ internal sealed class CompilerReplay : IDisposable
             target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestReferences"),
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                new XElement("WriteLinesToFile", new XAttribute("File", TestPlanPath),
+                    new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true")),
+                new XElement("WriteLinesToFile", new XAttribute("File", TestIntermediatePath),
+                    new XAttribute("Lines", "@(IntermediateAssembly->'%(FullPath)')"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", TestDirectoryPath),
                     new XAttribute("Lines", "$(TargetDir)"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", Path.Combine(capture.FullName, "test-references.txt")),
@@ -65,6 +69,8 @@ internal sealed class CompilerReplay : IDisposable
 
     private string? FreshTestProject { get; }
     private string IntermediatePath => Path.Combine(capture.FullName, "intermediate.txt");
+    private string TestPlanPath => Path.Combine(capture.FullName, "test-arguments.txt");
+    private string TestIntermediatePath => Path.Combine(capture.FullName, "test-intermediate.txt");
     private string TestDirectoryPath => Path.Combine(capture.FullName, "test-directory.txt");
 
     public (string Intermediate, string Target)? ReadFreshOutputs()
@@ -96,9 +102,7 @@ internal sealed class CompilerReplay : IDisposable
         var reference = Path.Combine(Path.GetDirectoryName(intermediate)!, "refint", Path.GetFileName(intermediate));
         if (!HasOutput(arguments, "/out:", directory, intermediate) ||
             !HasOutput(arguments, "/refout:", directory, reference) || !File.Exists(reference) ||
-            arguments.Any(arg => arg.StartsWith('@') ||
-                new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
-                    .Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))))
+            HasUnsupportedOutputs(arguments))
             return null;
 
         var publicReference = Path.Combine(Path.GetDirectoryName(intermediate)!, "ref", Path.GetFileName(intermediate));
@@ -115,37 +119,90 @@ internal sealed class CompilerReplay : IDisposable
             return null;
 
         return new FreshCompilation(directory, intermediate, reference, referenceBytes, arguments,
-            discovery.Skip(4).ToHashSet(StringComparer.Ordinal));
+            discovery.Skip(4).ToHashSet(StringComparer.Ordinal), ReadDownstream(publicReference));
+    }
+
+    private static bool HasUnsupportedOutputs(IEnumerable<string> arguments) =>
+        arguments.Any(arg => arg.StartsWith('@') ||
+            new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
+                .Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)));
+
+    private DownstreamCompilation? ReadDownstream(string publicReference)
+    {
+        if (FreshTestProject is null || !File.Exists(TestPlanPath) || !File.Exists(TestIntermediatePath) ||
+            File.ReadAllLines(TestIntermediatePath) is not [var assembly] || !Path.IsPathFullyQualified(assembly))
+            return null;
+
+        var directory = Path.GetDirectoryName(FreshTestProject)!;
+        var reference = Path.Combine(Path.GetDirectoryName(assembly)!, "refint", Path.GetFileName(assembly));
+        var arguments = File.ReadAllLines(TestPlanPath);
+        if (!Workspace.Contains(Path.Combine(directory, "obj"), assembly) ||
+            !HasOutput(arguments, "/out:", directory, assembly) ||
+            !HasOutput(arguments, "/refout:", directory, reference) ||
+            !File.Exists(assembly) || !File.Exists(reference) ||
+            arguments.Count(arg => arg.StartsWith("/reference:", StringComparison.OrdinalIgnoreCase) &&
+                arg["/reference:".Length..].Trim('"') == publicReference) != 1 ||
+            HasUnsupportedOutputs(arguments))
+            return null;
+
+        return new DownstreamCompilation(directory, publicReference, assembly, reference,
+            File.ReadAllBytes(reference), arguments);
+    }
+
+    internal sealed record DownstreamCompilation(string Directory, string ProductionReference, string Assembly,
+        string Reference, byte[] BaselineReference, string[] Arguments)
+    {
+        public async Task<bool> VerifyAsync(CompilerServer server, byte[] changedReference,
+            TimeSpan timeout, CancellationToken cancellation)
+        {
+            // Operate only in the disposable snapshot. Recompile tests with their original
+            // analyzers and generators, requiring both fresh outputs and the same test API.
+            File.Delete(Assembly);
+            File.Delete(Reference);
+            File.Delete(ProductionReference);
+            await File.WriteAllBytesAsync(ProductionReference, changedReference, cancellation);
+            var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
+                rejectFrameworkTypeConflicts: false);
+            return build.ExitCode == 0 && !build.TimedOut && File.Exists(Assembly) && File.Exists(Reference) &&
+                changedReference.AsSpan().SequenceEqual(File.ReadAllBytes(ProductionReference)) &&
+                BaselineReference.AsSpan().SequenceEqual(File.ReadAllBytes(Reference));
+        }
     }
 
     internal sealed record FreshCompilation(string Directory, string Assembly, string Reference, byte[] BaselineReference,
-        string[] Arguments, HashSet<string> Sources)
+        string[] Arguments, HashSet<string> Sources, DownstreamCompilation? Downstream)
     {
-        public async Task<RunResult?> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
-            CancellationToken cancellation, bool rejectFrameworkTypeConflicts)
+        public async Task<(RunResult? Result, bool RecompiledTests)> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
+            CancellationToken cancellation, bool rejectFrameworkTypeConflicts, bool checkDownstream)
         {
             if (!Sources.Contains(source))
-                return null;
+                return (null, false);
 
             File.Delete(Reference);
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
                 rejectFrameworkTypeConflicts);
             if (build.TimedOut)
-                return null;
+                return (null, false);
 
             var emittedAssembly = File.Exists(Assembly);
             var emittedReference = File.Exists(Reference);
-            if (build.ExitCode == 0 && emittedAssembly && emittedReference &&
-                BaselineReference.AsSpan().SequenceEqual(File.ReadAllBytes(Reference)))
-                return new RunResult(Outcome.Passed);
+            if (build.ExitCode == 0 && emittedAssembly && emittedReference)
+            {
+                var current = File.ReadAllBytes(Reference);
+                if (BaselineReference.AsSpan().SequenceEqual(current))
+                    return (new RunResult(Outcome.Passed), false);
+                if (checkDownstream && Downstream is not null &&
+                    await Downstream.VerifyAsync(server, current, timeout, cancellation))
+                    return (new RunResult(Outcome.Passed), true);
+            }
 
             // A source error in the production compile prevents the test project from building.
             // Missing inputs, tool failures, and unfamiliar diagnostics need the full build.
             if (build.ExitCode == 1 && !emittedAssembly && !emittedReference &&
                 ReportsSourceErrors(build.Diagnostics, source))
-                return new RunResult(Outcome.BuildFailed, build.Diagnostics);
+                return (new RunResult(Outcome.BuildFailed, build.Diagnostics), false);
 
-            return null;
+            return (null, false);
         }
 
         private bool ReportsSourceErrors(string diagnostics, string source)
@@ -347,9 +404,7 @@ internal sealed class CompilerReplay : IDisposable
         var destination = Path.Combine(testDirectory, stem + ".dll");
         Rejection = "The captured compiler inputs or outputs are outside the supported layout.";
         var arguments = await File.ReadAllLinesAsync(PlanPath, cancellation);
-        if (arguments.Any(arg => arg.StartsWith('@') ||
-                new[] { "/generatedfilesout:", "/doc:", "/errorlog:", "/pdb:" }
-                    .Any(prefix => arg.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) ||
+        if (HasUnsupportedOutputs(arguments) ||
             arguments.Where(arg => arg.StartsWith("/analyzer:", StringComparison.OrdinalIgnoreCase))
                 .Any(arg => !server.IsSdkAnalyzer(Path.GetFullPath(arg["/analyzer:".Length..].Trim('"'), directory))) ||
             !HasOutput(arguments, "/out:", directory, assembly) || !HasOutput(arguments, "/refout:", directory, reference) ||

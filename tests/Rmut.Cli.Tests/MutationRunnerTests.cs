@@ -375,7 +375,7 @@ public sealed class MutationRunnerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task CompileOnlyBuildChecksTestsAfterProductionReferenceChanges(bool preferMsbuild)
+    public async Task CompileOnlyBuildChecksTestsAfterProductionReferenceChanges(bool checkDownstream)
     {
         const string baseline = "public static class Calculator { public static int Tested() => 5; }";
         const string renamed = "public static class Calculator { public static int Renamed() => 5; }";
@@ -389,14 +389,16 @@ public sealed class MutationRunnerTests
         Assert.Equal(Outcome.Passed,
             (await session.EvaluateMutantAsync(index, baseline, default, compileOnly: true)).Outcome);
         Assert.Equal("Fresh compile-only classification reused the verified test reference.", session.FreshBuildDiagnostic);
-        if (preferMsbuild)
+        if (checkDownstream)
         {
-            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, baseline, default,
-                compileOnly: true, preferMsbuild: true)).Outcome);
-            Assert.StartsWith("Fresh incremental build used:", session.FreshBuildDiagnostic);
+            var changed = baseline.Replace("public static int", "public const int Extra = 0; public static int");
+            Assert.Equal(Outcome.Passed, (await session.EvaluateMutantAsync(index, changed, default,
+                compileOnly: true, checkDownstream: true)).Outcome);
+            Assert.Equal("Fresh compile-only classification recompiled tests against the changed reference.",
+                session.FreshBuildDiagnostic);
         }
         var result = await session.EvaluateMutantAsync(index, renamed, default, compileOnly: true,
-            preferMsbuild: preferMsbuild);
+            checkDownstream: checkDownstream);
 
         Assert.Equal(Outcome.BuildFailed, result.Outcome);
         Assert.Contains("CalculatorTests.cs", result.Details);
