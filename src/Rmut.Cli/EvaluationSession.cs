@@ -1304,6 +1304,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
         }
+        // The private NUnit compiler lives for only two builds.
+        if (discovery is not null && environment is not null &&
+            Environment.GetEnvironmentVariable("DOTNET_TieredPGO") is null &&
+            Environment.GetEnvironmentVariable("COMPlus_TieredPGO") is null)
+        {
+            environment["DOTNET_TieredPGO"] = "0";
+            log?.Invoke("Private NUnit baseline build dynamic PGO disabled.");
+        }
         if (discovery is not null && environment is not null &&
             CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
         {
