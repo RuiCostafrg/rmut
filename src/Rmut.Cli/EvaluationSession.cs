@@ -466,8 +466,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var privateTest = workspace.Map(testProject);
             var compiler = freshCompilerServer;
             var resetStarted = Stopwatch.GetTimestamp();
-            var reset = snapshot.Reset(root, cancellation);
+            var reset = snapshot.Reset(root, cancellation, compileOnly);
             RecordPhase("snapshot reset", resetStarted);
+            if (snapshot.UsedVerifiedReset)
+                RecordPhase("verified compile reset", resetStarted);
             if (!reset)
             {
                 FreshBuildDiagnostic = "Fresh incremental build skipped: authored inputs changed.";
@@ -505,6 +507,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
+                    snapshot.MarkCompilerComplete();
                     if (forProbe)
                     {
                         RecordPhase("verified block probe replay", replayStarted);

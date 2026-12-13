@@ -89,11 +89,39 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
     public bool DependenciesMatch() => dependencies.All(input => File.Exists(input.Path)
         && input.Hash.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(input.Path))));
 
-    public bool Reset(string root, CancellationToken cancellation)
+    private CompileReset? compileReset;
+    private bool previousWasCompiler;
+    private bool resetUnsupported;
+
+    public bool UsedVerifiedReset { get; private set; }
+
+    public void MarkCompilerComplete() => previousWasCompiler = true;
+
+    public bool Reset(string root, CancellationToken cancellation, bool compileOnly = false)
     {
+        UsedVerifiedReset = false;
         if (!inputHash.AsSpan().SequenceEqual(Fingerprint(root, cancellation)))
             return false;
 
+        var eligible = previousWasCompiler && compileOnly && OperatingSystem.IsLinux() && !resetUnsupported;
+        previousWasCompiler = false;
+        if (eligible)
+        {
+            try
+            {
+                compileReset ??= new CompileReset(snapshot.Root, cancellation);
+                if (compileReset.TryRestore(workspace.Root, cancellation))
+                {
+                    UsedVerifiedReset = true;
+                    File.Delete(intermediateAssembly);
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException)
+            {
+                resetUnsupported = true;
+            }
+        }
         using var copy = new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true);
         workspace.RestoreSnapshot(copy);
         File.Delete(intermediateAssembly);
