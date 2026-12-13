@@ -9,6 +9,38 @@ internal sealed record ExecutedTest(Guid Id, string DisplayName, string? FilterN
 
 internal static class AttributedCoverage
 {
+    internal sealed record TestBuild(string Assembly, string Intermediate, string Reference, byte[] OriginalReference)
+    {
+        internal static async Task<TestBuild?> CaptureAsync(string project, string assembly, CancellationToken cancellation)
+        {
+            var directory = Path.GetDirectoryName(project)!;
+            var bin = Path.Combine(directory, "bin");
+            if (!Workspace.Contains(bin, assembly) || !File.Exists(assembly))
+                return null;
+            var intermediate = Path.Combine(directory, "obj", Path.GetRelativePath(bin, assembly));
+            var reference = Path.Combine(Path.GetDirectoryName(intermediate)!, "ref", Path.GetFileName(assembly));
+            if (!File.Exists(intermediate) || !File.Exists(reference))
+                return null;
+            return new TestBuild(assembly, intermediate, reference, await File.ReadAllBytesAsync(reference, cancellation));
+        }
+
+        internal async Task<bool> VerifyAsync(string production, string selector, CancellationToken cancellation)
+        {
+            var dependency = Path.Combine(Path.GetDirectoryName(Assembly)!, Path.GetFileName(production));
+            if (!File.Exists(production) || !File.Exists(Assembly) || !File.Exists(dependency) ||
+                !File.Exists(Intermediate) || !File.Exists(Reference))
+                return false;
+            var switched = await File.ReadAllBytesAsync(production, cancellation);
+            var copied = await File.ReadAllBytesAsync(dependency, cancellation);
+            var tests = await File.ReadAllBytesAsync(Assembly, cancellation);
+            var compiled = await File.ReadAllBytesAsync(Intermediate, cancellation);
+            var reference = await File.ReadAllBytesAsync(Reference, cancellation);
+            return switched.AsSpan().IndexOf(Encoding.Unicode.GetBytes(selector)) >= 0 &&
+                switched.AsSpan().SequenceEqual(copied) && tests.AsSpan().SequenceEqual(compiled) &&
+                OriginalReference.AsSpan().SequenceEqual(reference);
+        }
+    }
+
     internal static string ProbeSource(string selector, string markerPath, string testAssembly) => $$"""
 
         internal static class {{selector}}_Probe

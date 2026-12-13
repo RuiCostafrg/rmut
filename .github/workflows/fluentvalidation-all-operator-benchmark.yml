@@ -2,6 +2,11 @@ name: FluentValidation all-operator RegexValidator benchmark
 
 on:
   workflow_dispatch:
+    inputs:
+      full_trial:
+        description: Run the full suite with two workers for clean, production and test-only edits
+        type: boolean
+        default: false
   push:
     branches: [bench/fluentvalidation-incremental-module]
     paths:
@@ -19,22 +24,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, incremental]
-        scope: [scoped, full]
-        workers: [1]
-        include:
-          - scenario: test-only
-            scope: full
-            workers: 1
-          - scenario: clean
-            scope: full
+        scenario: [clean, incremental, test-only]
+        scope: ${{ fromJSON(inputs.full_trial && '["full"]' || '["scoped","full"]') }}
+        workers: ${{ fromJSON(inputs.full_trial && '[2]' || '[1,2]') }}
+        exclude:
+          - scope: scoped
             workers: 2
-          - scenario: incremental
-            scope: full
-            workers: 2
-          - scenario: test-only
-            scope: full
-            workers: 2
+          - scope: scoped
+            scenario: test-only
     env:
       SCENARIO: ${{ matrix.scenario }}
       TEST_SCOPE: ${{ matrix.scope }}

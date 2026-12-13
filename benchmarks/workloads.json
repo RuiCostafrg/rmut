@@ -895,7 +895,11 @@
       "--coverage",
       "attributed",
       "--switched-assembly-launch",
-      "direct"
+      "direct",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-project-compiler",
+      "single-node"
     ],
     "stryker_config": {
       "mutate": [
@@ -906,6 +910,7 @@
     },
     "verify_all_operators": true,
     "verify_coverage_attribution": true,
+    "require_attributed_build_tests": 927,
     "verify_direct_assembly_launch": true
   },
   "incremental-fluentvalidation-regex-all-scoped": {
@@ -1026,7 +1031,11 @@
       "--coverage",
       "attributed",
       "--switched-assembly-launch",
-      "direct"
+      "direct",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-project-compiler",
+      "single-node"
     ],
     "stryker_config": {
       "mutate": [
@@ -1096,10 +1105,15 @@
       "--coverage",
       "attributed",
       "--switched-assembly-launch",
-      "direct"
+      "direct",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-project-compiler",
+      "single-node"
     ],
     "verify_all_operators": true,
     "verify_coverage_attribution": true,
+    "require_attributed_build_tests": 927,
     "verify_direct_assembly_launch": true
   }
 }

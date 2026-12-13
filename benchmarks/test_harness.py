@@ -1,13 +1,52 @@
 import hashlib
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, project_overlap_seconds, summarize, verify_clean_discovery, verify_edited_discovery
+from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery, verify_edited_discovery
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_attributed_rebuild_requires_one_verified_suite(self):
+        node = "MSBuild limited to one build node."
+        build = "Switched build: 1.0 s"
+        inventory = "Reused attributed build matched 927 original project tests."
+        log = [node, node, build, inventory]
+        verify_attributed_build(log, 927)
+        for invalid in (log[:-1], log[1:], log + [build], log + [inventory], log[:-1] + [inventory.replace("927", "1")]):
+            with self.subTest(log=invalid), self.assertRaises(ValueError):
+                verify_attributed_build(invalid, 927)
+
+    def test_incremental_attributed_build_checks_partial_hits(self):
+        args = SimpleNamespace(scenario="incremental", timeout=1, measure=False)
+        spec = {"require_attributed_build_tests": 927}
+        mutants = [{"id": letter * 64, "outcome": outcome}
+                   for letter, outcome in zip("ABC", ("killed", "survived", "ignored"))]
+        partial = "Reused outcome " + mutants[0]["id"] + "\n"
+        complete = partial + "Reused outcome " + mutants[1]["id"] + "\n"
+        build = ("MSBuild limited to one build node.\n" * 2 + "Switched build: 1.0 s\n"
+                 "Reused attributed build matched 927 original project tests.\n")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            report = root / "report.json"
+            report.write_text(json.dumps({"mutants": mutants}))
+            with patch("run.tool_command", return_value=([], root, report)), \
+                    patch("run.execute", return_value={"exit_code": 0}), \
+                    patch("run.rmut_records", return_value={("file",): {"outcome": "killed"}}):
+                for log, valid in ((partial, False), (partial + build, True), (complete, True),
+                                   (partial + build.replace("927", "1"), False)):
+                    with self.subTest(log=log):
+                        (root / "tool.log").write_text(log)
+                        result, _ = invoke("rmut", args, spec, root, root)
+                        if valid:
+                            self.assertNotIn("error", result)
+                        else:
+                            self.assertIn("Expected one attributed rebuild", result["error"])
+
     def test_edited_discovery_only_for_a_restored_seed(self):
         reused = "Reused edited baseline discovery and test attribution."
         verify_edited_discovery([reused], True)
