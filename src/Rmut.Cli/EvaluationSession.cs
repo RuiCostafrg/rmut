@@ -62,6 +62,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private bool initializeBlockProbeCompiler;
     private CompilerServer? blockProbeCompiler;
     private byte[]? blockProbeInputs;
+    public string? BaselineCompilerPipe => compilerServer?.PipeName;
     public string? BlockProbeCompilerPipe => blockProbeCompiler?.PipeName;
     private readonly bool ignoreBlocks;
     private readonly bool strykerCompatibility;
@@ -274,7 +275,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return;
 
             blockProbeInputs = FreshBuildSnapshot.Fingerprint(root, cancellation);
-            blockProbeCompiler = sdk;
+            if (changedSources is not null && useFreshCompilerServer && compilerServer is { } warm &&
+                outcomeInputs is { } inputs && warm.CanReuseForProbes(sdk, blockProbeInputs, inputs.Root, cancellation))
+            {
+                // Transfer ownership only. Every probe still compiles in its own restored workspace.
+                blockProbeCompiler = warm;
+                compilerServer = null;
+            }
+            else
+                blockProbeCompiler = sdk;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
             or XmlException or ArgumentException)
@@ -650,6 +659,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (false, null);
             }
         }
+        if (skipRestore && replayed != false && compilerServer is not null &&
+            changedSources is not null && outcomeInputs is not null && initializeBlockProbeCompiler &&
+            useFreshCompilerServer && initializeFreshBuild)
+        {
+            await InitializeBlockProbeCompilerAsync(cancellation);
+            initializeBlockProbeCompiler = blockProbeCompiler is null;
+        }
         if (skipRestore)
             await StopCompilerServerAsync();
         if (replayed == false)
@@ -858,6 +874,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDUSESERVER"] = "0",
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
+        if (environment is not null && changedSources is not null && useFreshCompilerServer)
+        {
+            arguments = [.. arguments, "-maxcpucount:1"];
+            if (Environment.GetEnvironmentVariable("DOTNET_GCHeapCount") is null &&
+                Environment.GetEnvironmentVariable("COMPlus_GCHeapCount") is null)
+                environment["DOTNET_GCHeapCount"] = "1";
+        }
         var directory = Path.GetDirectoryName(testProject)!;
         if (mode == BaselineBuildMode.SeparateRestore && server is not null)
         {
