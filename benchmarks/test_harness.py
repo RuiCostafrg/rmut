@@ -14,6 +14,11 @@ class ProjectOverlapTests(unittest.TestCase):
         verify_clean_discovery([query, reuse], "clean")
         captured = "Captured clean project sources and targets during baseline compilation."
         verify_clean_discovery([captured, reuse], "clean", captured=True)
+        inventory = "Switched NUnit control verified against the original project inventory."
+        verify_clean_discovery([captured, reuse, inventory], "clean", captured=True, inventory=True)
+        for log in ([captured, reuse], [captured, reuse, inventory, inventory], [query, reuse, inventory]):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_clean_discovery(log, "clean", captured=True, inventory=True)
         for log in ([query, reuse], [captured], [captured, captured, reuse], [captured, query, reuse]):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 verify_clean_discovery(log, "clean", captured=True)
