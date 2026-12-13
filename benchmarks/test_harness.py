@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery
+from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery, verify_edited_discovery
 
 
 class ProjectOverlapTests(unittest.TestCase):
@@ -47,10 +47,28 @@ class ProjectOverlapTests(unittest.TestCase):
                         else:
                             self.assertIn("Expected one attributed rebuild", result["error"])
 
+    def test_edited_discovery_only_for_a_restored_seed(self):
+        reused = "Reused edited baseline discovery and test attribution."
+        verify_edited_discovery([reused], True)
+        verify_edited_discovery([], False)
+        for log, restored in (([], True), ([reused], False), ([reused, reused], True)):
+            with self.subTest(log=log, restored=restored), self.assertRaises(ValueError):
+                verify_edited_discovery(log, restored)
+
     def test_clean_discovery_requires_both_evaluation_and_reuse(self):
         query = "Resolved clean test target alongside production discovery."
         reuse = "Reused evaluated test target for switched project."
         verify_clean_discovery([query, reuse], "clean")
+        captured = "Captured clean project sources and targets during baseline compilation."
+        verify_clean_discovery([captured, reuse], "clean", captured=True)
+        inventory = "Switched NUnit control verified against the original project inventory."
+        verify_clean_discovery([captured, reuse, inventory], "clean", captured=True, inventory=True)
+        for log in ([captured, reuse], [captured, reuse, inventory, inventory], [query, reuse, inventory]):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_clean_discovery(log, "clean", captured=True, inventory=True)
+        for log in ([query, reuse], [captured], [captured, captured, reuse], [captured, query, reuse]):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_clean_discovery(log, "clean", captured=True)
         for log in ([query], [reuse], [query, query, reuse], [query, reuse, reuse]):
             with self.subTest(log=log), self.assertRaises(ValueError):
                 verify_clean_discovery(log, "clean")

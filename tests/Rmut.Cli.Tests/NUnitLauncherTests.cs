@@ -6,6 +6,36 @@ namespace Rmut.Cli.Tests;
 
 public sealed class NUnitLauncherTests
 {
+    [Theory]
+    [InlineData("Tests.dll")]
+    [InlineData("Tests.deps.json")]
+    [InlineData("Tests.runtimeconfig.json")]
+    [InlineData("nunit.framework.dll")]
+    public async Task OriginalControlRequiresUnchangedTestInputs(string changed)
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-inventory-");
+        try
+        {
+            var target = Path.Combine(root.FullName, "Tests.dll");
+            foreach (var name in new[] { "Tests.dll", "Tests.deps.json", "Tests.runtimeconfig.json", "nunit.framework.dll" })
+                File.WriteAllText(Path.Combine(root.FullName, name), name);
+            var before = await NUnitLauncher.TestFingerprintAsync(target, default);
+            Assert.NotNull(before);
+            Assert.Equal(before, await NUnitLauncher.TestFingerprintAsync(target, default));
+            var path = Path.Combine(root.FullName, changed);
+            File.WriteAllText(path, "changed");
+            Assert.NotEqual(before, await NUnitLauncher.TestFingerprintAsync(target, default));
+            File.Delete(path);
+            Assert.Null(await NUnitLauncher.TestFingerprintAsync(target, default));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                NUnitLauncher.TestFingerprintAsync(target, new CancellationToken(true)));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
     private static readonly ExecutedTest[] Control =
     [
         new(Guid.NewGuid(), "Adds(3,4)", null, "Sample.Math.Adds(3,4)"),

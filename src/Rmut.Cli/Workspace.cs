@@ -36,6 +36,13 @@ internal sealed class Workspace : IDisposable
         }
     }
 
+    public void RestoreCleanInputs(CancellationToken cancellation)
+    {
+        // RestoreSnapshot consumes its argument. Discovery still needs SourceRoot.
+        using var copy = new Workspace(SourceRoot, cancellation);
+        RestoreSnapshot(copy);
+    }
+
     public void RestoreSnapshot(Workspace snapshot)
     {
         Directory.Delete(Root, recursive: true);
