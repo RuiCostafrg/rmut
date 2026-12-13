@@ -1,0 +1,50 @@
+using Rmut.Cli;
+using Xunit;
+
+namespace Rmut.Cli.Tests;
+
+public sealed class XunitLauncherTests
+{
+    [Fact]
+    public void RequiresExplicitAttributedTwoWorkerExecution()
+    {
+        string[] basic = ["run", "--project", "P.csproj", "--test-project", "T.csproj",
+            "--execution", "switched", "--switched-test-assembly", "bin/Tests.dll",
+            "--operators", "all", "--mutate-file", "Code.cs", "--switched-assembly-launch", "xunit"];
+        Assert.False(RunOptions.TryParse([.. basic, "--coverage", "attributed"], out _));
+        string[] parallel = [.. basic, "--switched-workers", "2", "--switched-tests-isolated", "true"];
+        Assert.False(RunOptions.TryParse(parallel, out _));
+        Assert.True(RunOptions.TryParse([.. parallel, "--coverage", "attributed"], out var options));
+        Assert.True(options.XunitFrameworkLaunch && options.DirectAssemblyLaunch);
+    }
+
+    [Fact]
+    public void RejectsUnsupportedRunnerSettings()
+    {
+        const string settings = """
+            {"maxParallelThreads":1,"parallelizeAssembly":false,"parallelizeTestCollections":false,
+             "preEnumerateTheories":false,"shadowCopy":false}
+            """;
+        Assert.True(XunitLauncher.SupportsSettings(settings));
+        Assert.False(XunitLauncher.SupportsSettings(settings.Replace("false", "true")));
+        Assert.False(XunitLauncher.SupportsSettings(settings.Replace("1", "2")));
+        Assert.False(XunitLauncher.SupportsSettings(settings.Replace("}", ",\"methodDisplay\":\"method\"}")));
+        Assert.False(XunitLauncher.SupportsSettings("{}"));
+    }
+
+    [Fact]
+    public void OnlyExactUnambiguousTestResultsCanWitnessAKill()
+    {
+        ExecutedTest a = new(Guid.NewGuid(), "T.A", "T.A");
+        ExecutedTest b = new(Guid.NewGuid(), "T.B", "T.B");
+        const string valid = """{"T.B":false,"T.A":true}""";
+        Assert.Equal(b, Assert.Single(XunitLauncher.Failures(valid, [a, b])!));
+        Assert.Empty(XunitLauncher.Failures(valid.Replace("false", "true"), [a, b])!);
+        Assert.Null(XunitLauncher.Failures(valid, [a, a]));
+        Assert.Null(XunitLauncher.Failures(valid, [a, b with { FilterName = null }]));
+        Assert.Null(XunitLauncher.Failures(valid.Replace("T.B", "T.A"), [a, b]));
+        Assert.Null(XunitLauncher.Failures(valid.Replace("false", "null"), [a, b]));
+        Assert.Null(XunitLauncher.Failures(valid, [a]));
+        Assert.Null(XunitLauncher.Failures("{}", [a, b]));
+    }
+}

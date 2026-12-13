@@ -182,6 +182,18 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
+def verify_xunit_host(log, selected):
+    launches = re.findall(r"^xUnit filtered mutant matched 15 tests for ([a-fA-F0-9]{64})\.$",
+                          "\n".join(log), re.M)
+    if (log.count("xUnit control matched 15 filtered tests.") != 1
+            or log.count("Direct assembly test launched.") != 1
+            or len(launches) != 18 or len(set(launches)) != 18
+            or sorted(launches) != sorted(mutant for _, _, mutant in selected)
+            or any(line.startswith("xUnit result unavailable.") for line in log)):
+        raise ValueError("Expected the xUnit control and all 18 filtered mutant witnesses")
+    return len(launches)
+
+
 def verify_attributed_build(log, expected_tests):
     matches = [line for line in log if line.startswith("Reused attributed build matched ")]
     if (matches != [f"Reused attributed build matched {expected_tests} original project tests."]
@@ -534,7 +546,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Expected one shared filtered control")
                 if spec.get("verify_direct_assembly_launch"):
                     result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
-                    if not hits and result["direct_assembly_launches"] != (
+                    if spec.get("verify_xunit_host"):
+                        result["xunit_launches"] = verify_xunit_host(log, selected)
+                    elif not hits and result["direct_assembly_launches"] != (
                         result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
                     ):
                         raise ValueError("Expected the direct launcher for each filtered mutant attempt and the shared control")
@@ -719,6 +733,7 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--xunit-host", action="store_true")
     parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
                         help="Set both tools to two workers on the full attributed validator workload")
     parser.add_argument("--pairs", type=int, default=5)
@@ -740,6 +755,8 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.xunit_host and args.worker_budget != 2:
+        parser.error("--xunit-host requires the two-worker full workload")
     if args.worker_budget == 2:
         if not spec.get("verify_direct_assembly_launch"):
             parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
@@ -748,6 +765,9 @@ def main():
                 options = spec[key]
                 options[options.index("--switched-workers") + 1] = "2"
                 options.extend(["--switched-tests-isolated", "true"])
+                if args.xunit_host:
+                    options[options.index("--switched-assembly-launch") + 1] = "xunit"
+                    spec["verify_xunit_host"] = True
         for key in ("stryker_config", "stryker_seed_config"):
             if key in spec:
                 spec[key]["concurrency"] = 2
