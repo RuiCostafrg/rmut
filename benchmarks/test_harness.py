@@ -16,7 +16,7 @@ class ProjectOverlapTests(unittest.TestCase):
         log = ["xUnit control matched 15 filtered tests.", "Direct assembly test launched.",
                *(f"xUnit filtered mutant matched 15 tests for {mid}." for _, _, mid in selected)]
         self.assertEqual(18, verify_xunit_host(log, selected))
-        for bad in (log[1:], log[:-1], log[:-1] + [log[-2]], log + [log[1]],
+        for bad in (log[1:], log + [log[0]], log[:-1], log[:-1] + [log[-2]], log + [log[1]],
                     log[:-1] + [log[-1].replace("15 tests", "14 tests")],
                     log + ["xUnit result unavailable. Retrying filtered tests through VSTest."]):
             with self.assertRaises(ValueError):
