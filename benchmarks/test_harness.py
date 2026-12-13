@@ -7,10 +7,25 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
+from run import verify_nunit_compiler
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_nunit_requires_matching_private_compiler_and_shutdown(self):
+        pipe = "rmut-" + "a" * 32
+        log = ["Private NUnit baseline build heap limit: 128 MiB per process.",
+               f"NUnit baseline compiler pipe: {pipe}", "Baseline: Passed",
+               f"NUnit switched compiler pipe: {pipe}",
+               "NUnit compiler stopped before switched control.",
+               "NUnit framework control matched 100 project tests."]
+        self.assertEqual(pipe, verify_nunit_compiler(log))
+        for bad in (log[1:], log + [log[1]], log[:4] + log[4:][::-1],
+                    log[:3] + [log[3][:-1] + "b"] + log[4:],
+                    log + ["Private compiler cleanup failed: timeout"]):
+            with self.assertRaises(ValueError):
+                verify_nunit_compiler(bad)
+
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]
         log = ["xUnit control matched 15 filtered tests.", "Direct assembly test launched.",

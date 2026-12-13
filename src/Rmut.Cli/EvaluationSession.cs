@@ -350,7 +350,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         RunResult build;
         var stopped = false;
-        var retainForCoverage = false;
+        var retainForRebuild = false;
         try
         {
             using var discovery = singleBuildNode && cache is null && nunitFrameworkLaunch &&
@@ -362,19 +362,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (build.Outcome == Outcome.Passed)
             {
                 cleanProjectInputs = discovery is null ? null : await discovery.ReadAsync(cancellation);
+                if (cleanProjectInputs is { } inputs &&
+                    inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), StringComparer.Ordinal))
+                {
+                    log?.Invoke($"NUnit baseline compiler pipe: {compilerServer.PipeName}");
+                    retainForRebuild = true;
+                    return build;
+                }
                 if (singleBuildNode && coveragePath is not null && !baselineWorkspace.SkippedLinks)
                 {
                     // Both builds run at the original absolute paths. The snapshot
                     // restores the SDK selection and inputs before the second build.
                     log?.Invoke($"Attributed baseline compiler pipe: {compilerServer.PipeName}");
-                    retainForCoverage = true;
+                    retainForRebuild = true;
                     return build;
                 }
             }
         }
         finally
         {
-            if (!retainForCoverage)
+            if (!retainForRebuild)
             {
                 var shutdownStarted = Stopwatch.GetTimestamp();
                 stopped = await TryStopCompilerAsync();
@@ -709,6 +716,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await TryPrepareIncrementalProjectAsync(projectSnapshot, targetPath, files, cancellation))
             return true;
 
+        // A missing snapshot or rejected target can bypass the incremental build.
+        if (coveragePath is null && cleanProjectInputs is not null && !await TryStopCompilerAsync())
+            return false;
+
         await CompleteCacheValidationAsync();
         Workspace? template = null;
         try
@@ -901,7 +912,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
             foreach (var file in files)
                 await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
-            var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, skipRestore: true);
+            var server = cleanProjectInputs?.Test == testTarget ? compilerServer : null;
+            if (server is not null)
+                log?.Invoke($"NUnit switched compiler pipe: {server.PipeName}");
+            var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true,
+                server: server, skipRestore: true);
+            if (cleanProjectInputs is not null && compilerServer is not null)
+            {
+                if (!await TryStopCompilerAsync())
+                    return false;
+                log?.Invoke("NUnit compiler stopped before switched control.");
+            }
             if (pendingCacheValidation is not null)
                 await FinishReplayPreparationAsync();
             var testDependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(targetPath));
@@ -1228,6 +1249,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, executedTests: executedTests) : build;
     }
 
+    internal static bool CanLimitCompilerHeap(Func<string, string?> read) =>
+        new[] { "DOTNET_", "COMPlus_" }.All(prefix =>
+            new[] { "", "SOH", "LOH", "POH" }.All(heap =>
+                read(prefix + "GCHeapHardLimit" + heap) is null &&
+                read(prefix + "GCHeapHardLimit" + heap + "Percent") is null));
+
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
         bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false,
         ProjectDiscovery? discovery = null)
@@ -1255,6 +1282,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
+        }
+        if (discovery is not null && environment is not null &&
+            CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
+        {
+            // Build processes only. Tests and standalone retries inherit the caller's settings.
+            environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
+            log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];

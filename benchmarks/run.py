@@ -194,6 +194,23 @@ def verify_xunit_host(log, selected):
     return len(launches)
 
 
+def verify_nunit_compiler(log):
+    markers = [line for line in log if line.startswith((
+        "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
+        "NUnit switched compiler pipe:", "NUnit compiler stopped", "Private compiler cleanup failed:",
+        "Baseline: ", "NUnit framework control matched ", "MSBuild private baseline compiler stopped"))]
+    if len(markers) != 6:
+        raise ValueError("Expected one private NUnit compiler lifecycle")
+    pipe = re.fullmatch(r"NUnit baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[1])
+    if (markers[0] != "Private NUnit baseline build heap limit: 128 MiB per process."
+            or not pipe or markers[2] != "Baseline: Passed"
+            or markers[3] != f"NUnit switched compiler pipe: {pipe[1]}"
+            or markers[4] != "NUnit compiler stopped before switched control."
+            or not markers[5].startswith("NUnit framework control matched ")):
+        raise ValueError("Expected a limited baseline and matching pipes stopped before NUnit control")
+    return pipe[1]
+
+
 def verify_attributed_compiler(log):
     markers = [line for line in log if line.startswith((
         "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
@@ -655,7 +672,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["single_node_builds"] = builds
                     if builds != 1 + int(bool(switched_ids)):
                         raise ValueError("Expected one build node for each original and switched build")
-                if spec.get("require_private_project_compiler") and (
+                if spec.get("require_nunit_compiler_reuse"):
+                    result["nunit_compiler_pipe"] = verify_nunit_compiler(log)
+                elif spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
                 ):
@@ -774,8 +793,8 @@ def main():
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.measure = args.mode == "measure"
-    if args.memory_profile and (args.measure or args.cgroup is None or args.scenario != "incremental"):
-        parser.error("--memory-profile requires an incremental compare with --cgroup")
+    if args.memory_profile and (args.measure or args.cgroup is None):
+        parser.error("--memory-profile requires compare with --cgroup")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
     if args.timeout <= 0:
