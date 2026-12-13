@@ -471,9 +471,12 @@ since filter ignores the constructor. It does not establish exact parity.
 Enable `full_trial` and `attributed_compiler` in the FluentValidation
 all-operator workflow. This selects the isolated xUnit host and
 `--switched-project-compiler single-node-private` for the two-worker seed and
-measured commands. When the caller has no configured heap limit, both private build
-commands set a 160 MiB managed heap limit per process. The test processes
-keep the original environment. The clean trial records an additional
+measured commands. The harness sets `RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP=1`
+to request a 160 MiB managed heap limit per process for both private builds.
+Outside the trial, leave this variable unset for larger projects. Any caller
+heap limit takes precedence. Tests keep their original heap settings.
+The separate 128 MiB cap applies only to NUnit baseline discovery, which
+the xUnit trial does not use. The clean trial records an additional
 unmeasured cgroup profile after the timed runs to identify peak contributors.
 
 The clean and production-edit cases use five measured pairs

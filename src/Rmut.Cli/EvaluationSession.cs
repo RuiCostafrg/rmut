@@ -1272,7 +1272,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, executedTests: executedTests) : build;
     }
 
-    internal static bool CanLimitCompilerHeap(Func<string, string?> read) =>
+    internal static bool CanLimitCompilerHeap(Func<string, string?> read, bool attributed = false) =>
+        (!attributed || read("RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP") == "1") &&
         new[] { "DOTNET_", "COMPlus_" }.All(prefix =>
             new[] { "", "SOH", "LOH", "POH" }.All(heap =>
                 read(prefix + "GCHeapHardLimit" + heap) is null &&
@@ -1305,7 +1306,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
-            if (CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
+            if (CanLimitCompilerHeap(Environment.GetEnvironmentVariable, attributed: discovery is null))
             {
                 // Limit only the private build processes. Tests and standalone
                 // retries inherit the caller's original environment.

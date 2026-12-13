@@ -91,9 +91,17 @@ class ProjectOverlapTests(unittest.TestCase):
                *(f"Filtered test window: {mid}, {i}, {i+1}, 10." for i, (_, _, mid) in enumerate(selected))]
         self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
                          verify_coverage_queue(log, selected, uncovered))
+        # A two-tick first run is valid if the next filtered run starts when it ends.
+        longer = [*log[:2], f"Filtered test window: {selected[0][2]}, 0, 2, 10.",
+                  *(f"Filtered test window: {mid}, {i+1}, {i+2}, 10."
+                    for i, (_, _, mid) in enumerate(selected[1:], 1))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(longer, selected, uncovered))
+        # At tick 1 the full suite and both filtered runs would be active.
+        with self.assertRaisesRegex(ValueError, "within two workers"):
+            verify_coverage_queue([*longer[:3], *log[3:]], selected, uncovered)
         for bad in (log[1:], log[:-1], log + [log[1]], log[:-1] + [log[2]],
-                    [log[0], log[1].replace("0, 10, 10.", "18, 19, 10."), *log[2:]],
-                    [*log[:2], log[2].replace("0, 1, 10.", "0, 2, 10."), *log[3:]]):
+                    [log[0], log[1].replace("0, 10, 10.", "18, 19, 10."), *log[2:]]):
             with self.assertRaises(ValueError):
                 verify_coverage_queue(bad, selected, uncovered)
         with self.assertRaises(ValueError):

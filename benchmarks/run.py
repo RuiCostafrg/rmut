@@ -886,6 +886,8 @@ def main():
     if args.worker_budget == 2:
         if not spec.get("verify_direct_assembly_launch"):
             parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
+        if args.attributed_compiler:
+            ENV["RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP"] = "1"
         for key in ("rmut_args", "rmut_seed_args"):
             if key in spec:
                 options = spec[key]
@@ -954,7 +956,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", *HEAP_LIMIT_KEYS,
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP", *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

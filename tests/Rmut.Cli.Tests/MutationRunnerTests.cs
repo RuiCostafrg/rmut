@@ -15,6 +15,14 @@ public sealed class MutationRunnerTests
         }
         """;
 
+    [Fact]
+    public void AttributedHeapLimitRequiresExplicitOptIn()
+    {
+        Assert.False(EvaluationSession.CanLimitCompilerHeap(_ => null, attributed: true));
+        Assert.True(EvaluationSession.CanLimitCompilerHeap(
+            key => key == "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP" ? "1" : null, attributed: true));
+    }
+
     [Theory]
     [InlineData("DOTNET_GCHeapHardLimit")]
     [InlineData("COMPlus_GCHeapHardLimitPercent")]
@@ -25,6 +33,8 @@ public sealed class MutationRunnerTests
     {
         Assert.True(EvaluationSession.CanLimitCompilerHeap(_ => null));
         Assert.False(EvaluationSession.CanLimitCompilerHeap(key => key == setting ? "1" : null));
+        Assert.False(EvaluationSession.CanLimitCompilerHeap(
+            key => key == setting || key == "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP" ? "1" : null, attributed: true));
     }
 
     [Theory]
