@@ -194,19 +194,29 @@ def verify_xunit_host(log, selected):
     return len(launches)
 
 
-def verify_nunit_compiler(log):
+HEAP_LIMIT_KEYS = tuple(
+    f"{prefix}GCHeapHardLimit{heap}{suffix}"
+    for prefix in ("DOTNET_", "COMPlus_")
+    for heap in ("", "SOH", "LOH", "POH")
+    for suffix in ("", "Percent")
+)
+
+
+def verify_nunit_compiler(log, environment):
     markers = [line for line in log if line.startswith((
         "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
         "NUnit switched compiler pipe:", "NUnit compiler stopped", "Private compiler cleanup failed:",
         "Baseline: ", "NUnit framework control matched ", "MSBuild private baseline compiler stopped"))]
-    if len(markers) != 6:
+    if not any(key in environment for key in HEAP_LIMIT_KEYS):
+        if not markers or markers.pop(0) != "Private NUnit baseline build heap limit: 128 MiB per process.":
+            raise ValueError("Expected the default NUnit compiler heap limit")
+    if len(markers) != 5:
         raise ValueError("Expected one private NUnit compiler lifecycle")
-    pipe = re.fullmatch(r"NUnit baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[1])
-    if (markers[0] != "Private NUnit baseline build heap limit: 128 MiB per process."
-            or not pipe or markers[2] != "Baseline: Passed"
-            or markers[3] != f"NUnit switched compiler pipe: {pipe[1]}"
-            or markers[4] != "NUnit compiler stopped before switched control."
-            or not markers[5].startswith("NUnit framework control matched ")):
+    pipe = re.fullmatch(r"NUnit baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
+    if (not pipe or markers[1] != "Baseline: Passed"
+            or markers[2] != f"NUnit switched compiler pipe: {pipe[1]}"
+            or markers[3] != "NUnit compiler stopped before switched control."
+            or not markers[4].startswith("NUnit framework control matched ")):
         raise ValueError("Expected a limited baseline and matching pipes stopped before NUnit control")
     return pipe[1]
 
@@ -673,7 +683,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     if builds != 1 + int(bool(switched_ids)):
                         raise ValueError("Expected one build node for each original and switched build")
                 if spec.get("require_nunit_compiler_reuse"):
-                    result["nunit_compiler_pipe"] = verify_nunit_compiler(log)
+                    result["nunit_compiler_pipe"] = verify_nunit_compiler(log, ENV)
                 elif spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
@@ -882,7 +892,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

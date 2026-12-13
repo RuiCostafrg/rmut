@@ -19,12 +19,19 @@ class ProjectOverlapTests(unittest.TestCase):
                f"NUnit switched compiler pipe: {pipe}",
                "NUnit compiler stopped before switched control.",
                "NUnit framework control matched 100 project tests."]
-        self.assertEqual(pipe, verify_nunit_compiler(log))
+        self.assertEqual(pipe, verify_nunit_compiler(log, {}))
+        for key in ("DOTNET_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent",
+                    "DOTNET_GCHeapHardLimitSOHPercent", "COMPlus_GCHeapHardLimitLOH"):
+            self.assertEqual(pipe, verify_nunit_compiler(log[1:], {key: "10"}))
+            with self.assertRaises(ValueError):
+                verify_nunit_compiler(log, {key: "10"})
+        with self.assertRaises(ValueError):
+            verify_nunit_compiler(log[1:], {"DOTNET_GCHeapCount": "1"})
         for bad in (log[1:], log + [log[1]], log[:4] + log[4:][::-1],
                     log[:3] + [log[3][:-1] + "b"] + log[4:],
                     log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_nunit_compiler(bad)
+                verify_nunit_compiler(bad, {})
 
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]

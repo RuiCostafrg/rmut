@@ -363,7 +363,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 cleanProjectInputs = discovery is null ? null : await discovery.ReadAsync(cancellation);
                 if (cleanProjectInputs is { } inputs &&
-                    inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), StringComparer.Ordinal))
+                    inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), ProjectDiscovery.PathComparer))
                 {
                     log?.Invoke($"NUnit baseline compiler pipe: {compilerServer.PipeName}");
                     retainForRebuild = true;
@@ -596,8 +596,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (!File.Exists(inputPath))
                 continue;
 
-            if (mutateFile is not null && !string.Equals(mutateFile, originalPath,
-                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            if (mutateFile is not null && !ProjectDiscovery.PathComparer.Equals(mutateFile, originalPath))
             {
                 if (selector is not null)
                 {
@@ -912,7 +911,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             foreach (var file in files)
                 await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
-            var server = cleanProjectInputs?.Test == testTarget ? compilerServer : null;
+            var server = ProjectDiscovery.PathComparer.Equals(cleanProjectInputs?.Test, testTarget) ? compilerServer : null;
             if (server is not null)
                 log?.Invoke($"NUnit switched compiler pipe: {server.PipeName}");
             var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true,
@@ -942,7 +941,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var verifiedInputs = nunitFrameworkLaunch && originalFingerprint is not null &&
                 originalFingerprint == await NUnitLauncher.TestFingerprintAsync(testTarget, cancellation);
             var verifiedControl = false;
-            if (verifiedInputs && cleanProjectInputs?.Test == testTarget)
+            if (verifiedInputs && ProjectDiscovery.PathComparer.Equals(cleanProjectInputs?.Test, testTarget))
             {
                 var started = Stopwatch.GetTimestamp();
                 verifiedControl = await TryNUnitControlAsync(testTarget, baselineTests, cancellation);
@@ -1175,7 +1174,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         string production, CancellationToken cancellation)
     {
         if (cleanProjectInputs is { } inputs &&
-            inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), StringComparer.Ordinal))
+            inputs.Sources.Contains(baselineWorkspace.Map(mutateFile!), ProjectDiscovery.PathComparer))
         {
             evaluatedTestTarget = inputs.Test;
             log?.Invoke("Captured clean project sources and targets during baseline compilation.");
