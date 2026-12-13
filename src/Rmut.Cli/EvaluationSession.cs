@@ -350,6 +350,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         RunResult build;
         var stopped = false;
+        var retainForCoverage = false;
         try
         {
             using var discovery = singleBuildNode && cache is null && nunitFrameworkLaunch &&
@@ -359,13 +360,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     privateProject, projectFramework, compilerServer, cancellation, log) : null;
             build = await BuildAsync(privateProject, cancellation, server: compilerServer, discovery: discovery);
             if (build.Outcome == Outcome.Passed)
+            {
                 cleanProjectInputs = discovery is null ? null : await discovery.ReadAsync(cancellation);
+                if (singleBuildNode && coveragePath is not null && !baselineWorkspace.SkippedLinks)
+                {
+                    // Both builds run at the original absolute paths. The snapshot
+                    // restores the SDK selection and inputs before the second build.
+                    log?.Invoke($"Attributed baseline compiler pipe: {compilerServer.PipeName}");
+                    retainForCoverage = true;
+                    return build;
+                }
+            }
         }
         finally
         {
-            var shutdownStarted = Stopwatch.GetTimestamp();
-            stopped = await TryStopCompilerAsync();
-            LogProfilePhase("Baseline compiler shutdown", shutdownStarted);
+            if (!retainForCoverage)
+            {
+                var shutdownStarted = Stopwatch.GetTimestamp();
+                stopped = await TryStopCompilerAsync();
+                LogProfilePhase("Baseline compiler shutdown", shutdownStarted);
+            }
         }
         if (!stopped)
             return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
@@ -700,6 +714,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             template = await TryReuseCoverageBuildAsync(files, cancellation);
+            if (coveragePath is not null && compilerServer is not null)
+            {
+                if (!await TryStopCompilerAsync())
+                    return false;
+                log?.Invoke("Attributed compiler stopped before switched control.");
+            }
             var reusedCoverageBuild = template is not null;
             if (template is null)
             {
@@ -810,7 +830,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         var buildStarted = Stopwatch.GetTimestamp();
-        var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true, skipRestore: skipRestore);
+        var server = skipRestore && coveragePath is not null ? compilerServer : null;
+        if (server is not null)
+            log?.Invoke($"Attributed switched compiler pipe: {server.PipeName}");
+        var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation,
+            rejectFrameworkTypeConflicts: true, server: server, skipRestore: skipRestore);
         if (coveragePath is not null)
             log?.Invoke(FormattableString.Invariant($"Switched build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
         return build.Outcome == Outcome.Passed;
@@ -1223,7 +1247,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDUSESERVER"] = "0",
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
-        if (environment is not null && discovery is not null)
+        if (environment is not null && (discovery is not null || (singleBuildNode && coveragePath is not null)))
         {
             // The private compiler serves one project at a time. Avoid reserving
             // a server GC heap per processor for this short-lived build.
