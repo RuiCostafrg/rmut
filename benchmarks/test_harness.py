@@ -8,6 +8,7 @@ import unittest
 
 from reports import differential, rmut_records, stryker_records
 from run import verify_nunit_compiler
+from run import verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -32,6 +33,56 @@ class ProjectOverlapTests(unittest.TestCase):
                     log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
                 verify_nunit_compiler(bad, {})
+
+    def test_ignored_block_requires_completed_nested_witness(self):
+        block = {"id": "block", "outcome": "ignored", "details": "Enclosed executable mutant: edit"}
+        for outcome in ("killed", "survived", "noCoverage"):
+            verify_block_witnesses([block, {"id": "edit", "outcome": outcome}])
+        for invalid in ([], [{"id": "other", "outcome": "noCoverage"}],
+                        [{"id": "edit", "outcome": "buildFailed"}], [{"id": "edit", "outcome": "timedOut"}]):
+            with self.assertRaises(ValueError):
+                verify_block_witnesses([block, *invalid])
+
+    def test_uncovered_requires_matching_id_and_complete_suite(self):
+        target = "A" * 64
+        mutants = [{"id": target, "outcome": "noCoverage"}]
+        line = f"Verified uncovered {target} with 927 passing tests."
+        self.assertEqual(target, verify_uncovered([line], mutants, [], 927))
+        self.assertEqual(target, verify_uncovered([], mutants, [target], 927))
+        for log in ([], [line, line], [line.replace("927", "15")], [line.replace(target, "B" * 64)]):
+            with self.assertRaises(ValueError):
+                verify_uncovered(log, mutants, [], 927)
+        with self.assertRaises(ValueError):
+            verify_uncovered([line], mutants, [target], 927)
+        with self.assertRaises(ValueError):
+            verify_uncovered([], [], [], 927)
+
+    def test_fresh_survivor_must_be_the_identical_uncovered_edit(self):
+        key = ("Code.cs", 1848, "body", "")
+        fresh = {key: {"outcome": "survived"}}
+        observed = {key: {"outcome": "noCoverage"}}
+        verify_uncovered_against_fresh(differential(fresh, observed))
+        for invalid in (fresh, {}, {key: {"outcome": "killed"}}, {key: {"outcome": "runnerError"}},
+                        {("Code.cs", 1849, "body", ""): {"outcome": "noCoverage"}},
+                        {**observed, ("extra",): {"outcome": "survived"}}):
+            with self.assertRaises(ValueError):
+                verify_uncovered_against_fresh(differential(fresh, invalid))
+        with self.assertRaises(ValueError):
+            verify_uncovered_against_fresh(differential(observed, fresh))
+
+    def test_full_validator_cannot_substitute_survival_for_uncovered(self):
+        spec = {"mutation_file": "Code.cs", "require_attributed_build_tests": 927}
+        records = {("Code.cs", i, "+", "-"): {"outcome": "killed" if i < 18 else "ignored"}
+                   for i in range(21)}
+        key = ("Code.cs", 1848, "\r\n\t\t_regexFunc = x => CreateRegex(expression(x), options);\r\n\t", "")
+        records[key] = {"outcome": "survived"}
+        require_validator_inventory("rmut", records, spec, allow_no_coverage=True, fresh=True)
+        with self.assertRaises(ValueError):
+            require_validator_inventory("rmut", records, spec, allow_no_coverage=True)
+        records[key] = {"outcome": "noCoverage"}
+        require_validator_inventory("rmut", records, spec, allow_no_coverage=True)
+        with self.assertRaises(ValueError):
+            require_validator_inventory("rmut", records, spec, allow_no_coverage=True, fresh=True)
 
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]

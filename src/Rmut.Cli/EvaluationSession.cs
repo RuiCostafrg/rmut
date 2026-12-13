@@ -39,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly string? coveragePath;
+    private HashSet<string>? controlHits;
     private readonly bool xunitFrameworkLaunch;
     private XunitLauncher? xunitLauncher;
     private readonly bool directAssemblyLaunch;
@@ -128,7 +129,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (allOperators)
             execution += ":all-operators";
         if (options.AttributeCoverage)
-            execution += ":attributed-coverage";
+            execution += ":attributed-coverage-v2";
         reuseProjectBuild = options.ReuseProjectBuild;
         if (reuseProjectBuild)
             execution += ":reuse-project-build";
@@ -638,6 +639,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
     {
+        controlHits = null;
         xunitLauncher = null;
         nunitLauncher = null;
         if (selector is null)
@@ -773,6 +775,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     {
                         if (AttributedCoverage.ReadHits(coveragePath) is { } hits)
                         {
+                            if (reusedCoverageBuild && hits.Count > 0)
+                                controlHits = hits.Keys.ToHashSet(StringComparer.Ordinal);
                             coveringTests = AttributedCoverage.AttributeHits(hits, baselineTests);
                             sharedCoverageTests = AttributedCoverage.SharedControl(coveringTests, baselineTests);
                             if (sharedCoverageTests is not null)
@@ -1058,8 +1062,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var workspaceStarted = Stopwatch.GetTimestamp();
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched mutant workspace", workspaceStarted);
-            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
-                useDirectPlan: UsedCompilerReplay);
+            // Missing control markers alone are insufficient. Verify the switch is
+            // in the compiled product and repeat coverage with the mutant enabled.
+            var verification = $"{coveragePath}-verify-{id}";
+            var verify = controlHits is not null && !controlHits.Contains(id) &&
+                !sharedCoverageWitnesses.Contains(id) && !Path.Exists(verification) &&
+                productionTargetPath is { } target && File.Exists(target) &&
+                (await File.ReadAllBytesAsync(target, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(id)) >= 0;
+            var observedFull = verify ? new List<ExecutedTest>() : null;
+            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
+                useDirectPlan: UsedCompilerReplay, executedTests: observedFull);
+            if (result.Outcome == Outcome.Passed && observedFull is not null &&
+                AttributedCoverage.ConfirmUncovered(id, controlHits!, verification, baselineTests, observedFull))
+            {
+                log?.Invoke($"Verified uncovered {id} with {observedFull.Count} passing tests.");
+                return new RunResult(Outcome.NoCoverage, "Full suite passed without reaching the selected edit.");
+            }
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
@@ -1088,6 +1106,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (inside.Outcome != Outcome.Passed || !AttributedCoverage.SameTests(observed, cohort) ||
             AttributedCoverage.ReadHits(markerPath) is not { } insideHits)
             return;
+
+        // A filtered control can disprove a full-suite miss.
+        if (controlHits is not null && !controlHits.IsSupersetOf(insideHits.Keys))
+            controlHits = null;
 
         validatedFilters[filter] = true;
         foreach (var id in candidates)
@@ -1355,7 +1377,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        if (selection is not null && nunitLauncher is { } nunit)
+        // The project shortcuts validate their own inventory. Requests for
+        // per-test coverage evidence must use a launcher that returns it.
+        if (executedTests is null && selection is not null && nunitLauncher is { } nunit)
         {
             if (await nunit.TryRunAsync(workspace, selection, timeout, cancellation) is { } resultFromNUnit)
             {
@@ -1369,7 +1393,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             return await TestSwitchedAsync(template, clean, cancellation, selection);
         }
-        if (selection is not null && projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
+        if (executedTests is null && selection is not null &&
+            projectTestSuite is { } suite && assemblyLauncher is { } projectLauncher)
         {
             var observed = new List<ExecutedTest>();
             var assembly = workspace.Map(suite.Assembly);

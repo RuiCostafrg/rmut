@@ -444,8 +444,14 @@ Inspect the raw differential as well as the timing summary. In the
 [build-reuse run](https://github.com/RuiCostafrg/rmut/actions/runs/49026443101),
 Stryker reported one constructor edit as uncovered in clean and production-edit
 runs and ignored it after the test-only edit. Rmut ran the suite and reported
-a survivor in all three cases. The measurement harness allows the uncovered
-versus survived difference. Exact status parity remains open.
+a survivor in all three cases. That run allowed the uncovered versus survived difference.
+
+The attributed build trial now requires exact statuses for clean and production
+edits, including `noCoverage` for the constructor. The uninstrumented fresh
+Rmut control must report that same edit as surviving and match all other
+outcomes. The harness keeps this difference in `fresh_differential`. The
+test-only control checks the known difference separately because Stryker's
+since filter ignores the constructor. It does not establish exact parity.
 
 ### Private compiler trial for attributed coverage
 

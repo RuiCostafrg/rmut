@@ -51,7 +51,7 @@ try
     }
 
     return report.Baseline.Outcome != Outcome.Passed || report.Error is not null ||
-        report.Mutants.Any(mutant => mutant.Outcome is not (Outcome.Killed or Outcome.Survived or Outcome.Ignored))
+        report.Mutants.Any(mutant => mutant.Outcome is not (Outcome.Killed or Outcome.Survived or Outcome.NoCoverage or Outcome.Ignored))
         ? 1 : 0;
 }
 catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
