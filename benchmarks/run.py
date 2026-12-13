@@ -194,6 +194,7 @@ def verify_xunit_host(log, selected):
     return len(launches)
 
 
+PGO_KEYS = ("DOTNET_TieredPGO", "COMPlus_TieredPGO")
 HEAP_LIMIT_KEYS = tuple(
     f"{prefix}GCHeapHardLimit{heap}{suffix}"
     for prefix in ("DOTNET_", "COMPlus_")
@@ -203,6 +204,10 @@ HEAP_LIMIT_KEYS = tuple(
 
 
 def verify_nunit_compiler(log, environment):
+    pgo = "Private NUnit baseline build dynamic PGO disabled."
+    expected = 0 if any(key in environment for key in PGO_KEYS) else 1
+    if log.count(pgo) != expected:
+        raise ValueError("Unexpected private NUnit build PGO settings")
     markers = [line for line in log if line.startswith((
         "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
         "NUnit switched compiler pipe:", "NUnit compiler stopped", "Private compiler cleanup failed:",
@@ -923,7 +928,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", *HEAP_LIMIT_KEYS,
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", *PGO_KEYS, *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

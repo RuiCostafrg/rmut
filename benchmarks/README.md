@@ -492,6 +492,9 @@ and project targets. The original tests still run through the project.
 The switched build restores the pre-test snapshot at its original paths and
 reuses the compiler. Rmut stops it before running the NUnit control.
 
+The private NUnit baseline build disables dynamic profile-guided optimization
+unless the caller sets `DOTNET_TieredPGO` or `COMPlus_TieredPGO`. The shared
+compiler inherits this setting. Test processes retain the caller's settings.
 The baseline build sets a 128 MiB managed heap limit per process when no
 caller heap limit is set. This includes the compiler it starts. Tests and
 standalone retries inherit the caller's environment. This limit does not

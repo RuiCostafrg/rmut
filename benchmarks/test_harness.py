@@ -15,24 +15,33 @@ from run import GATES, invoke, project_overlap_seconds, summarize, verify_attrib
 class ProjectOverlapTests(unittest.TestCase):
     def test_nunit_requires_matching_private_compiler_and_shutdown(self):
         pipe = "rmut-" + "a" * 32
+        pgo = "Private NUnit baseline build dynamic PGO disabled."
         log = ["Private NUnit baseline build heap limit: 128 MiB per process.",
                f"NUnit baseline compiler pipe: {pipe}", "Baseline: Passed",
                f"NUnit switched compiler pipe: {pipe}",
                "NUnit compiler stopped before switched control.",
                "NUnit framework control matched 100 project tests."]
-        self.assertEqual(pipe, verify_nunit_compiler(log, {}))
+        for key in ("DOTNET_TieredPGO", "COMPlus_TieredPGO"):
+            for value in ("0", "1"):
+                self.assertEqual(pipe, verify_nunit_compiler(log, {key: value}))
+                with self.assertRaisesRegex(ValueError, "PGO"):
+                    verify_nunit_compiler([pgo, *log], {key: value})
+        for invalid in (log, [pgo, pgo, *log]):
+            with self.assertRaisesRegex(ValueError, "PGO"):
+                verify_nunit_compiler(invalid, {})
+        self.assertEqual(pipe, verify_nunit_compiler([pgo, *log], {}))
         for key in ("DOTNET_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent",
                     "DOTNET_GCHeapHardLimitSOHPercent", "COMPlus_GCHeapHardLimitLOH"):
-            self.assertEqual(pipe, verify_nunit_compiler(log[1:], {key: "10"}))
+            self.assertEqual(pipe, verify_nunit_compiler([pgo, *log[1:]], {key: "10"}))
             with self.assertRaises(ValueError):
-                verify_nunit_compiler(log, {key: "10"})
+                verify_nunit_compiler([pgo, *log], {key: "10"})
         with self.assertRaises(ValueError):
-            verify_nunit_compiler(log[1:], {"DOTNET_GCHeapCount": "1"})
+            verify_nunit_compiler([pgo, *log[1:]], {"DOTNET_GCHeapCount": "1"})
         for bad in (log[1:], log + [log[1]], log[:4] + log[4:][::-1],
                     log[:3] + [log[3][:-1] + "b"] + log[4:],
                     log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_nunit_compiler(bad, {})
+                verify_nunit_compiler([pgo, *bad], {})
 
     def test_ignored_block_requires_completed_nested_witness(self):
         block = {"id": "block", "outcome": "ignored", "details": "Enclosed executable mutant: edit"}
