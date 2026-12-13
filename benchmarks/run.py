@@ -292,16 +292,47 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
     )
 
 
-def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow_since_skip=False):
+def verify_block_witnesses(mutants):
+    executed = {m["id"] for m in mutants if m["outcome"] in {"killed", "survived", "noCoverage"}}
+    for mutant in mutants:
+        if mutant["outcome"] == "ignored":
+            prefix, separator, witness = (mutant.get("details") or "").partition(": ")
+            if prefix != "Enclosed executable mutant" or not separator or witness not in executed:
+                raise ValueError("An ignored block has no executable witness")
+
+
+def verify_uncovered(log, mutants, hits, expected_tests):
+    ids = [m["id"] for m in mutants if m["outcome"] == "noCoverage"]
+    evidence = [line for line in log if line.startswith("Verified uncovered ")]
+    if len(ids) != 1:
+        raise ValueError("Expected exactly one uncovered edit")
+    expected = [] if ids[0] in hits else [f"Verified uncovered {ids[0]} with {expected_tests} passing tests."]
+    if evidence != expected:
+        raise ValueError("Missing or inconsistent full-suite coverage evidence")
+    return ids[0]
+
+
+def verify_uncovered_against_fresh(diff):
+    # Fresh builds have no probes. Preserve the raw difference and require the
+    # identical source edit to pass all tests in its independent fresh build.
+    mismatches = diff["outcome_mismatches"]
+    if (diff["stryker_only"] or diff["rmut_only"] or diff["unfinished"] or len(mismatches) != 1
+            or mismatches[0]["stryker"]["outcome"] != "survived"
+            or mismatches[0]["rmut"]["outcome"] != "noCoverage"):
+        raise ValueError("Expected only the verified uncovered edit to survive fresh execution")
+
+
+def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow_since_skip=False, fresh=False):
     counts = Counter(row["outcome"] for row in records.values())
-    if counts == {"killed": 18, "survived": 1, "ignored": 3}:
+    verified = tool == "rmut" and not fresh and spec.get("require_attributed_build_tests")
+    if not verified and counts == {"killed": 18, "survived": 1, "ignored": 3}:
         return
-    if tool == "stryker" and allow_no_coverage:
+    if verified or (tool == "stryker" and allow_no_coverage):
         survivor = (spec["mutation_file"], 1848, "\r\n\t\t_regexFunc = x => CreateRegex(expression(x), options);\r\n\t", "")
         outcome = records.get(survivor, {})
         if counts == {"killed": 18, "noCoverage": 1, "ignored": 3} and outcome.get("outcome") == "noCoverage":
             return
-        if allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
+        if tool == "stryker" and allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
             "outcome": "ignored", "reason": "Removed by since filter",
         }:
             return
@@ -357,7 +388,10 @@ def run_tool(tool, args, spec, run_dir):
             result["fresh_differential"] = differential(fresh_records, records)
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
-            if (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
+            if tool == "rmut" and spec.get("require_attributed_build_tests"):
+                verify_uncovered_against_fresh(result["fresh_differential"])
+                result["verified_fresh_survivor"] = True
+            elif (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
                 raise ValueError(f"{tool} outcomes differ from fresh execution")
         if incremental:
             result["seed_differential"] = differential(seed[1], records)
@@ -370,7 +404,7 @@ def run_tool(tool, args, spec, run_dir):
                 if seed[0]["reused_outcomes"] != 0 or sample["reused_outcomes"] != expected:
                     raise ValueError(f"Expected {expected} Rmut cache hits after an independent seed")
             if args.measure:
-                if any(result["fresh_differential"].values()) or (not spec.get("verify_all_operators") and any(
+                if (any(result["fresh_differential"].values()) and not result.get("verified_fresh_survivor")) or (not spec.get("verify_all_operators") and any(
                     row["outcome"] not in {"killed", "survived"} for row in records.values()
                 )) or sample["reused_outcomes"] != 0:
                     raise ValueError("Production benchmark requires fresh parity and execution of every mutant")
@@ -544,6 +578,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         verify_attributed_compiler(log)
                         result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
+                if spec.get("require_attributed_build_tests"):
+                    result["uncovered_id"] = verify_uncovered(log, data["mutants"], hits,
+                                                             spec["require_attributed_build_tests"])
                 selected = re.findall(r"^Selected (\d+) of (\d+) tests for ([A-Fa-f0-9]{64})$", "\n".join(log), re.M)
                 result["attributed_test_selection"] = [
                     {"selected": int(count), "baseline": int(total), "mutant_id": mutant_id}
@@ -604,13 +641,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if not hits and not selected:
                     raise ValueError("Coverage attribution did not select tests for any mutant")
             if spec.get("verify_all_operators"):
-                by_id = {mutant["id"]: mutant for mutant in data["mutants"]}
-                for mutant in data["mutants"]:
-                    if mutant["outcome"] != "ignored":
-                        continue
-                    witness = (mutant.get("details") or "").removeprefix("Enclosed executable mutant: ")
-                    if by_id.get(witness, {}).get("outcome") not in {"killed", "survived"}:
-                        raise ValueError("An ignored block has no executable witness")
+                verify_block_witnesses(data["mutants"])
                 if not fresh:
                     log = (directory / "tool.log").read_text().splitlines()
                     result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
@@ -691,7 +722,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             )
             if not since_skips:
                 require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults,
-                                            allow_since_skip=stock_incremental and not args.measure)
+                                            allow_since_skip=stock_incremental and not args.measure, fresh=fresh)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()
@@ -901,7 +932,7 @@ def main():
             for tool in TOOLS
         )
         coverage_gap = []
-        if spec.get("verify_all_operators") and args.stryker_defaults:
+        if spec.get("verify_all_operators") and args.stryker_defaults and not spec.get("require_attributed_build_tests"):
             coverage_gap = [row for row in diff["outcome_mismatches"]
                             if row["stryker"]["outcome"] == "noCoverage" and row["rmut"]["outcome"] == "survived"]
         equivalent_edits = not any(value for key, value in diff.items() if key != "outcome_mismatches")

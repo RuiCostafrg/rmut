@@ -378,7 +378,7 @@ internal sealed class OutcomeCache
         return SHA256.HashData(stream);
     }
 
-    private static bool IsReusable(Outcome outcome) => outcome is Outcome.Passed or Outcome.TestFailed;
+    private static bool IsReusable(Outcome outcome) => outcome is Outcome.Passed or Outcome.TestFailed or Outcome.NoCoverage;
 
     private static bool Unavailable(Exception exception) => exception is IOException or UnauthorizedAccessException or
         JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or Win32Exception;
