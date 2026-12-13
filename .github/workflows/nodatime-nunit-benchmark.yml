@@ -139,6 +139,7 @@ jobs:
               | .rmut_seed_args |= map(if . == "direct" then "nunit" else . end)
               | del(.require_direct_project_mutants)
               | .require_nunit_host_tests = 100
+              | .require_edited_discovery = true
             ))' "$reference" > "$manifest"
           fi
           if [[ "$PROJECT_COMPILER" == clean-nunit-host || "$PROJECT_COMPILER" == clean-private-nunit ]]; then
@@ -284,5 +285,5 @@ jobs:
             !${{ runner.temp }}/nodatime-evidence/**/source/**
             !${{ runner.temp }}/nodatime-evidence/**/input/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
-            !${{ runner.temp }}/nodatime-evidence/controls/artifacts/**
+            !${{ runner.temp }}/nodatime-evidence/controls/**/artifacts/**
             !${{ runner.temp }}/nodatime-evidence/controls/original/**
