@@ -461,6 +461,14 @@ Median elapsed ratios were 0.524 clean and 0.542 incremental. Both ranges crosse
 the 0.50 threshold. CPU and memory passed in both workloads. The constructor
 coverage difference described above remained in every pair.
 
+Compiler reuse requires a baseline workspace and a pre-test build snapshot
+that were copied without skipping symbolic links or other reparse points.
+If either copy skips a link, Rmut cannot verify the copied inputs. It stops
+the private compiler and falls back to a clean switched build with build
+servers disabled. The CLI can continue testing, but the benchmark rejects
+that run because it lacks evidence of compiler reuse. Use a checkout without
+links in the copied directories for this trial.
+
 The private compiler trial requests the same per-run Roslyn pipe for the
 original and switched MSBuild invocations. It restores the pre-test workspace
 before the second build and requires shutdown before the switched control.
