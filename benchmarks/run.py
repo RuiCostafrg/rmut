@@ -202,11 +202,20 @@ def verify_attributed_build(log, expected_tests):
         raise ValueError("Expected one attributed rebuild with the original test inventory")
 
 
-def verify_clean_discovery(log, scenario):
+def verify_clean_discovery(log, scenario, *, captured=False, inventory=False):
+    if inventory and (not captured or log.count(
+            "Switched NUnit control verified against the original project inventory.") != 1):
+        raise ValueError("Expected the switched NUnit suite to match the original project inventory")
     if (scenario != "clean"
-            or log.count("Resolved clean test target alongside production discovery.") != 1
+            or log.count("Resolved clean test target alongside production discovery.") != int(not captured)
+            or log.count("Captured clean project sources and targets during baseline compilation.") != int(captured)
             or log.count("Reused evaluated test target for switched project.") != 1):
         raise ValueError("Expected one clean project discovery and reuse of the evaluated test target")
+
+
+def verify_edited_discovery(log, restored):
+    if log.count("Reused edited baseline discovery and test attribution.") != int(restored):
+        raise ValueError("Expected discovery reuse only for the validated edited baseline")
 
 
 def project_overlap_seconds(log, hits):
@@ -607,7 +616,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 ) != int(bool(switched_ids)):
                     raise ValueError("Expected the incremental MSBuild switched project route")
                 if spec.get("require_clean_discovery"):
-                    verify_clean_discovery(log, args.scenario)
+                    verify_clean_discovery(log, args.scenario,
+                                           captured=spec.get("require_baseline_discovery", False),
+                                           inventory=spec.get("require_baseline_inventory", False))
                     result["clean_target_reused"] = True
                 if expected_tests := spec.get("require_nunit_host_tests"):
                     accepted = log.count("NUnit framework mutant matched the complete project suite.")
@@ -633,6 +644,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if spec.get("verify_seed_project_artifacts"):
                 restored = "MSBuild reused seed compilation artifacts for the edited baseline." in log
                 result["seed_artifacts_restored"] = restored
+                if spec.get("require_edited_discovery"):
+                    verify_edited_discovery(log, restored)
                 if restored != (not seed and not fresh):
                     raise ValueError("Unexpected seed artifact reuse route")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh

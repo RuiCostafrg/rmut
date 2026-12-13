@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
@@ -8,6 +9,29 @@ namespace Rmut.Cli;
 
 internal sealed class NUnitLauncher(string assembly, IReadOnlyList<ExecutedTest> control)
 {
+    // Compare the test host inputs across builds. The production dependency is
+    // intentionally different and checked separately by the switched build.
+    internal static async Task<string?> TestFingerprintAsync(string target, CancellationToken cancellation)
+    {
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var path in new[] { target, Path.ChangeExtension(target, ".deps.json"),
+                Path.ChangeExtension(target, ".runtimeconfig.json"),
+                Path.Combine(Path.GetDirectoryName(target)!, "nunit.framework.dll") })
+            {
+                cancellation.ThrowIfCancellationRequested();
+                await using var stream = File.OpenRead(path);
+                hash.AppendData(await SHA256.HashDataAsync(stream, cancellation));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     internal async Task<RunResult?> TryRunAsync(Workspace workspace, KeyValuePair<string, string>? selection,
         TimeSpan timeout, CancellationToken cancellation)
     {
