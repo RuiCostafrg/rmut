@@ -482,3 +482,24 @@ The harness checks the requested pipe IDs, build order and cleanup alongside
 the existing inventory and outcome checks. Pipe selection alone cannot prove
 that Roslyn served every request from a warm process. All compiler time and
 memory stay inside the measured process tree.
+
+### Clean Noda Time private compiler trial
+
+Dispatch `nodatime-nunit-benchmark.yml` with `clean_private_trial=true`.
+For a clean, single-file NUnit run with `--switched-project-compiler single-node-private`,
+Rmut retains the private compiler when the baseline build captured the source
+and project targets. The original tests still run through the project.
+The switched build restores the pre-test snapshot at its original paths and
+reuses the compiler. Rmut stops it before running the NUnit control.
+
+The baseline build sets a 128 MiB managed heap limit per process when no
+caller heap limit is set. This includes the compiler it starts. Tests and
+standalone retries inherit the caller's environment. This limit does not
+bound total process-tree memory. A failed private build retries from clean
+inputs and the benchmark rejects that fallback.
+
+The diagnostic comparison checks compiler calls in both MSBuild logs and
+one server start and shutdown in the process trace. The five timed pairs
+check the pipe names and shutdown order. A separate comparison samples
+cgroup memory and per-process PSS in `memory-profile`. Only the timed pairs
+count toward the elapsed, CPU and peak memory gates.

@@ -52,6 +52,15 @@ public sealed class TargetPathTests
             var result = ProjectDiscovery.Validate(project, tests, lines, testTarget);
             Assert.NotNull(result);
             Assert.Equal(new[] { source }, result.Value.Sources);
+            var alternateSource = Path.ChangeExtension(source, ".CS");
+            var alternateTarget = Path.ChangeExtension(testTarget, ".DLL");
+            Assert.Equal(OperatingSystem.IsWindows(),
+                result.Value.Sources.Contains(alternateSource, ProjectDiscovery.PathComparer));
+            Assert.Equal(OperatingSystem.IsWindows(),
+                ProjectDiscovery.PathComparer.Equals(result.Value.Test, alternateTarget));
+            Assert.Equal(OperatingSystem.IsWindows(), ProjectDiscovery.Validate(project, tests,
+                [target, generated, alternateSource], alternateTarget).HasValue);
+            Assert.Null(ProjectDiscovery.Validate(project, tests, [.. lines, alternateSource], testTarget));
             Assert.Null(ProjectDiscovery.Validate(project, tests, [.. lines, other], testTarget));
             Assert.Null(ProjectDiscovery.Validate(project, tests, [.. lines, target], testTarget));
             Assert.Null(ProjectDiscovery.Validate(project, tests, lines, target));

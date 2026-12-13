@@ -6,6 +6,9 @@ namespace Rmut.Cli;
 // discovery to the normal per-project MSBuild queries.
 internal sealed class ProjectDiscovery : IDisposable
 {
+    internal static StringComparer PathComparer { get; } =
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+
     private readonly DirectoryInfo folder;
     private readonly Action<string>? log;
     private readonly string production;
@@ -99,18 +102,18 @@ internal sealed class ProjectDiscovery : IDisposable
         var directory = Path.GetDirectoryName(production)!;
         bool Output(string project, string path) => Path.IsPathFullyQualified(path) && File.Exists(path) &&
             Workspace.Contains(Path.Combine(Path.GetDirectoryName(project)!, "bin"), path) &&
-            Path.GetExtension(path) == ".dll";
+            PathComparer.Equals(Path.GetExtension(path), ".dll");
         if (lines.Length < 2 || !Output(production, lines[0]) || !Output(tests, testTarget))
             return null;
 
         var obj = Path.Combine(directory, "obj");
         var bin = Path.Combine(directory, "bin");
-        var sources = new HashSet<string>(StringComparer.Ordinal);
+        var sources = new HashSet<string>(PathComparer);
         foreach (var path in lines.Skip(1))
         {
             cancellation.ThrowIfCancellationRequested();
             if (!Path.IsPathFullyQualified(path) || !Workspace.Contains(directory, path) ||
-                Path.GetExtension(path) != ".cs" || !File.Exists(path))
+                !PathComparer.Equals(Path.GetExtension(path), ".cs") || !File.Exists(path))
                 return null;
             if (!Workspace.Contains(obj, path) && !sources.Add(path))
                 return null;
