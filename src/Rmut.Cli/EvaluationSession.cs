@@ -1011,6 +1011,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return true;
     }
 
+    public bool CanQueueCoverage => xunitLauncher is not null && controlHits is not null;
+
     public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
         coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
@@ -1270,7 +1272,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, executedTests: executedTests) : build;
     }
 
-    internal static bool CanLimitCompilerHeap(Func<string, string?> read) =>
+    internal static bool CanLimitCompilerHeap(Func<string, string?> read, bool attributed = false) =>
+        (!attributed || read("RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP") == "1") &&
         new[] { "DOTNET_", "COMPlus_" }.All(prefix =>
             new[] { "", "SOH", "LOH", "POH" }.All(heap =>
                 read(prefix + "GCHeapHardLimit" + heap) is null &&
@@ -1303,13 +1306,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
-        }
-        if (discovery is not null && environment is not null &&
-            CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
-        {
-            // Build processes only. Tests and standalone retries inherit the caller's settings.
-            environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
-            log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
+            if (CanLimitCompilerHeap(Environment.GetEnvironmentVariable, attributed: discovery is null))
+            {
+                // Limit only the private build processes. Tests and standalone
+                // retries inherit the caller's original environment.
+                if (discovery is not null)
+                {
+                    environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
+                    log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
+                }
+                else
+                {
+                    environment["DOTNET_GCHeapHardLimit"] = "0xA000000";
+                    log?.Invoke("Private attributed build heap limit: 160 MiB per process.");
+                }
+            }
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
@@ -1460,6 +1471,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 _ => "full mutant",
             };
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
+            if (phase == "full mutant" && selection is { } full)
+                log?.Invoke(FormattableString.Invariant($"Full test window: {full.Value.TrimStart('~')}, {started}, {finished}, {Stopwatch.Frequency}."));
             if (phase == "filtered mutant" && selection is { } mutant)
                 log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));
         }

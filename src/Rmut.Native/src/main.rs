@@ -26,6 +26,12 @@ struct RunResult {
 }
 
 #[derive(Deserialize)]
+struct CoveragePlan {
+    ids: Vec<String>,
+    queue: bool,
+}
+
+#[derive(Deserialize)]
 struct BaselineReply {
     result: RunResult,
     deferred: bool,
@@ -244,16 +250,17 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     let mut parallel = HashMap::new();
     if switched && sources.switched_workers == 2 {
-        let eligible: Option<Vec<String>> = if sources.attribute_coverage {
+        let plan: Option<CoveragePlan> = if sources.attribute_coverage {
             Some(host.call(Request::CoverageBatchIds)?)
         } else {
             None
         };
+        let queue = plan.as_ref().is_some_and(|p| p.queue);
         let ids: Vec<_> = candidates
             .iter()
             .flat_map(|file| file.mutations.iter().filter(|mutant| {
                 mutant.can_switch()
-                    && eligible.as_ref().is_none_or(|ids| ids.contains(&mutant.id))
+                    && plan.as_ref().is_none_or(|p| queue || p.ids.contains(&mutant.id))
                     // A block with an enclosed edit may later receive a witness.
                     && !(sources.all_operators && mutant.block && file.mutations.iter().any(|other| {
                         other.id != mutant.id && other.offset >= mutant.offset
@@ -263,7 +270,10 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             }))
             .map(|mutant| mutant.id.clone())
             .collect();
-        for batch in ids.chunks_exact(2) {
+        // Bound each protocol reply. A validated queue includes the final
+        // unpaired edit so full-suite verification can overlap filtered runs.
+        let count = if queue { ids.len() } else { ids.len() / 2 * 2 };
+        for batch in ids[..count].chunks(if queue { 64 } else { 2 }) {
             let results: Vec<Option<RunResult>> = host.call(Request::EvaluateSwitchedBatch {
                 ids: batch.to_vec(),
             })?;

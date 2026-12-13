@@ -440,6 +440,19 @@ incomplete report disable the shortcut. A passing filtered attempt still
 requires the full suite. The benchmark rejects fallback and requires 18
 distinct filtered witnesses matching the reported selections.
 
+When the xUnit control and attributed build both validate, the Rust engine
+sends up to 64 independent edits per request. Two workers start the full-suite
+checks first and take the next edit as soon as a slot opens. The runner records
+results in request order and retries inconclusive filtered attempts with the
+full suite. Enclosing blocks still wait for their nested witnesses.
+
+For RegexValidator, the harness checks the timing windows of all 18 filtered
+kills and the full 927-test verification. It requires the full run to overlap
+filtered execution, a peak of exactly two simultaneous runs and the same
+mutant IDs in the windows and outcome evidence. The measured overlap in
+`coverage_queue_overlap` is diagnostic. The acceptance gates still use the
+entire installed process tree.
+
 Inspect the raw differential as well as the timing summary. In the
 [build-reuse run](https://github.com/RuiCostafrg/rmut/actions/runs/49026443101),
 Stryker reported one constructor edit as uncovered in clean and production-edit
@@ -458,7 +471,15 @@ since filter ignores the constructor. It does not establish exact parity.
 Enable `full_trial` and `attributed_compiler` in the FluentValidation
 all-operator workflow. This selects the isolated xUnit host and
 `--switched-project-compiler single-node-private` for the two-worker seed and
-measured commands. The clean and production-edit cases use five measured pairs
+measured commands. The harness sets `RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP=1`
+to request a 160 MiB managed heap limit per process for both private builds.
+Outside the trial, leave this variable unset for larger projects. Any caller
+heap limit takes precedence. Tests keep their original heap settings.
+The separate 128 MiB cap applies only to NUnit baseline discovery, which
+the xUnit trial does not use. The clean trial records an additional
+unmeasured cgroup profile after the timed runs to identify peak contributors.
+
+The clean and production-edit cases use five measured pairs
 after a warmup. The test-only case checks the known incremental difference.
 
 The [isolated host trial](https://github.com/RuiCostafrg/rmut/actions/runs/49052009332)

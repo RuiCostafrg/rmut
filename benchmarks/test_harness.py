@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
+from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
 from run import verify_nunit_compiler
-from run import verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -84,6 +84,29 @@ class ProjectOverlapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_validator_inventory("rmut", records, spec, allow_no_coverage=True, fresh=True)
 
+    def test_coverage_queue_needs_full_overlap_and_two_worker_limit(self):
+        selected = [("15", "927", f"{i:064X}") for i in range(18)]
+        uncovered = "F" * 64
+        log = ["Coverage queue: 19.", f"Full test window: {uncovered}, 0, 10, 10.",
+               *(f"Filtered test window: {mid}, {i}, {i+1}, 10." for i, (_, _, mid) in enumerate(selected))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(log, selected, uncovered))
+        # A two-tick first run is valid if the next filtered run starts when it ends.
+        longer = [*log[:2], f"Filtered test window: {selected[0][2]}, 0, 2, 10.",
+                  *(f"Filtered test window: {mid}, {i+1}, {i+2}, 10."
+                    for i, (_, _, mid) in enumerate(selected[1:], 1))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(longer, selected, uncovered))
+        # At tick 1 the full suite and both filtered runs would be active.
+        with self.assertRaisesRegex(ValueError, "within two workers"):
+            verify_coverage_queue([*longer[:3], *log[3:]], selected, uncovered)
+        for bad in (log[1:], log[:-1], log + [log[1]], log[:-1] + [log[2]],
+                    [log[0], log[1].replace("0, 10, 10.", "18, 19, 10."), *log[2:]]):
+            with self.assertRaises(ValueError):
+                verify_coverage_queue(bad, selected, uncovered)
+        with self.assertRaises(ValueError):
+            verify_coverage_queue(log, selected, "E" * 64)
+
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]
         log = ["xUnit control matched 15 filtered tests.", "Direct assembly test launched.",
@@ -103,14 +126,19 @@ class ProjectOverlapTests(unittest.TestCase):
                f"Attributed switched compiler pipe: {pipe}", "Switched build: 1.0 s",
                "Attributed compiler stopped before switched control.",
                "Coverage test phase: coverage control, 1.0 s."]
-        verify_attributed_compiler(log)
+        limit = "Private attributed build heap limit: 160 MiB per process."
+        verify_attributed_compiler(log, {"COMPlus_GCHeapHardLimit": "10000000"})
+        with self.assertRaises(ValueError):
+            verify_attributed_compiler([limit, *log], {"DOTNET_GCHeapHardLimit": "10000000"})
+        log = [limit, *log[:3], limit, *log[3:]]
+        verify_attributed_compiler(log, {})
         for i in range(len(log)):
             with self.subTest(missing=i), self.assertRaises(ValueError):
-                verify_attributed_compiler(log[:i] + log[i+1:])
-        for bad in (log[:2] + [log[2].replace("a" * 32, "b" * 32)] + log[3:],
-                    log[:4] + log[4:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
+                verify_attributed_compiler(log[:i] + log[i+1:], {})
+        for bad in (log[:3] + [log[3].replace("a" * 32, "b" * 32)] + log[4:],
+                    log[:6] + log[6:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_attributed_compiler(bad)
+                verify_attributed_compiler(bad, {})
 
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."

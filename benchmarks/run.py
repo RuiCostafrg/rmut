@@ -182,6 +182,31 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
+def verify_coverage_queue(log, selected, uncovered):
+    windows = re.findall(r"^(Filtered|Full) test window: ([0-9A-F]{64}), (\d+), (\d+), (\d+)\.$",
+                         "\n".join(log), re.M)
+    filtered = {mid for scope, mid, *_ in windows if scope == "Filtered"}
+    full = [(mid, int(start), int(end)) for scope, mid, start, end, _ in windows if scope == "Full"]
+    frequencies = {int(row[-1]) for row in windows}
+    if (len(windows) != 19 or len(filtered) != 18 or filtered != {mid for _, _, mid in selected}
+            or len(full) != 1 or full[0][0] != uncovered or uncovered in filtered
+            or len(frequencies) != 1 or 0 in frequencies
+            or any(int(end) <= int(start) for _, _, start, end, _ in windows)
+            or [line for line in log if line.startswith("Coverage queue:")] != ["Coverage queue: 19."]):
+        raise ValueError("Expected 18 filtered runs and one verified full-suite run in the same queue")
+    _, begin, finish = full[0]
+    overlap = sum(max(0, min(finish, int(end)) - max(begin, int(start)))
+                  for scope, _, start, end, _ in windows if scope == "Filtered")
+    active = peak = 0
+    for _, delta in sorted((int(tick), delta) for _, _, start, end, _ in windows
+                           for tick, delta in ((start, 1), (end, -1))):
+        active += delta
+        peak = max(active, peak)
+    if peak != 2 or not overlap:
+        raise ValueError("Expected full-suite and filtered execution to overlap within two workers")
+    return {"launches": len(windows), "peak": peak, "seconds": overlap / frequencies.pop()}
+
+
 def verify_xunit_host(log, selected):
     launches = re.findall(r"^xUnit filtered mutant matched 15 tests for ([a-fA-F0-9]{64})\.$",
                           "\n".join(log), re.M)
@@ -221,13 +246,17 @@ def verify_nunit_compiler(log, environment):
     return pipe[1]
 
 
-def verify_attributed_compiler(log):
+def verify_attributed_compiler(log, environment):
     markers = [line for line in log if line.startswith((
         "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
         "Attributed compiler stopped", "Private compiler cleanup failed:", "Baseline: ",
         "Switched build: ", "Coverage test phase: coverage control,"))]
     if len(markers) != 6:
         raise ValueError("Expected one private compiler across both attributed builds")
+    limits = [line for line in log if line.startswith("Private attributed build heap limit:")]
+    expected = 0 if any(key in environment for key in HEAP_LIMIT_KEYS) else 2
+    if limits != ["Private attributed build heap limit: 160 MiB per process."] * expected:
+        raise ValueError("Unexpected attributed compiler heap limits")
     pipe = re.fullmatch(r"Attributed baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
     if (not pipe or markers[1] != "Baseline: Passed"
             or markers[2] != f"Attributed switched compiler pipe: {pipe[1]}"
@@ -602,7 +631,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     verify_attributed_build(log, spec["require_attributed_build_tests"])
                     result["attributed_build_reused"] = True
                     if spec.get("verify_attributed_compiler"):
-                        verify_attributed_compiler(log)
+                        verify_attributed_compiler(log, ENV)
                         result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 if spec.get("require_attributed_build_tests"):
@@ -644,7 +673,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
                     ):
                         raise ValueError("Expected the direct launcher for each filtered mutant attempt and the shared control")
-                if spec.get("verify_filtered_overlap") and not hits:
+                if spec.get("verify_filtered_overlap") and not hits and spec.get("verify_xunit_host"):
+                    result["coverage_queue_overlap"] = verify_coverage_queue(log, selected, result["uncovered_id"])
+                elif spec.get("verify_filtered_overlap") and not hits:
                     windows = re.findall(r"^Filtered test window: ([0-9A-Fa-f]{64}), (\d+), (\d+), (\d+)\.$",
                                          "\n".join(log), re.M)
                     events = sorted((int(tick), delta) for _, start, end, _ in windows
@@ -855,6 +886,8 @@ def main():
     if args.worker_budget == 2:
         if not spec.get("verify_direct_assembly_launch"):
             parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
+        if args.attributed_compiler:
+            ENV["RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP"] = "1"
         for key in ("rmut_args", "rmut_seed_args"):
             if key in spec:
                 options = spec[key]
@@ -923,7 +956,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", *HEAP_LIMIT_KEYS,
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP", *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

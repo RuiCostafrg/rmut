@@ -7,6 +7,45 @@ namespace Rmut.Cli.Tests;
 public sealed class AttributedBuildTests
 {
     [Fact]
+    public async Task FullSuiteSharesTwoSlotsWithAllRemainingFilteredJobs()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var fullStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var filteredFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var visits = new int[5];
+        var active = 0;
+        var completed = 0;
+        await NativeRunner.RunBatchAsync([0, 1, 2, 3, 4], i => i == 3, async (i, full, token) =>
+        {
+            Assert.InRange(Interlocked.Increment(ref active), 1, 2);
+            Assert.Equal(1, Interlocked.Increment(ref visits[i]));
+            Assert.Equal(i == 3, full);
+            if (full)
+            {
+                fullStarted.SetResult();
+                await filteredFinished.Task.WaitAsync(token);
+            }
+            else
+            {
+                await fullStarted.Task.WaitAsync(token);
+                if (Interlocked.Increment(ref completed) == 4)
+                    filteredFinished.SetResult();
+            }
+            Interlocked.Decrement(ref active);
+        }, timeout.Token);
+        Assert.All(visits, count => Assert.Equal(1, count));
+        Assert.Equal(0, active);
+    }
+
+    [Fact]
+    public async Task CancelledQueueDoesNotStartJobs()
+    {
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            NativeRunner.RunBatchAsync([0], _ => false, (_, _, _) => throw new InvalidOperationException(),
+                new CancellationToken(true)));
+    }
+
+    [Fact]
     public void UncoveredRequiresMatchingLiveProbesAndIdenticalTests()
     {
         var root = Directory.CreateTempSubdirectory("rmut-coverage-check-");
