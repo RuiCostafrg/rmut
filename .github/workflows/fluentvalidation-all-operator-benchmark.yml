@@ -132,7 +132,21 @@ jobs:
           fi
           parent="/sys/fs/cgroup/rmut-fluentvalidation-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
-          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          cleanup_cgroups() {
+            # Kernel accounting can briefly outlive the last harness process.
+            for group in "$parent/harness" "$parent"; do
+              [[ -d "$group" ]] || continue
+              for attempt in {1..50}; do
+                if sudo rmdir "$group" 2>/dev/null; then break; fi
+                sleep 0.1
+              done
+              if [[ -d "$group" ]]; then
+                cat "$group/cgroup.events" "$group/cgroup.procs" >&2
+                return 1
+              fi
+            done
+          }
+          trap cleanup_cgroups EXIT
           echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
           sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
           sudo mkdir "$parent/harness"
@@ -140,6 +154,10 @@ jobs:
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
               "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+            if [[ "$ATTRIBUTED_COMPILER" == true && "$SCENARIO" == clean && "$WORKERS" == 2 ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+                "${common[@]}" --cgroup "$parent" --memory-profile --output "$report/memory-profile"
+            fi
           )
       - name: Profile isolated VSTest startup
         if: matrix.scenario == 'clean' && matrix.scope == 'full' && matrix.workers == 1
@@ -155,6 +173,7 @@ jobs:
           path: |
             ${{ runner.temp }}/benchmark-evidence/**/*.json
             ${{ runner.temp }}/benchmark-evidence/**/*.log
+            ${{ runner.temp }}/benchmark-evidence/**/memory.jsonl
             !${{ runner.temp }}/benchmark-evidence/**/source/**
             !${{ runner.temp }}/benchmark-evidence/**/input/**
             !${{ runner.temp }}/benchmark-evidence/**/fixture/**

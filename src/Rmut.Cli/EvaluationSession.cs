@@ -1305,13 +1305,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
-        }
-        if (discovery is not null && environment is not null &&
-            CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
-        {
-            // Build processes only. Tests and standalone retries inherit the caller's settings.
-            environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
-            log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
+            if (CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
+            {
+                // Limit only the private build processes. Tests and standalone
+                // retries inherit the caller's original environment.
+                if (discovery is not null)
+                {
+                    environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
+                    log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
+                }
+                else
+                {
+                    environment["DOTNET_GCHeapHardLimit"] = "0xA000000";
+                    log?.Invoke("Private attributed build heap limit: 160 MiB per process.");
+                }
+            }
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];

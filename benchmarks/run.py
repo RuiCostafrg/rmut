@@ -246,13 +246,17 @@ def verify_nunit_compiler(log, environment):
     return pipe[1]
 
 
-def verify_attributed_compiler(log):
+def verify_attributed_compiler(log, environment):
     markers = [line for line in log if line.startswith((
         "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
         "Attributed compiler stopped", "Private compiler cleanup failed:", "Baseline: ",
         "Switched build: ", "Coverage test phase: coverage control,"))]
     if len(markers) != 6:
         raise ValueError("Expected one private compiler across both attributed builds")
+    limits = [line for line in log if line.startswith("Private attributed build heap limit:")]
+    expected = 0 if any(key in environment for key in HEAP_LIMIT_KEYS) else 2
+    if limits != ["Private attributed build heap limit: 160 MiB per process."] * expected:
+        raise ValueError("Unexpected attributed compiler heap limits")
     pipe = re.fullmatch(r"Attributed baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
     if (not pipe or markers[1] != "Baseline: Passed"
             or markers[2] != f"Attributed switched compiler pipe: {pipe[1]}"
@@ -627,7 +631,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     verify_attributed_build(log, spec["require_attributed_build_tests"])
                     result["attributed_build_reused"] = True
                     if spec.get("verify_attributed_compiler"):
-                        verify_attributed_compiler(log)
+                        verify_attributed_compiler(log, ENV)
                         result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 if spec.get("require_attributed_build_tests"):

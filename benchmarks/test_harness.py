@@ -118,14 +118,19 @@ class ProjectOverlapTests(unittest.TestCase):
                f"Attributed switched compiler pipe: {pipe}", "Switched build: 1.0 s",
                "Attributed compiler stopped before switched control.",
                "Coverage test phase: coverage control, 1.0 s."]
-        verify_attributed_compiler(log)
+        limit = "Private attributed build heap limit: 160 MiB per process."
+        verify_attributed_compiler(log, {"COMPlus_GCHeapHardLimit": "10000000"})
+        with self.assertRaises(ValueError):
+            verify_attributed_compiler([limit, *log], {"DOTNET_GCHeapHardLimit": "10000000"})
+        log = [limit, *log[:3], limit, *log[3:]]
+        verify_attributed_compiler(log, {})
         for i in range(len(log)):
             with self.subTest(missing=i), self.assertRaises(ValueError):
-                verify_attributed_compiler(log[:i] + log[i+1:])
-        for bad in (log[:2] + [log[2].replace("a" * 32, "b" * 32)] + log[3:],
-                    log[:4] + log[4:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
+                verify_attributed_compiler(log[:i] + log[i+1:], {})
+        for bad in (log[:3] + [log[3].replace("a" * 32, "b" * 32)] + log[4:],
+                    log[:6] + log[6:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_attributed_compiler(bad)
+                verify_attributed_compiler(bad, {})
 
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."
