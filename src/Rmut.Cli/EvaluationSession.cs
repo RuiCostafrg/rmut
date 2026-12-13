@@ -991,6 +991,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return true;
     }
 
+    public bool CanQueueCoverage => xunitLauncher is not null && controlHits is not null;
+
     public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
         coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
@@ -1427,6 +1429,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 _ => "full mutant",
             };
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
+            if (phase == "full mutant" && selection is { } full)
+                log?.Invoke(FormattableString.Invariant($"Full test window: {full.Value.TrimStart('~')}, {started}, {finished}, {Stopwatch.Frequency}."));
             if (phase == "filtered mutant" && selection is { } mutant)
                 log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));
         }

@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
+from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -61,6 +61,21 @@ class ProjectOverlapTests(unittest.TestCase):
         require_validator_inventory("rmut", records, spec, allow_no_coverage=True)
         with self.assertRaises(ValueError):
             require_validator_inventory("rmut", records, spec, allow_no_coverage=True, fresh=True)
+
+    def test_coverage_queue_needs_full_overlap_and_two_worker_limit(self):
+        selected = [("15", "927", f"{i:064X}") for i in range(18)]
+        uncovered = "F" * 64
+        log = ["Coverage queue: 19.", f"Full test window: {uncovered}, 0, 10, 10.",
+               *(f"Filtered test window: {mid}, {i}, {i+1}, 10." for i, (_, _, mid) in enumerate(selected))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(log, selected, uncovered))
+        for bad in (log[1:], log[:-1], log + [log[1]], log[:-1] + [log[2]],
+                    [log[0], log[1].replace("0, 10, 10.", "18, 19, 10."), *log[2:]],
+                    [*log[:2], log[2].replace("0, 1, 10.", "0, 2, 10."), *log[3:]]):
+            with self.assertRaises(ValueError):
+                verify_coverage_queue(bad, selected, uncovered)
+        with self.assertRaises(ValueError):
+            verify_coverage_queue(log, selected, "E" * 64)
 
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]

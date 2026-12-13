@@ -440,6 +440,19 @@ incomplete report disable the shortcut. A passing filtered attempt still
 requires the full suite. The benchmark rejects fallback and requires 18
 distinct filtered witnesses matching the reported selections.
 
+When the xUnit control and attributed build both validate, the Rust engine
+sends up to 64 independent edits per request. Two workers start the full-suite
+checks first and take the next edit as soon as a slot opens. The runner records
+results in request order and retries inconclusive filtered attempts with the
+full suite. Enclosing blocks still wait for their nested witnesses.
+
+For RegexValidator, the harness checks the timing windows of all 18 filtered
+kills and the full 927-test verification. It requires the full run to overlap
+filtered execution, a peak of exactly two simultaneous runs and the same
+mutant IDs in the windows and outcome evidence. The measured overlap in
+`coverage_queue_overlap` is diagnostic. The acceptance gates still use the
+entire installed process tree.
+
 Inspect the raw differential as well as the timing summary. In the
 [build-reuse run](https://github.com/RuiCostafrg/rmut/actions/runs/49026443101),
 Stryker reported one constructor edit as uncovered in clean and production-edit
