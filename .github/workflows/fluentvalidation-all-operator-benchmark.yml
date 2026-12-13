@@ -3,6 +3,10 @@ name: FluentValidation all-operator RegexValidator benchmark
 on:
   workflow_dispatch:
     inputs:
+      xunit_host:
+        description: Use the isolated xUnit host for two-worker filtered mutants
+        type: boolean
+        default: false
       full_trial:
         description: Run the full suite with two workers for clean, production and test-only edits
         type: boolean
@@ -35,6 +39,7 @@ jobs:
     env:
       SCENARIO: ${{ matrix.scenario }}
       TEST_SCOPE: ${{ matrix.scope }}
+      XUNIT_HOST: ${{ inputs.xunit_host }}
       WORKERS: ${{ matrix.workers }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -78,6 +83,9 @@ jobs:
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           common=(--checkout "$RUNNER_TEMP/upstream" --timeout 1200 --stryker-defaults --worker-budget "$WORKERS"
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut")
+          if [[ "$XUNIT_HOST" == true && "$WORKERS" == 2 ]]; then
+            common+=(--xunit-host)
+          fi
           workload="fluentvalidation-regex-all-$TEST_SCOPE"
           if [[ "$SCENARIO" == test-only ]]; then
             status=0

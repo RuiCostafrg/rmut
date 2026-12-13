@@ -423,3 +423,26 @@ Complete hits retain the serial checks around original baseline testing.
 The harness records the intersection of the fingerprint and replay
 preparation intervals. The paired run and separate phase diagnostic
 will show whether the overlap moves the end-to-end result.
+
+### Isolated xUnit trial on FluentValidation
+
+Run the FluentValidation all-operator workflow with both `full_trial` and
+`xunit_host` enabled. The harness selects two workers for both tools and
+passes `--switched-assembly-launch xunit` to Rmut. The installed package
+includes a separate .NET 8 host for the pinned xUnit 2.2.0 execution library,
+VSTest adapter and serial runner configuration. The option leaves the full
+baseline and full switched suite on VSTest.
+
+Before accepting a filtered kill, Rmut requires passing controls from VSTest
+and the isolated host for the same 15 named cases. Each host invocation uses
+a new process and workspace. Ambiguous names, changed runner settings or an
+incomplete report disable the shortcut. A passing filtered attempt still
+requires the full suite. The benchmark rejects fallback and requires 18
+distinct filtered witnesses matching the reported selections.
+
+Inspect the raw differential as well as the timing summary. In the
+[build-reuse run](https://github.com/RuiCostafrg/rmut/actions/runs/49026443101),
+Stryker reported one constructor edit as uncovered in clean and production-edit
+runs and ignored it after the test-only edit. Rmut ran the suite and reported
+a survivor in all three cases. The measurement harness allows the uncovered
+versus survived difference. Exact status parity remains open.

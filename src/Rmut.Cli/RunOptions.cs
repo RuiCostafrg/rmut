@@ -7,7 +7,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, string? MutateFile = null, bool AllOperators = false, bool AttributeCoverage = false, bool DirectAssemblyLaunch = false,
-    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false, bool NUnitFrameworkLaunch = false)
+    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false, bool NUnitFrameworkLaunch = false, bool XunitFrameworkLaunch = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -106,7 +106,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var launcher = paths.GetValueOrDefault("--switched-assembly-launch", "sdk");
-        if (launcher is not ("sdk" or "direct" or "nunit") ||
+        if (launcher is not ("sdk" or "direct" or "nunit" or "xunit") ||
+            (launcher == "xunit" && (coverage != "attributed" || workers != "2")) ||
             (launcher == "nunit" && (projectBuild != "reuse-baseline" || testFramework != "net10.0" || operators != "shared")) ||
             (launcher == "direct" && coverage != "attributed" &&
                 (projectBuild != "reuse-baseline" || testFramework != "net10.0")))
@@ -125,9 +126,9 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
-            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher == "direct",
+            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher is "direct" or "xunit",
             projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler is "private-server" or "single-node-private", artifacts,
-            projectCompiler is "single-node" or "single-node-private", launcher == "nunit");
+            projectCompiler is "single-node" or "single-node-private", launcher == "nunit", launcher == "xunit");
         return true;
     }
 

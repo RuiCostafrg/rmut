@@ -7,10 +7,23 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery, verify_edited_discovery
+from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_xunit_requires_every_filtered_witness(self):
+        selected = [("15", "927", f"{i:064X}") for i in range(18)]
+        log = ["xUnit control matched 15 filtered tests.", "Direct assembly test launched.",
+               *(f"xUnit filtered mutant matched 15 tests for {mid}." for _, _, mid in selected)]
+        self.assertEqual(18, verify_xunit_host(log, selected))
+        for bad in (log[1:], log + [log[0]], log[:-1], log[:-1] + [log[-2]], log + [log[1]],
+                    log[:-1] + [log[-1].replace("15 tests", "14 tests")],
+                    log + ["xUnit result unavailable. Retrying filtered tests through VSTest."]):
+            with self.assertRaises(ValueError):
+                verify_xunit_host(bad, selected)
+        with self.assertRaises(ValueError):
+            verify_xunit_host(log, selected[:-1])
+
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."
         build = "Switched build: 1.0 s"

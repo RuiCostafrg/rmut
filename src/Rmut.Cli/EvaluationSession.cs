@@ -39,6 +39,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly string? coveragePath;
+    private readonly bool xunitFrameworkLaunch;
+    private XunitLauncher? xunitLauncher;
     private readonly bool directAssemblyLaunch;
     private readonly bool nunitFrameworkLaunch;
     private NUnitLauncher? nunitLauncher;
@@ -89,6 +91,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
         allOperators = options.AllOperators;
+        xunitFrameworkLaunch = options.XunitFrameworkLaunch;
         directAssemblyLaunch = options.DirectAssemblyLaunch;
         nunitFrameworkLaunch = options.NUnitFrameworkLaunch;
         mutateFile = options.MutateFile is { } path ? Path.GetFullPath(path) : null;
@@ -137,6 +140,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":private-project-compiler";
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
+        if (xunitFrameworkLaunch)
+            execution += ":xunit-serial-2.2";
         if (directAssemblyLaunch)
             execution += ":direct-assembly-launch";
         if (nunitFrameworkLaunch)
@@ -613,6 +618,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
     {
+        xunitLauncher = null;
         nunitLauncher = null;
         if (selector is null)
             return false;
@@ -759,6 +765,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     var filter = AttributedCoverage.Filter(cohort);
                     if (!await ValidateCoverageControlAsync(template, cohort, filter, cancellation))
                         sharedCoverageTests = null;
+                    else if (xunitFrameworkLaunch && assemblyLauncher is not null && switchedTestAssembly is not null)
+                    {
+                        var candidate = new XunitLauncher(cohort);
+                        using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                        var target = independent.Map(Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly)));
+                        if (await candidate.TryRunAsync(target, new(selector, "off"), timeout, cancellation) is [])
+                        {
+                            xunitLauncher = candidate;
+                            log?.Invoke($"xUnit control matched {cohort.Count} filtered tests.");
+                        }
+                    }
                 }
                 log?.Invoke($"Attributed coverage: {coveringTests?.Count ?? 0} mutants, {baselineTests.Count} baseline tests.");
             }
@@ -1322,8 +1339,30 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         var launcher = filter is not null && privateAssembly is not null
             ? assemblyLauncher : null;
-        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
-            filter, failedTests, launcher);
+        RunResult result;
+        if (xunitLauncher is { } xunit && selection is { } active && filter == xunit.Filter &&
+            privateAssembly is not null && executedTests is not null && failedTests is not null &&
+            sharedCoverageTests is { } cohort)
+        {
+            var failures = await xunit.TryRunAsync(privateAssembly, active, timeout, cancellation);
+            if (failures is null)
+            {
+                Interlocked.CompareExchange(ref xunitLauncher, null, xunit);
+                log?.Invoke("xUnit result unavailable. Retrying filtered tests through VSTest.");
+                using var clean = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                return await TestSwitchedAsync(template, clean, cancellation, selection, useDirectPlan,
+                    executedTests, filter, failedTests);
+            }
+            executedTests.AddRange(cohort);
+            failedTests.AddRange(failures);
+            log?.Invoke($"Test cases executed: {cohort.Count} (attributed).");
+            log?.Invoke($"xUnit filtered mutant matched {cohort.Count} tests for {active.Value}.");
+            result = failures.Length == 0 ? new RunResult(Outcome.Passed) :
+                new RunResult(Outcome.TestFailed, string.Join(Environment.NewLine, failures.Select(t => t.DisplayName)));
+        }
+        else
+            result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, executedTests,
+                filter, failedTests, launcher);
         if (launcher is not null && result.Outcome is Outcome.RunnerError or Outcome.TimedOut)
             Interlocked.CompareExchange(ref assemblyLauncher, null, launcher);
         var finished = Stopwatch.GetTimestamp();
