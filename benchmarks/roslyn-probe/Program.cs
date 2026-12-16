@@ -90,7 +90,28 @@ foreach (var value in new[] { "M", "null" })
     if (ids.Length != 0 || !controlHashes.Add(hash))
         throw new InvalidDataException("Expected a distinct method-group reference.");
 }
-Console.WriteLine("Baseline and five controls passed.");
+// Even textually identical lambdas can bind to a different delegate or
+// capture a local in place of a constant after an edit elsewhere in the method.
+(Compilation Compilation, MethodDeclarationSyntax Method) LambdaControl(string declaration, string type)
+{
+    var source = $"class LambdaControl {{ void Run() {{ {declaration} int n = 1; System.Func<{type}> f = () => n; }} }}";
+    var tree = CSharpSyntaxTree.ParseText(source, command.ParseOptions, "LambdaControl.cs", Encoding.UTF8);
+    var compilation = baseline.AddSyntaxTrees(tree);
+    var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Single();
+    if (compilation.GetSemanticModel(tree).GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error))
+        throw new InvalidDataException("Invalid lambda control.");
+    return (compilation, method);
+}
+
+var stable = LambdaControl("const", "int");
+var same = LambdaControl("const", "int");
+var captured = LambdaControl("", "int");
+var converted = LambdaControl("const", "long");
+if (!StableClosures(stable.Compilation, stable.Method, same.Compilation, same.Method) ||
+    StableClosures(stable.Compilation, stable.Method, captured.Compilation, captured.Method) ||
+    StableClosures(stable.Compilation, stable.Method, converted.Compilation, converted.Method))
+    throw new InvalidDataException("Failed to distinguish stable and changed lambda bindings.");
+Console.WriteLine("Baseline and compiler, analyzer, generator, reference and closure controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
 bool scoped = args is ["--method"];
 Console.WriteLine(scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
@@ -113,27 +134,38 @@ foreach (var item in cases.RootElement.EnumerateArray())
     driver.RunGeneratorsAndUpdateCompilation(sample, out var compiled, out var messages);
     string[] ids;
     string hash;
-    var method = scoped ? SimpleMethod(tree, span) : null;
+    var method = scoped ? EnclosingMethod(tree, span) : null;
     var replacement = new TextSpan(span.Start, item.GetProperty("replacement").GetString().Length);
-    var body = method is null ? null : SimpleMethod(edit, replacement);
-    if (body is null || body.SpanStart != method.SpanStart || !tree.IsEquivalentTo(edit, topLevel: true) ||
-        messages.Length != 0 || compiled.SyntaxTrees.Count() != trees.Length ||
-        HasMethodGroup(updated, method) || HasMethodGroup(compiled, body))
+    var body = method is null ? null : EnclosingMethod(edit, replacement);
+    string[] localErrors = null;
+    if (body is not null && body.SpanStart == method.SpanStart && tree.IsEquivalentTo(edit, topLevel: true) &&
+        messages.Length == 0 && compiled.SyntaxTrees.Count() == trees.Length)
+    {
+        var model = compiled.GetSemanticModel(edit);
+        var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
+        localErrors = model.GetDiagnostics(body.Span).Concat(reports)
+            .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
+            .Select(d => d.Id).Distinct().Order().ToArray();
+    }
+    if (localErrors is { Length: > 0 })
+    {
+        // A compiler error needs no assembly. Still check the exact diagnostic IDs against the SDK.
+        ids = localErrors;
+        hash = null;
+        predicted++;
+    }
+    else if (localErrors is not null && StableClosures(updated, method, compiled, body) &&
+        !HasMethodGroup(updated, method) && !HasMethodGroup(compiled, body))
+    {
+        ids = localErrors;
+        hash = expected;
+        predicted++;
+    }
+    else
     {
         var started = timer.Elapsed;
         (ids, hash) = await Classify(compiled, messages);
         fullTime += timer.Elapsed - started;
-    }
-    else
-    {
-        var model = compiled.GetSemanticModel(edit);
-        var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
-        ids = model.GetDiagnostics(body.Span).Concat(reports)
-            .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
-            .Select(d => d.Id).Distinct().Order().ToArray();
-        // Hypothesis only. Compare against the actual independent SDK output below.
-        hash = ids.Length == 0 ? expected : null;
-        predicted++;
     }
     if (!ids.SequenceEqual(item.GetProperty("errors").EnumerateArray().Select(i => i.GetString())) ||
         hash != item.GetProperty("digest").GetString())
@@ -157,13 +189,35 @@ static bool HasMethodGroup(Compilation compilation, BaseMethodDeclarationSyntax 
         .Any(expression => model.GetConversion(expression).IsMethodGroup);
 }
 
-static BaseMethodDeclarationSyntax SimpleMethod(SyntaxTree tree, TextSpan span)
+static BaseMethodDeclarationSyntax EnclosingMethod(SyntaxTree tree, TextSpan span) =>
+    tree.GetRoot().FindNode(span).AncestorsAndSelf().OfType<BaseMethodDeclarationSyntax>().FirstOrDefault();
+
+static bool StableClosures(Compilation original, BaseMethodDeclarationSyntax before,
+    Compilation edited, BaseMethodDeclarationSyntax after)
 {
-    var method = tree.GetRoot().FindNode(span).AncestorsAndSelf().OfType<BaseMethodDeclarationSyntax>().FirstOrDefault();
-    if (method is null || method.DescendantNodes().Any(n =>
-        n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax))
-        return null;
-    return method;
+    static IEnumerable<SyntaxNode> Closures(SyntaxNode method) =>
+        method.DescendantNodes().Where(n =>
+            n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax);
+    var oldClosures = Closures(before).ToArray();
+    var newClosures = Closures(after).ToArray();
+    if (oldClosures.Length != newClosures.Length)
+        return false;
+    for (var i = 0; i < oldClosures.Length; i++)
+    {
+        if (oldClosures[i] is not LambdaExpressionSyntax prior ||
+            newClosures[i] is not LambdaExpressionSyntax next || !prior.IsEquivalentTo(next))
+            return false;
+        var left = original.GetSemanticModel(prior.SyntaxTree);
+        var right = edited.GetSemanticModel(next.SyntaxTree);
+        if (left.AnalyzeDataFlow(prior) is not { Succeeded: true, Captured.IsEmpty: true } ||
+            right.AnalyzeDataFlow(next) is not { Succeeded: true, Captured.IsEmpty: true } ||
+            left.GetTypeInfo(prior).ConvertedType is not { TypeKind: TypeKind.Delegate } originalDelegate ||
+            right.GetTypeInfo(next).ConvertedType is not { TypeKind: TypeKind.Delegate } editedDelegate ||
+            originalDelegate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) !=
+                editedDelegate.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat))
+            return false;
+    }
+    return true;
 }
 
 sealed class Loader : IAnalyzerAssemblyLoader
