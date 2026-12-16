@@ -206,8 +206,13 @@ HEAP_LIMIT_KEYS = tuple(
 def verify_nunit_compiler(log, environment):
     pgo = "Private NUnit baseline build dynamic PGO disabled."
     expected = 0 if any(key in environment for key in PGO_KEYS) else 1
-    if log.count(pgo) != expected:
+    if log.count(pgo) != expected or log.count("Private NUnit rebuild dynamic PGO disabled.") != expected:
         raise ValueError("Unexpected private NUnit build PGO settings")
+    rebuild = [line for line in log if line.startswith("Private NUnit rebuild heap limit:")]
+    expected_limits = [] if any(key in environment for key in HEAP_LIMIT_KEYS) else [
+        "Private NUnit rebuild heap limit: 64 MiB per process."]
+    if rebuild != expected_limits:
+        raise ValueError("Unexpected private NUnit rebuild heap limit")
     markers = [line for line in log if line.startswith((
         "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
         "NUnit switched compiler pipe:", "NUnit compiler stopped", "Restored original NUnit build", "Private compiler cleanup failed:",

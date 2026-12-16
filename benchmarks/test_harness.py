@@ -16,24 +16,31 @@ class ProjectOverlapTests(unittest.TestCase):
     def test_nunit_requires_matching_private_compiler_and_shutdown(self):
         pipe = "rmut-" + "a" * 32
         pgo = "Private NUnit baseline build dynamic PGO disabled."
+        rebuild_pgo = "Private NUnit rebuild dynamic PGO disabled."
+        rebuild_heap = "Private NUnit rebuild heap limit: 64 MiB per process."
         log = ["Private NUnit baseline build heap limit: 128 MiB per process.",
                f"NUnit baseline compiler pipe: {pipe}",
                f"NUnit switched compiler pipe: {pipe}",
                "NUnit compiler stopped before switched control.",
                "Restored original NUnit build before baseline tests.", "Baseline: Passed",
                "NUnit framework control matched 100 project tests."]
+        log.append(rebuild_heap)
         for key in ("DOTNET_TieredPGO", "COMPlus_TieredPGO"):
             for value in ("0", "1"):
                 self.assertEqual(pipe, verify_nunit_compiler(log, {key: value}))
                 with self.assertRaisesRegex(ValueError, "PGO"):
                     verify_nunit_compiler([pgo, *log], {key: value})
-        for invalid in (log, [pgo, pgo, *log]):
+        for invalid in (log, [pgo, *log], [rebuild_pgo, *log], [pgo, pgo, rebuild_pgo, *log]):
             with self.assertRaisesRegex(ValueError, "PGO"):
                 verify_nunit_compiler(invalid, {})
+        log.append(rebuild_pgo)
         self.assertEqual(pipe, verify_nunit_compiler([pgo, *log], {}))
+        for bad in (log[:-2] + [rebuild_pgo], log + [rebuild_heap]):
+            with self.assertRaisesRegex(ValueError, "rebuild heap"):
+                verify_nunit_compiler([pgo, *bad], {})
         for key in ("DOTNET_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent",
                     "DOTNET_GCHeapHardLimitSOHPercent", "COMPlus_GCHeapHardLimitLOH"):
-            self.assertEqual(pipe, verify_nunit_compiler([pgo, *log[1:]], {key: "10"}))
+            self.assertEqual(pipe, verify_nunit_compiler([pgo, *log[1:-2], rebuild_pgo], {key: "10"}))
             with self.assertRaises(ValueError):
                 verify_nunit_compiler([pgo, *log], {key: "10"})
         with self.assertRaises(ValueError):

@@ -1327,7 +1327,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDUSESERVER"] = "0",
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
-        if (environment is not null && (discovery is not null || (singleBuildNode && coveragePath is not null)))
+        var nunitRebuild = skipRestore && baselinePending && cleanProjectInputs is not null &&
+            nunitFrameworkLaunch && server is not null && server == compilerServer;
+        var privateNUnit = discovery is not null || nunitRebuild;
+        if (environment is not null && (privateNUnit || (singleBuildNode && coveragePath is not null)))
         {
             // The private compiler serves one project at a time. Avoid reserving
             // a server GC heap per processor for this short-lived build.
@@ -1337,19 +1340,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     environment[$"DOTNET_{key}"] = value;
         }
         // The private NUnit compiler lives for only two builds.
-        if (discovery is not null && environment is not null &&
+        if (privateNUnit && environment is not null &&
             Environment.GetEnvironmentVariable("DOTNET_TieredPGO") is null &&
             Environment.GetEnvironmentVariable("COMPlus_TieredPGO") is null)
         {
             environment["DOTNET_TieredPGO"] = "0";
-            log?.Invoke("Private NUnit baseline build dynamic PGO disabled.");
+            log?.Invoke(nunitRebuild ? "Private NUnit rebuild dynamic PGO disabled." :
+                "Private NUnit baseline build dynamic PGO disabled.");
         }
-        if (discovery is not null && environment is not null &&
+        if (privateNUnit && environment is not null &&
             CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
         {
             // Build processes only. Tests and standalone retries inherit the caller's settings.
-            environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
-            log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
+            // The no-restore MSBuild client reuses the already running compiler.
+            environment["DOTNET_GCHeapHardLimit"] = nunitRebuild ? "0x4000000" : "0x8000000";
+            log?.Invoke(nunitRebuild ? "Private NUnit rebuild heap limit: 64 MiB per process." :
+                "Private NUnit baseline build heap limit: 128 MiB per process.");
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
