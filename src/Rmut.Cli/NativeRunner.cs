@@ -65,9 +65,7 @@ internal static class NativeRunner
             var compilerStopped = await session.TryStopCompilerAsync();
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
-                if (compilerStopped)
-                    session.Save(report, cancellation);
-                return report;
+                return session.Complete(report, cancellation, publish: compilerStopped);
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
@@ -78,6 +76,16 @@ internal static class NativeRunner
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    internal static Task RunBatchAsync(IEnumerable<int> pending, Func<int, bool> fullSuite,
+        Func<int, bool, CancellationToken, Task> run, CancellationToken cancellation)
+    {
+        // Start long full-suite work first and refill each slot independently.
+        var jobs = pending.Select(index => (Index: index, Full: fullSuite(index))).OrderByDescending(job => job.Full);
+        return Parallel.ForEachAsync(jobs,
+            new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellation },
+            async (job, token) => await run(job.Index, job.Full, token));
     }
 
     private static async Task<RunReport> RunEngineAsync(
@@ -97,6 +105,7 @@ internal static class NativeRunner
         {
             // Each line is one request. Only requests that invoke the SDK receive a reply.
             var sourceCount = 0;
+            HashSet<string>? filteredIds = null;
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
                 var request = JsonSerializer.Deserialize<Request>(line, Protocol);
@@ -134,15 +143,18 @@ internal static class NativeRunner
                         await ReplyAsync(ready);
                         break;
                     case CoverageBatchIds when session.SwitchedWorkers == 2:
-                        await ReplyAsync(session.CoverageBatchIds());
+                        var eligible = session.CoverageBatchIds();
+                        filteredIds = session.CanQueueCoverage ? eligible.ToHashSet(StringComparer.Ordinal) : null;
+                        await ReplyAsync(new { ids = eligible, queue = filteredIds is not null });
                         break;
                     case EvaluateSwitchedBatch batch when session.SwitchedWorkers == 2 &&
-                        batch.Ids is { Length: 2 } && batch.Ids.All(id => id is { Length: 64 }) &&
-                        batch.Ids[0] != batch.Ids[1]:
-                        log("Switched batch: 2.");
-                        var filteredOnly = session.AttributedCoverageEnabled;
-                        var pending = new Task<RunResult?>[batch.Ids.Length];
-                        var reusedBatch = new bool[batch.Ids.Length];
+                        batch.Ids is { Length: > 0 and <= 64 } &&
+                        (filteredIds is not null || batch.Ids.Length == 2) &&
+                        batch.Ids.All(id => id is { Length: 64 }) &&
+                        batch.Ids.Distinct(StringComparer.Ordinal).Count() == batch.Ids.Length:
+                        log(filteredIds is null ? "Switched batch: 2." : $"Coverage queue: {batch.Ids.Length}.");
+                        var results = new RunResult?[batch.Ids.Length];
+                        var pending = new List<int>();
                         for (var index = 0; index < batch.Ids.Length; index++)
                         {
                             var id = batch.Ids[index];
@@ -150,20 +162,26 @@ internal static class NativeRunner
                             {
                                 log($"Reused outcome {id}");
                                 session.Remember(id, batchReuse, switched: true);
-                                reusedBatch[index] = true;
-                                pending[index] = Task.FromResult<RunResult?>(batchReuse);
+                                results[index] = batchReuse;
                             }
                             else
-                                pending[index] = session.EvaluateSwitchedAsync(id, cancellation, filteredOnly);
+                                pending.Add(index);
                         }
-                        var results = await Task.WhenAll(pending);
-                        for (var index = 0; index < results.Length; index++)
+                        var cohort = filteredIds;
+                        await RunBatchAsync(pending, index => cohort is not null && !cohort.Contains(batch.Ids[index]),
+                            async (index, full, token) =>
+                            {
+                                results[index] = await session.EvaluateSwitchedAsync(batch.Ids[index], token,
+                                    filteredOnly: session.AttributedCoverageEnabled && !full, skipCoverage: full);
+                            }, cancellation);
+                        // Cache writes and retries stay serial and in request order.
+                        foreach (var index in pending)
                         {
-                            if (reusedBatch[index])
-                                continue;
-                            if (filteredOnly && results[index] is null)
-                                results[index] = await session.EvaluateSwitchedAsync(batch.Ids[index], cancellation, skipCoverage: true);
-                            RecordSwitched(batch.Ids[index], results[index]);
+                            var id = batch.Ids[index];
+                            if (session.AttributedCoverageEnabled && results[index] is null &&
+                                (cohort is null || cohort.Contains(id)))
+                                results[index] = await session.EvaluateSwitchedAsync(id, cancellation, skipCoverage: true);
+                            RecordSwitched(id, results[index]);
                         }
                         await ReplyAsync(results);
                         break;

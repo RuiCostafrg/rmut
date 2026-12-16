@@ -182,7 +182,37 @@ def extract_source(spec, workspace, checkout, manifest=None):
     if "cache_inputs" in spec:
         write_json(workspace / "cache-inputs.json", spec["cache_inputs"])
 
-def verify_xunit_host(log, selected):
+def verify_coverage_queue(log, selected, uncovered):
+    windows = re.findall(r"^(Filtered|Full) test window: ([0-9A-F]{64}), (\d+), (\d+), (\d+)\.$",
+                         "\n".join(log), re.M)
+    filtered = {mid for scope, mid, *_ in windows if scope == "Filtered"}
+    full = [(mid, int(start), int(end)) for scope, mid, start, end, _ in windows if scope == "Full"]
+    frequencies = {int(row[-1]) for row in windows}
+    if (len(windows) != 19 or len(filtered) != 18 or filtered != {mid for _, _, mid in selected}
+            or len(full) != 1 or full[0][0] != uncovered or uncovered in filtered
+            or len(frequencies) != 1 or 0 in frequencies
+            or any(int(end) <= int(start) for _, _, start, end, _ in windows)
+            or [line for line in log if line.startswith("Coverage queue:")] != ["Coverage queue: 19."]):
+        raise ValueError("Expected 18 filtered runs and one verified full-suite run in the same queue")
+    _, begin, finish = full[0]
+    overlap = sum(max(0, min(finish, int(end)) - max(begin, int(start)))
+                  for scope, _, start, end, _ in windows if scope == "Filtered")
+    active = peak = 0
+    for _, delta in sorted((int(tick), delta) for _, _, start, end, _ in windows
+                           for tick, delta in ((start, 1), (end, -1))):
+        active += delta
+        peak = max(active, peak)
+    if peak != 2 or not overlap:
+        raise ValueError("Expected full-suite and filtered execution to overlap within two workers")
+    return {"launches": len(windows), "peak": peak, "seconds": overlap / frequencies.pop()}
+
+
+def verify_xunit_host(log, selected, uncovered=None):
+    if uncovered is not None:
+        full = [line for line in log if line.startswith("xUnit verification matched ")]
+        if (full != [f"xUnit verification matched 927 tests for {uncovered}."]
+                or any(line.startswith("Retrying full xUnit verification") for line in log)):
+            raise ValueError("Expected one full xUnit verification without fallback")
     launches = re.findall(r"^xUnit filtered mutant matched 15 tests for ([a-fA-F0-9]{64})\.$",
                           "\n".join(log), re.M)
     if (log.count("xUnit control matched 15 filtered tests.") != 1
@@ -232,13 +262,24 @@ def verify_nunit_compiler(log, environment):
     return pipe[1]
 
 
-def verify_attributed_compiler(log):
+def verify_attributed_compiler(log, environment, *, after_build=False):
     markers = [line for line in log if line.startswith((
         "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
         "Attributed compiler stopped", "Private compiler cleanup failed:", "Baseline: ",
-        "Switched build: ", "Coverage test phase: coverage control,"))]
+        "Switched build: ", "Coverage test phase: coverage control,",
+        "Restored original attributed build", "Original baseline test:"))]
+    if after_build:
+        if (len(markers) != 8 or markers[3] != "Attributed compiler stopped before switched control."
+                or markers[4] != "Restored original attributed build before baseline tests."
+                or not markers[5].startswith("Original baseline test: ") or markers[6] != "Baseline: Passed"):
+            raise ValueError("Expected the restored original baseline after compiler shutdown")
+        markers = [markers[0], markers[6], markers[1], markers[2], markers[3], markers[7]]
     if len(markers) != 6:
         raise ValueError("Expected one private compiler across both attributed builds")
+    limits = [line for line in log if line.startswith("Private attributed build heap limit:")]
+    expected = 0 if any(key in environment for key in HEAP_LIMIT_KEYS) else 2
+    if limits != ["Private attributed build heap limit: 160 MiB per process."] * expected:
+        raise ValueError("Unexpected attributed compiler heap limits")
     pipe = re.fullmatch(r"Attributed baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
     if (not pipe or markers[1] != "Baseline: Passed"
             or markers[2] != f"Attributed switched compiler pipe: {pipe[1]}"
@@ -272,6 +313,14 @@ def verify_edited_discovery(log, restored):
         raise ValueError("Expected discovery reuse only for the validated edited baseline")
 
 
+def attributed_overlap_seconds(log):
+    matches = [float(match[1]) for line in log
+               if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
+    if len(matches) != 1 or matches[0] <= 0:
+        raise ValueError("Expected cache hashing during the attributed build")
+    return matches[0]
+
+
 def project_overlap_seconds(log, hits):
     matches = [float(match[1]) for line in log
                if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
@@ -289,6 +338,8 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         command = [str(args.rmut), "run", "--project", spec["project"],
                    "--test-project", spec["test_project"], "--json", str(report)]
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
+        if spec.get("test_changes") and not fresh:
+            options = [*options, "--since-filter", "test-changes"]
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
@@ -328,6 +379,21 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         (workspace / spec["test_project"]).parent,
         None,
     )
+
+
+def verified_test_changes(data):
+    # Compare the public report as emitted. Validate coverage and block witnesses
+    # separately against the unfiltered evidence from the exact same execution.
+    filtered = [m for m in data["mutants"] if "rawOutcome" in m or "rawDetails" in m]
+    if len(filtered) != 1:
+        raise ValueError("Expected one raw outcome for the test-only edit")
+    row = filtered[0]
+    if (row["outcome"] != "ignored" or row.get("details") != "Removed by since filter"
+            or row.get("rawOutcome") != "noCoverage"
+            or row.get("rawDetails") != "Full suite passed without reaching the selected edit."):
+        raise ValueError("Invalid test-only coverage evidence")
+    raw = dict(row, outcome=row["rawOutcome"], details=row["rawDetails"])
+    return dict(data, mutants=[raw if m is row else m for m in data["mutants"]])
 
 
 def verify_block_witnesses(mutants):
@@ -370,7 +436,7 @@ def require_validator_inventory(tool, records, spec, *, allow_no_coverage, allow
         outcome = records.get(survivor, {})
         if counts == {"killed": 18, "noCoverage": 1, "ignored": 3} and outcome.get("outcome") == "noCoverage":
             return
-        if tool == "stryker" and allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
+        if allow_since_skip and counts == {"killed": 18, "ignored": 4} and outcome == {
             "outcome": "ignored", "reason": "Removed by since filter",
         }:
             return
@@ -427,7 +493,15 @@ def run_tool(tool, args, spec, run_dir):
             if fresh_sample.get("error"):
                 raise ValueError("Fresh control did not produce a completed mutation report")
             if tool == "rmut" and spec.get("require_attributed_build_tests"):
-                verify_uncovered_against_fresh(result["fresh_differential"])
+                if spec.get("test_changes"):
+                    raw = {tuple(row["identity"]): {"outcome": row["outcome"], "reason": row["reason"]}
+                           for row in sample["raw_mutants"]}
+                    result["raw_fresh_differential"] = differential(fresh_records, raw)
+                    verify_uncovered_against_fresh(result["raw_fresh_differential"])
+                    if any(differential(seed[1], raw).values()):
+                        raise ValueError("Test-only edit changed raw mutation outcomes")
+                else:
+                    verify_uncovered_against_fresh(result["fresh_differential"])
                 result["verified_fresh_survivor"] = True
             elif (tool == "rmut" or spec.get("verify_fresh_control")) and any(result["fresh_differential"].values()):
                 raise ValueError(f"{tool} outcomes differ from fresh execution")
@@ -508,6 +582,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
+            if spec.get("test_changes") and not seed and not fresh:
+                data = verified_test_changes(data)
+                evidence = rmut_records(data, workspace)
+                require_validator_inventory(tool, evidence, spec, allow_no_coverage=True)
+                result["raw_mutants"] = [{"identity": list(key), **value} for key, value in evidence.items()]
             hits = []
             if args.scenario == "incremental":
                 hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
@@ -613,7 +692,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     verify_attributed_build(log, spec["require_attributed_build_tests"])
                     result["attributed_build_reused"] = True
                     if spec.get("verify_attributed_compiler"):
-                        verify_attributed_compiler(log)
+                        after_build = spec.get("baseline_after_build", False)
+                        verify_attributed_compiler(log, ENV, after_build=after_build)
+                        if after_build and args.scenario == "incremental" and not hits:
+                            result["attributed_overlap_seconds"] = attributed_overlap_seconds(log)
                         result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 if spec.get("require_attributed_build_tests"):
@@ -650,12 +732,15 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if spec.get("verify_direct_assembly_launch"):
                     result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
                     if spec.get("verify_xunit_host"):
-                        result["xunit_launches"] = verify_xunit_host(log, selected)
+                        result["xunit_launches"] = verify_xunit_host(
+                            log, selected, result["uncovered_id"] if spec.get("baseline_after_build") and not hits else None)
                     elif not hits and result["direct_assembly_launches"] != (
                         result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
                     ):
                         raise ValueError("Expected the direct launcher for each filtered mutant attempt and the shared control")
-                if spec.get("verify_filtered_overlap") and not hits:
+                if spec.get("verify_filtered_overlap") and not hits and spec.get("verify_xunit_host"):
+                    result["coverage_queue_overlap"] = verify_coverage_queue(log, selected, result["uncovered_id"])
+                elif spec.get("verify_filtered_overlap") and not hits:
                     windows = re.findall(r"^Filtered test window: ([0-9A-Fa-f]{64}), (\d+), (\d+), (\d+)\.$",
                                          "\n".join(log), re.M)
                     events = sorted((int(tick), delta) for _, start, end, _ in windows
@@ -762,7 +847,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             )
             if not since_skips:
                 require_validator_inventory(tool, records, spec, allow_no_coverage=args.stryker_defaults,
-                                            allow_since_skip=stock_incremental and not args.measure, fresh=fresh)
+                                            allow_since_skip=(stock_incremental and not args.measure) or
+                                            (tool == "rmut" and "raw_mutants" in result), fresh=fresh)
         # Stock Stryker can skip unchanged mutants after loading a baseline.
         if spec.get("require_terminal_outcomes") and (not stock_incremental or args.measure) and any(
             row["outcome"] not in {"killed", "survived"} for row in records.values()
@@ -836,6 +922,8 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--baseline-after-build", action="store_true")
+    parser.add_argument("--test-changes", action="store_true")
     parser.add_argument("--attributed-compiler", action="store_true")
     parser.add_argument("--xunit-host", action="store_true")
     parser.add_argument("--worker-budget", type=int, choices=[1, 2], default=1,
@@ -859,6 +947,12 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.baseline_after_build and not args.attributed_compiler:
+        parser.error("--baseline-after-build requires --attributed-compiler")
+    if args.test_changes:
+        if args.measure or args.scenario != "incremental" or not spec.get("require_attributed_build_tests"):
+            parser.error("--test-changes requires an incremental attributed comparison")
+        spec["test_changes"] = True
     if args.attributed_compiler and not args.xunit_host:
         parser.error("--attributed-compiler requires --xunit-host")
     if args.xunit_host and args.worker_budget != 2:
@@ -866,6 +960,8 @@ def main():
     if args.worker_budget == 2:
         if not spec.get("verify_direct_assembly_launch"):
             parser.error("--worker-budget 2 requires the full attributed RegexValidator workload")
+        if args.attributed_compiler:
+            ENV["RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP"] = "1"
         for key in ("rmut_args", "rmut_seed_args"):
             if key in spec:
                 options = spec[key]
@@ -877,6 +973,11 @@ def main():
                     if args.attributed_compiler:
                         options[options.index("--switched-project-compiler") + 1] = "single-node-private"
                         spec["verify_attributed_compiler"] = True
+                        if args.baseline_after_build:
+                            spec["baseline_after_build"] = True
+                            options.extend(["--switched-baseline", "after-build"])
+                            if args.scenario == "incremental":
+                                options.extend(["--cache-validation", "overlap"])
         for key in ("stryker_config", "stryker_seed_config"):
             if key in spec:
                 spec[key]["concurrency"] = 2
@@ -934,7 +1035,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", *PGO_KEYS, *HEAP_LIMIT_KEYS,
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP", *PGO_KEYS, *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

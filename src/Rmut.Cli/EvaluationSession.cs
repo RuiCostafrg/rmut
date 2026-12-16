@@ -70,6 +70,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool directSwitchedTests;
     private BaselineTestPlan? directTestPlan;
     private bool baselinePending;
+    private readonly bool baselineAfterBuild;
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
@@ -110,9 +111,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         standaloneReplay = options.StandaloneReplay;
         SwitchedWorkers = options.SwitchedWorkers;
         replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
+        baselineAfterBuild = options.BaselineAfterBuild;
         directBaseline = options.DirectBaseline;
         directSwitchedTests = options.DirectSwitchedTests;
         var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
+        if (baselineAfterBuild)
+            execution += ":baseline-after-build";
         if (directSwitchedTests)
             execution += ":direct-all";
         else if (directBaseline)
@@ -195,11 +199,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 }
                 LogProfilePhase("Baseline build snapshot", snapshotStarted);
             }
-            if (nunitFrameworkLaunch && cleanProjectInputs is not null && compilerServer is not null &&
-                projectArtifacts is null && projectBuildSnapshot is { SkippedLinks: false } &&
-                !baselineWorkspace.SkippedLinks)
+            var deferNUnit = nunitFrameworkLaunch && cleanProjectInputs is not null && projectArtifacts is null;
+            if ((deferNUnit || (baselineAfterBuild && coveragePath is not null)) && compilerServer is not null &&
+                projectBuildSnapshot is { SkippedLinks: false } && !baselineWorkspace.SkippedLinks)
             {
-                // Both builds can share the warm compiler without retaining it during VSTest.
+                // Keep the original snapshot untouched until the compiler exits.
                 baselinePending = true;
                 return buildResult;
             }
@@ -423,7 +427,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke("Guarded direct baseline used.");
         var started = Stopwatch.GetTimestamp();
         var result = await TestAsync(privateProject, cancellation, baseline: plan,
-            executedTests: nunitFrameworkLaunch ? baselineTests : null);
+            executedTests: nunitFrameworkLaunch || baselineAfterBuild ? baselineTests : null);
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -445,10 +449,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
         else
         {
-            if (nunitFrameworkLaunch && cleanProjectInputs is not null)
+            if (baselineAfterBuild || (nunitFrameworkLaunch && cleanProjectInputs is not null))
             {
                 baselineWorkspace.RestoreSnapshot(projectBuildSnapshot!);
-                log?.Invoke("Restored original NUnit build before baseline tests.");
+                log?.Invoke(baselineAfterBuild ? "Restored original attributed build before baseline tests." :
+                    "Restored original NUnit build before baseline tests.");
             }
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
@@ -484,15 +489,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cache?.Remember(key, result);
     }
 
-    public void Save(RunReport report, CancellationToken cancellation)
+    public RunReport Complete(RunReport report, CancellationToken cancellation, bool publish)
     {
         if (cache is null)
-            return;
+            return report;
 
         var started = Stopwatch.GetTimestamp();
-        cache.Save(report, cancellation);
+        var saved = cache.Complete(report, cancellation, publish);
         log?.Invoke(FormattableString.Invariant(
             $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return saved;
     }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
@@ -537,7 +543,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
-        if (captured is null && cleanProjectInputs is null && baselinePending &&
+        if (captured is null && cleanProjectInputs is null && baselinePending && !baselineAfterBuild &&
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
@@ -582,7 +588,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
-                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild);
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 LogCacheValidation(started);
             }
 
@@ -594,7 +600,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 // to the fingerprint task. Replay can then modify only its build workspace.
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
                     targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
-                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild);
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
@@ -739,17 +745,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (coveragePath is null && cleanProjectInputs is not null && !await TryStopCompilerAsync())
             return false;
 
-        await CompleteCacheValidationAsync();
+        if (pendingCacheValidation is not null && baselineAfterBuild)
+            replayStarted = Stopwatch.GetTimestamp();
+        else
+            await CompleteCacheValidationAsync();
         Workspace? template = null;
         try
         {
             template = await TryReuseCoverageBuildAsync(files, cancellation);
+            if (pendingCacheValidation is not null)
+                await FinishReplayPreparationAsync();
             if (coveragePath is not null && compilerServer is not null)
             {
                 if (!await TryStopCompilerAsync())
                     return false;
                 log?.Invoke("Attributed compiler stopped before switched control.");
             }
+            if (baselinePending && baselineAfterBuild &&
+                (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+                return false;
             var reusedCoverageBuild = template is not null;
             if (template is null)
             {
@@ -875,7 +889,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<Workspace?> TryReuseCoverageBuildAsync(IReadOnlyList<InstrumentedFile> files,
         CancellationToken cancellation)
     {
-        if (coveragePath is null || selector is null || baselineTests.Count == 0 ||
+        if (coveragePath is null || selector is null || (baselineTests.Count == 0 && !baselinePending) ||
             projectBuildSnapshot is not { SkippedLinks: false } snapshot || baselineWorkspace.SkippedLinks ||
             productionTargetPath is not { } target || !Path.IsPathFullyQualified(target) ||
             !Workspace.Contains(baselineWorkspace.Root, target) || switchedTestAssembly is null)
@@ -883,8 +897,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
-            // Restore pre-test intermediates at their original absolute paths.
-            baselineWorkspace.RestoreSnapshot(snapshot);
+            // Deferred runs already have pristine intermediates at the original
+            // paths and need the untouched snapshot for their baseline tests.
+            if (!baselinePending)
+                baselineWorkspace.RestoreSnapshot(snapshot);
             var assembly = baselineWorkspace.Map(InputPath(switchedTestAssembly));
             var testBuild = await AttributedCoverage.TestBuild.CaptureAsync(
                 baselineWorkspace.Map(InputPath(testProject)), assembly, cancellation);
@@ -1043,6 +1059,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return true;
     }
 
+    internal static async Task<bool> ContainsSwitchAsync(Workspace template, string target, string id,
+        CancellationToken cancellation)
+    {
+        // The deferred baseline restores the original DLL at target. Inspect
+        // the immutable instrumented copy from which each test workspace is made.
+        if (!Workspace.Contains(template.SourceRoot, target))
+            return false;
+        var assembly = template.Map(target);
+        return File.Exists(assembly) &&
+            (await File.ReadAllBytesAsync(assembly, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(id)) >= 0;
+    }
+
+    public bool CanQueueCoverage => xunitLauncher is not null && controlHits is not null;
+
     public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
         coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
@@ -1092,15 +1122,44 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
 
             var workspaceStarted = Stopwatch.GetTimestamp();
-            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-            LogProfilePhase("Switched mutant workspace", workspaceStarted);
             // Missing control markers alone are insufficient. Verify the switch is
             // in the compiled product and repeat coverage with the mutant enabled.
             var verification = $"{coveragePath}-verify-{id}";
             var verify = controlHits is not null && !controlHits.Contains(id) &&
                 !sharedCoverageWitnesses.Contains(id) && !Path.Exists(verification) &&
-                productionTargetPath is { } target && File.Exists(target) &&
-                (await File.ReadAllBytesAsync(target, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(id)) >= 0;
+                productionTargetPath is { } target &&
+                await ContainsSwitchAsync(template, target, id, cancellation);
+            if (verify && baselineAfterBuild && xunitLauncher is not null && switchedTestAssembly is { } assembly)
+            {
+                using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                var targetAssembly = independent.Map(Path.Combine(template.Root, Path.GetRelativePath(root, assembly)));
+                var full = new XunitLauncher(baselineTests);
+                var started = Stopwatch.GetTimestamp();
+                var passed = await full.TryRunAsync(targetAssembly, new(selector, "~" + id), timeout, cancellation, full: true);
+                var finished = Stopwatch.GetTimestamp();
+                var repeated = AttributedCoverage.ReadHits(verification);
+                if (passed is [] && repeated is not null &&
+                    controlHits!.Count > 0 && controlHits.SetEquals(repeated.Keys))
+                {
+                    var elapsed = Stopwatch.GetElapsedTime(started, finished).TotalSeconds;
+                    log?.Invoke($"xUnit verification matched {baselineTests.Count} tests for {id}.");
+                    log?.Invoke($"Test cases executed: {baselineTests.Count} (full).");
+                    log?.Invoke(FormattableString.Invariant($"Coverage test phase: full mutant, {elapsed:F6} s."));
+                    log?.Invoke(FormattableString.Invariant($"Full test window: {id}, {started}, {finished}, {Stopwatch.Frequency}."));
+                    LogSwitchedTestTime(new(selector, "~" + id), started, finished);
+                    log?.Invoke($"Verified uncovered {id} with {baselineTests.Count} passing tests.");
+                    return new RunResult(Outcome.NoCoverage, "Full suite passed without reaching the selected edit.");
+                }
+                // A direct hit rules out reporting this edit as uncovered even if VSTest misses it.
+                if (repeated is null || repeated.ContainsKey(id))
+                    verify = false;
+                // VSTest must produce all its own coverage evidence on retry.
+                if (Directory.Exists(verification))
+                    Directory.Move(verification, verification + "-discarded");
+                log?.Invoke("Retrying full xUnit verification through VSTest.");
+            }
+            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            LogProfilePhase("Switched mutant workspace", workspaceStarted);
             var observedFull = verify ? new List<ExecutedTest>() : null;
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
                 useDirectPlan: UsedCompilerReplay, executedTests: observedFull);
@@ -1302,7 +1361,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, executedTests: executedTests) : build;
     }
 
-    internal static bool CanLimitCompilerHeap(Func<string, string?> read) =>
+    internal static bool CanLimitCompilerHeap(Func<string, string?> read, bool attributed = false) =>
+        (!attributed || read("RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP") == "1") &&
         new[] { "DOTNET_", "COMPlus_" }.All(prefix =>
             new[] { "", "SOH", "LOH", "POH" }.All(heap =>
                 read(prefix + "GCHeapHardLimit" + heap) is null &&
@@ -1364,6 +1424,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             environment["DOTNET_GCHeapHardLimit"] = nunitRebuild ? "0x4000000" : "0x8000000";
             log?.Invoke(nunitRebuild ? "Private NUnit rebuild heap limit: 64 MiB per process." :
                 "Private NUnit baseline build heap limit: 128 MiB per process.");
+        }
+        else if (!privateNUnit && environment is not null && singleBuildNode && coveragePath is not null &&
+            CanLimitCompilerHeap(Environment.GetEnvironmentVariable, attributed: true))
+        {
+            environment["DOTNET_GCHeapHardLimit"] = "0xA000000";
+            log?.Invoke("Private attributed build heap limit: 160 MiB per process.");
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
@@ -1514,6 +1580,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 _ => "full mutant",
             };
             log?.Invoke(FormattableString.Invariant($"Coverage test phase: {phase}, {elapsed:F6} s."));
+            if (phase == "full mutant" && selection is { } full)
+                log?.Invoke(FormattableString.Invariant($"Full test window: {full.Value.TrimStart('~')}, {started}, {finished}, {Stopwatch.Frequency}."));
             if (phase == "filtered mutant" && selection is { } mutant)
                 log?.Invoke(FormattableString.Invariant($"Filtered test window: {mutant.Value}, {started}, {finished}, {Stopwatch.Frequency}."));
         }

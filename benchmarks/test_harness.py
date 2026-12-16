@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
-from run import verify_nunit_compiler
-from run import verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
+from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
+from run import verify_nunit_compiler, attributed_overlap_seconds, verified_test_changes
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -75,6 +75,17 @@ class ProjectOverlapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_uncovered([], [], [], 927)
 
+    def test_since_filter_preserves_independent_coverage_evidence(self):
+        row = {"id": "a", "outcome": "ignored", "details": "Removed by since filter",
+               "rawOutcome": "noCoverage", "rawDetails": "Full suite passed without reaching the selected edit."}
+        data = {"mutants": [row]}
+        self.assertEqual("noCoverage", verified_test_changes(data)["mutants"][0]["outcome"])
+        self.assertEqual("ignored", row["outcome"])
+        for bad in ([], [row, row], [dict(row, rawOutcome="survived")], [dict(row, rawDetails=None)],
+                    [dict(row, details=None)], [dict(row, outcome="killed")]):
+            with self.assertRaises(ValueError):
+                verified_test_changes({"mutants": bad})
+
     def test_fresh_survivor_must_be_the_identical_uncovered_edit(self):
         key = ("Code.cs", 1848, "body", "")
         fresh = {key: {"outcome": "survived"}}
@@ -102,11 +113,41 @@ class ProjectOverlapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             require_validator_inventory("rmut", records, spec, allow_no_coverage=True, fresh=True)
 
+    def test_coverage_queue_needs_full_overlap_and_two_worker_limit(self):
+        selected = [("15", "927", f"{i:064X}") for i in range(18)]
+        uncovered = "F" * 64
+        log = ["Coverage queue: 19.", f"Full test window: {uncovered}, 0, 10, 10.",
+               *(f"Filtered test window: {mid}, {i}, {i+1}, 10." for i, (_, _, mid) in enumerate(selected))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(log, selected, uncovered))
+        # A two-tick first run is valid if the next filtered run starts when it ends.
+        longer = [*log[:2], f"Filtered test window: {selected[0][2]}, 0, 2, 10.",
+                  *(f"Filtered test window: {mid}, {i+1}, {i+2}, 10."
+                    for i, (_, _, mid) in enumerate(selected[1:], 1))]
+        self.assertEqual({"launches": 19, "peak": 2, "seconds": 1.0},
+                         verify_coverage_queue(longer, selected, uncovered))
+        # At tick 1 the full suite and both filtered runs would be active.
+        with self.assertRaisesRegex(ValueError, "within two workers"):
+            verify_coverage_queue([*longer[:3], *log[3:]], selected, uncovered)
+        for bad in (log[1:], log[:-1], log + [log[1]], log[:-1] + [log[2]],
+                    [log[0], log[1].replace("0, 10, 10.", "18, 19, 10."), *log[2:]]):
+            with self.assertRaises(ValueError):
+                verify_coverage_queue(bad, selected, uncovered)
+        with self.assertRaises(ValueError):
+            verify_coverage_queue(log, selected, "E" * 64)
+
     def test_xunit_requires_every_filtered_witness(self):
         selected = [("15", "927", f"{i:064X}") for i in range(18)]
         log = ["xUnit control matched 15 filtered tests.", "Direct assembly test launched.",
                *(f"xUnit filtered mutant matched 15 tests for {mid}." for _, _, mid in selected)]
         self.assertEqual(18, verify_xunit_host(log, selected))
+        uncovered = "F" * 64
+        full = f"xUnit verification matched 927 tests for {uncovered}."
+        self.assertEqual(18, verify_xunit_host(log + [full], selected, uncovered))
+        for evidence in ([], [full, full], [full.replace("927", "926")],
+                         [full.replace(uncovered, "E" * 64)], [full, "Retrying full xUnit verification through VSTest."]):
+            with self.assertRaises(ValueError):
+                verify_xunit_host(log + evidence, selected, uncovered)
         for bad in (log[1:], log + [log[0]], log[:-1], log[:-1] + [log[-2]], log + [log[1]],
                     log[:-1] + [log[-1].replace("15 tests", "14 tests")],
                     log + ["xUnit result unavailable. Retrying filtered tests through VSTest."]):
@@ -121,14 +162,39 @@ class ProjectOverlapTests(unittest.TestCase):
                f"Attributed switched compiler pipe: {pipe}", "Switched build: 1.0 s",
                "Attributed compiler stopped before switched control.",
                "Coverage test phase: coverage control, 1.0 s."]
-        verify_attributed_compiler(log)
+        limit = "Private attributed build heap limit: 160 MiB per process."
+        verify_attributed_compiler(log, {"COMPlus_GCHeapHardLimit": "10000000"})
+        with self.assertRaises(ValueError):
+            verify_attributed_compiler([limit, *log], {"DOTNET_GCHeapHardLimit": "10000000"})
+        log = [limit, *log[:3], limit, *log[3:]]
+        verify_attributed_compiler(log, {})
         for i in range(len(log)):
             with self.subTest(missing=i), self.assertRaises(ValueError):
-                verify_attributed_compiler(log[:i] + log[i+1:])
-        for bad in (log[:2] + [log[2].replace("a" * 32, "b" * 32)] + log[3:],
-                    log[:4] + log[4:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
+                verify_attributed_compiler(log[:i] + log[i+1:], {})
+        for bad in (log[:3] + [log[3].replace("a" * 32, "b" * 32)] + log[4:],
+                    log[:6] + log[6:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_attributed_compiler(bad)
+                verify_attributed_compiler(bad, {})
+
+    def test_original_project_suite_must_pass_between_shutdown_and_control(self):
+        pipe = "rmut-" + "a" * 32
+        env = {"DOTNET_GCHeapHardLimit": "10000000"}
+        log = [f"Attributed baseline compiler pipe: {pipe}", f"Attributed switched compiler pipe: {pipe}",
+               "Switched build: 1.0 s", "Attributed compiler stopped before switched control.",
+               "Restored original attributed build before baseline tests.", "Original baseline test: 2.0 s",
+               "Baseline: Passed", "Coverage test phase: coverage control, 1.0 s."]
+        verify_attributed_compiler(log, env, after_build=True)
+        for i in range(len(log)):
+            with self.assertRaises(ValueError):
+                verify_attributed_compiler(log[:i] + log[i+1:], env, after_build=True)
+        for i in range(len(log)-1):
+            with self.assertRaises(ValueError):
+                verify_attributed_compiler(log[:i] + log[i:i+2][::-1] + log[i+2:], env, after_build=True)
+        window = "Outcome cache project preparation overlap: 0.750000 s"
+        self.assertEqual(0.75, attributed_overlap_seconds([window]))
+        for bad in ([], [window, window], [window.replace("750", "000")]):
+            with self.assertRaises(ValueError):
+                attributed_overlap_seconds(bad)
 
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."

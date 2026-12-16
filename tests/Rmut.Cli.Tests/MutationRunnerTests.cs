@@ -15,6 +15,14 @@ public sealed class MutationRunnerTests
         }
         """;
 
+    [Fact]
+    public void AttributedHeapLimitRequiresExplicitOptIn()
+    {
+        Assert.False(EvaluationSession.CanLimitCompilerHeap(_ => null, attributed: true));
+        Assert.True(EvaluationSession.CanLimitCompilerHeap(
+            key => key == "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP" ? "1" : null, attributed: true));
+    }
+
     [Theory]
     [InlineData("DOTNET_GCHeapHardLimit")]
     [InlineData("COMPlus_GCHeapHardLimitPercent")]
@@ -25,6 +33,8 @@ public sealed class MutationRunnerTests
     {
         Assert.True(EvaluationSession.CanLimitCompilerHeap(_ => null));
         Assert.False(EvaluationSession.CanLimitCompilerHeap(key => key == setting ? "1" : null));
+        Assert.False(EvaluationSession.CanLimitCompilerHeap(
+            key => key == setting || key == "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP" ? "1" : null, attributed: true));
     }
 
     [Theory]
@@ -297,6 +307,23 @@ public sealed class MutationRunnerTests
         new { mutant.Id, mutant.Path, mutant.Line, mutant.Original, mutant.Replacement, mutant.Outcome };
 
     [Fact]
+    public async Task DeferredAttributedBaselineRejectsFailingOriginalBeforeControl()
+    {
+        using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());",
+            "public static class Calculator { public static int Tested() => 3 + 2; }");
+        var log = new List<string>();
+        var report = await fixture.RunDeferredAsync(log.Add);
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+        Assert.DoesNotContain(log, line => line.StartsWith("Coverage test phase:", StringComparison.Ordinal));
+        var stopped = log.IndexOf("Attributed compiler stopped before switched control.");
+        var restored = log.IndexOf("Restored original attributed build before baseline tests.");
+        Assert.True(stopped >= 0 && restored > stopped && log.IndexOf("Baseline: TestFailed") > restored,
+            string.Join(Environment.NewLine, log));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task FailingBaselineStopsBeforeRunningMutants()
     {
         using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());");
@@ -445,6 +472,15 @@ public sealed class MutationRunnerTests
                 { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache, AttributeCoverage = attributeCoverage },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
+
+        public Task<RunReport> RunDeferredAsync(Action<string> log) =>
+            NativeRunner.RunAsync(options with
+            {
+                Switched = true, SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+                AttributeCoverage = true, AllOperators = true, ReuseProjectBuild = true,
+                UseProjectCompilerServer = true, SingleBuildNode = true, BaselineAfterBuild = true,
+                MutateFile = Path.Combine(root.FullName, "prod/Calculator.cs")
+            }, TimeSpan.FromMinutes(5), log, default);
 
         public void AssertInputsUnchanged()
         {

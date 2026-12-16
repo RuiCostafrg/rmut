@@ -430,8 +430,17 @@ Run the FluentValidation all-operator workflow with both `full_trial` and
 `xunit_host` enabled. The harness selects two workers for both tools and
 passes `--switched-assembly-launch xunit` to Rmut. The installed package
 includes a separate .NET 8 host for the pinned xUnit 2.2.0 execution library,
-VSTest adapter and serial runner configuration. The option leaves the full
-baseline and full switched suite on VSTest.
+VSTest adapter and serial runner configuration. VSTest runs the original
+project tests and the full switched control.
+
+The `after_build_trial` workflow also uses the isolated xUnit host to verify
+an apparently uncovered edit. It runs the whole suite in a new workspace.
+Each passing row must match a unique display name and its method in the
+original VSTest inventory, including parameterized rows. The live probe IDs
+must exactly match the switched control. A mismatch triggers a fresh VSTest
+run with separate coverage markers. A hit on the selected edit prevents a
+later miss from qualifying it as uncovered. The benchmark requires all 927
+executed cases and rejects fallback for this verification.
 
 Before accepting a filtered kill, Rmut requires passing controls from VSTest
 and the isolated host for the same 15 named cases. Each host invocation uses
@@ -439,6 +448,19 @@ a new process and workspace. Ambiguous names, changed runner settings or an
 incomplete report disable the shortcut. A passing filtered attempt still
 requires the full suite. The benchmark rejects fallback and requires 18
 distinct filtered witnesses matching the reported selections.
+
+When the xUnit control and attributed build both validate, the Rust engine
+sends up to 64 independent edits per request. Two workers start the full-suite
+checks first and take the next edit as soon as a slot opens. The runner records
+results in request order and retries inconclusive filtered attempts with the
+full suite. Enclosing blocks still wait for their nested witnesses.
+
+For RegexValidator, the harness checks the timing windows of all 18 filtered
+kills and the full 927-test verification. It requires the full run to overlap
+filtered execution, a peak of exactly two simultaneous runs and the same
+mutant IDs in the windows and outcome evidence. The measured overlap in
+`coverage_queue_overlap` is diagnostic. The acceptance gates still use the
+entire installed process tree.
 
 Inspect the raw differential as well as the timing summary. In the
 [build-reuse run](https://github.com/RuiCostafrg/rmut/actions/runs/49026443101),
@@ -450,16 +472,53 @@ The attributed build trial now requires exact statuses for clean and production
 edits, including `noCoverage` for the constructor. The uninstrumented fresh
 Rmut control must report that same edit as surviving and match all other
 outcomes. The harness keeps this difference in `fresh_differential`. The
-test-only control checks the known difference separately because Stryker's
-since filter ignores the constructor. It does not establish exact parity.
+test-only control compares both reports exactly. Use `--test-changes` with
+the incremental comparison to pass `--since-filter test-changes` to Rmut
+during the seed and edited runs. The uninstrumented control runs separately.
+
+This opt-in filter requires attributed coverage and an outcome cache. Only
+the contents of existing C# files under a separate test directory may change.
+Nested project directories and production sources in the test directory
+disable this filter. A hit on an older cache without a test baseline seeds
+one for the next run. Writers use a sibling `.lock` file and skip publication
+if another run replaced the cache. A failed write leaves the verified report
+intact.
+
+The full cache key still invalidates. After execution, an edit uncovered in
+both runs is reported as ignored, with its measured outcome and explanation
+in `rawOutcome` and `rawDetails`. The harness checks the raw evidence against
+the seed, the full-suite log and the independent fresh run. The test-only
+comparison contributes no performance samples.
+
+### Original tests after private compiler shutdown
+
+Select `after_build_trial` in the FluentValidation all-operator workflow for
+clean and production-edit measurements on two workers. The benchmark requires
+the same private compiler for both builds, followed by shutdown, restoration
+of the original project snapshot, a passing original suite and the switched
+control. A failing original baseline prevents mutant execution.
+
+The trial uses `--switched-baseline after-build` with attributed coverage and
+`--switched-project-compiler single-node-private`. With an incremental cache,
+`--cache-validation overlap` lets the immutable input fingerprint run during
+switched compilation on a verified cache miss. The harness requires positive
+overlap and still checks the independent fresh run and all 22 outcomes.
 
 ### Private compiler trial for attributed coverage
 
 Enable `full_trial` and `attributed_compiler` in the FluentValidation
 all-operator workflow. This selects the isolated xUnit host and
 `--switched-project-compiler single-node-private` for the two-worker seed and
-measured commands. The clean and production-edit cases use five measured pairs
-after a warmup. The test-only case checks the known incremental difference.
+measured commands. The harness sets `RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP=1`
+to request a 160 MiB managed heap limit per process for both private builds.
+Outside the trial, leave this variable unset for larger projects. Any caller
+heap limit takes precedence. Tests keep their original heap settings.
+The separate 128 MiB cap applies only to NUnit baseline discovery, which
+the xUnit trial does not use. The clean trial records an additional
+unmeasured cgroup profile after the timed runs to identify peak contributors.
+
+The clean and production-edit cases use five measured pairs
+after a warmup. The test-only case checks filtered and raw results separately.
 
 The [isolated host trial](https://github.com/RuiCostafrg/rmut/actions/runs/49052009332)
 used identical worker budgets and captured 18 filtered witnesses in every pair.
