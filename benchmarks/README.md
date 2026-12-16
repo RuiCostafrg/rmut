@@ -92,6 +92,18 @@ seed cache and zero cache hits after the edit. Rmut still runs its baseline,
 switched tests and required compatibility classification. Only completed
 isolated test outcomes are eligible for caching.
 
+The changed-source compile-only experiment recognizes one SHA-256 digest
+of SonarAnalyzer.CSharp 10.36.0.15337. An inventory of this binary found
+451 C# analyzers with 474 descriptors, no default error descriptors,
+no generators and no suppressors. Only production classification replays
+can omit it. The original, switched, downstream, seed and full control
+builds still load it. SDK analyzers and generators stay enabled. Unknown
+binaries, warning promotion outside the SDK defaults, rule sets, additional
+files and analyzer configuration containing `error` retain the original
+arguments. Diagnostic text for failed replays can omit Sonar warnings.
+The harness checks the omission marker separately for each run and compares
+the resulting mutation outcomes with the full control and Stryker.
+
 The paired configurations explicitly select Stryker coverage analysis
 `off`, disable mutant mixing and bail, and set concurrency to two. The
 workload manifest records the Rmut execution, compiler and compatibility

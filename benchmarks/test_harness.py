@@ -57,6 +57,17 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
                 result, _ = invoke("rmut", args, spec, root, root)
                 self.assertNotIn("error", result)
                 self.assertEqual(result["persistent_compilations"], 1)
+                spec["verify_warning_analyzer"] = True
+                base = (root / "tool.log").read_text()
+                for count in (0, 1, 2):
+                    marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp.\n"
+                    (root / "tool.log").write_text(base + marker * count)
+                    result, _ = invoke("rmut", args, spec, root, root)
+                    if count == 1:
+                        self.assertTrue(result["omitted_warning_analyzer"])
+                        self.assertNotIn("error", result)
+                    else:
+                        self.assertIn("warning-only analyzer", result["error"])
 
     def test_requires_capture_and_complete_replay_counts(self):
         log = """Fresh snapshot used output paths captured during compilation.

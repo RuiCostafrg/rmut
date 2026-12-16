@@ -205,6 +205,8 @@ internal static class NativeRunner
                         log(message.Text);
                         break;
                     case Finish finish when finish.Report is not null:
+                        if (session.OmittedWarningAnalyzer)
+                            log("Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp.");
                         if (session.UsedCapturedFreshOutputs)
                             log("Fresh snapshot used output paths captured during compilation.");
                         foreach (var phase in session.PhaseTimings)

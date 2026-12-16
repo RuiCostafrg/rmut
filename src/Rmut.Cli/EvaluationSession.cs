@@ -412,6 +412,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var packageFiles = useFreshCompilerServer ? FreshBuildSnapshot.CapturePackageFiles(dependencies) : [];
             var compilation = capture is null || !capturedBuildPassed ? null :
                 await capture.ReadFreshCompilationAsync(sdk, intermediate, cancellation);
+            if (changedSources is not null && compilation is not null)
+            {
+                var selected = ClassificationAnalyzers.Select(compilation.Directory, compilation.Arguments, sdk.IsSdkAnalyzer);
+                if (selected.Length != compilation.Arguments.Length)
+                {
+                    compilation = compilation with { Arguments = selected };
+                    OmittedWarningAnalyzer = true;
+                }
+            }
             var snapshot = new Workspace(workspace.Root, cancellation, includeBuildOutputs: true);
             var result = new FreshBuildSnapshot(workspace, snapshot, fingerprint, intermediate, testProductionAssembly,
                 dependencies, packageFiles) { Compilation = compilation, ProbeValidated = forProbe && compilation is not null };
@@ -434,6 +443,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    public bool OmittedWarningAnalyzer { get; private set; }
     public bool UsedCapturedFreshOutputs { get; private set; }
 
     private async Task<(string Intermediate, string Target)?> QueryFreshOutputsAsync(

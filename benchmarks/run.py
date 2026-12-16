@@ -398,6 +398,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["cache_state"] = state[1] if state else None
                     result["reused_outcomes"] = log.splitlines().count("Outcome cache hit.")
                 scoped = args.scenario == "incremental" and not seed and not fresh
+                if spec.get("verify_warning_analyzer"):
+                    marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp."
+                    if log.splitlines().count(marker) != int(scoped):
+                        raise ValueError("Expected warning-only analyzer omission only for incremental classification")
+                    result["omitted_warning_analyzer"] = scoped
                 minimum = 0 if scoped else spec.get("minimum_full_run_switches", 1)
                 result["switched_mutants"] = switched_count(log, data["mutants"], minimum)
                 result["fresh_fallback_reasons"] = dict(Counter(re.findall(
