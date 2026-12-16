@@ -441,6 +441,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["cache_state"] = state[1] if state else None
                     result["reused_outcomes"] = log.splitlines().count("Outcome cache hit.")
                 scoped = args.scenario == "incremental" and not seed and not fresh
+                if ENV.get("RMUT_COMPACT_INCREMENTAL_BUILD") == "1":
+                    marker = "Private incremental build requested GCConserveMemory=9."
+                    if log.splitlines().count(marker) != int(scoped):
+                        raise ValueError("Expected compact private builds only for incremental classification")
+                    result["compact_build"] = scoped
                 if spec.get("verify_warning_analyzer"):
                     marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp."
                     if log.splitlines().count(marker) != int(scoped):

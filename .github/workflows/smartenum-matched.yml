@@ -12,6 +12,9 @@ on:
           - smart-enum-matched-incremental
           - smart-enum-matched
           - smart-enum-matched-edit
+      compact_build:
+        type: boolean
+        default: false
       compiler_probe:
         type: boolean
         default: false
@@ -83,6 +86,7 @@ jobs:
         env:
           WORKLOAD: ${{ matrix.workload }}
           PAIR: ${{ matrix.pair }}
+          RMUT_COMPACT_INCREMENTAL_BUILD: ${{ inputs.compact_build && '1' || '0' }}
           MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

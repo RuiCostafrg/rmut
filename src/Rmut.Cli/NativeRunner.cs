@@ -207,6 +207,8 @@ internal static class NativeRunner
                     case Finish finish when finish.Report is not null:
                         foreach (var id in session.XunitRuns)
                             log($"Isolated xUnit execution {id}");
+                        if (session.UsedCompactBuild)
+                            log("Private incremental build requested GCConserveMemory=9.");
                         if (session.OmittedWarningAnalyzer)
                             log("Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp.");
                         if (session.UsedCapturedFreshOutputs)

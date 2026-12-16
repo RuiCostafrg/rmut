@@ -5,6 +5,24 @@ namespace Rmut.Cli.Tests;
 
 public sealed class CompilerClientTests
 {
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData("0", null, null, false)]
+    [InlineData("1", null, null, true)]
+    [InlineData("1", "0", null, false)]
+    [InlineData("1", null, "5", false)]
+    public void CompactBuildRequiresOptInAndRespectsRuntimeOverrides(string? enabled, string? dotnet,
+        string? legacy, bool expected)
+    {
+        Assert.Equal(expected, EvaluationSession.ConserveBuildMemory(key => key switch
+        {
+            "RMUT_COMPACT_INCREMENTAL_BUILD" => enabled,
+            "DOTNET_GCConserveMemory" => dotnet,
+            "COMPlus_GCConserveMemory" => legacy,
+            _ => throw new ArgumentException(key)
+        }));
+    }
+
     [Fact]
     public void ProbeHandoffRequiresTheSameSdkAndOriginalInputs()
     {

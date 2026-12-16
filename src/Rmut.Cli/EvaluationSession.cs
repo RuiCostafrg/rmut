@@ -910,6 +910,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
     }
 
+    internal static bool ConserveBuildMemory(Func<string, string?> read) =>
+        read("RMUT_COMPACT_INCREMENTAL_BUILD") == "1" &&
+        read("DOTNET_GCConserveMemory") is null && read("COMPlus_GCConserveMemory") is null;
+
+    internal bool UsedCompactBuild { get; private set; }
+
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
         bool rejectFrameworkTypeConflicts = false, bool skipRestore = false, CompilerServer? server = null,
         BaselineBuildMode mode = BaselineBuildMode.Default, CompilerReplay? capture = null)
@@ -926,6 +932,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (environment is not null && changedSources is not null && useFreshCompilerServer)
         {
             arguments = [.. arguments, "-maxcpucount:1"];
+            // Private builds only. Allow the compiler to grow for large inputs and
+            // keep the caller's test processes and standalone retries unchanged.
+            if (ConserveBuildMemory(Environment.GetEnvironmentVariable))
+            {
+                environment["DOTNET_GCConserveMemory"] = "9";
+                UsedCompactBuild = true;
+            }
             if (Environment.GetEnvironmentVariable("DOTNET_GCHeapCount") is null &&
                 Environment.GetEnvironmentVariable("COMPlus_GCHeapCount") is null)
                 environment["DOTNET_GCHeapCount"] = "1";
