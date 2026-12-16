@@ -430,8 +430,17 @@ Run the FluentValidation all-operator workflow with both `full_trial` and
 `xunit_host` enabled. The harness selects two workers for both tools and
 passes `--switched-assembly-launch xunit` to Rmut. The installed package
 includes a separate .NET 8 host for the pinned xUnit 2.2.0 execution library,
-VSTest adapter and serial runner configuration. The option leaves the full
-baseline and full switched suite on VSTest.
+VSTest adapter and serial runner configuration. VSTest runs the original
+project tests and the full switched control.
+
+The `after_build_trial` workflow also uses the isolated xUnit host to verify
+an apparently uncovered edit. It runs the whole suite in a new workspace.
+Each passing row must match a unique display name and its method in the
+original VSTest inventory, including parameterized rows. The live probe IDs
+must exactly match the switched control. A mismatch triggers a fresh VSTest
+run with separate coverage markers. A hit on the selected edit prevents a
+later miss from qualifying it as uncovered. The benchmark requires all 927
+executed cases and rejects fallback for this verification.
 
 Before accepting a filtered kill, Rmut requires passing controls from VSTest
 and the isolated host for the same 15 named cases. Each host invocation uses
