@@ -7,6 +7,10 @@ on:
         description: Run clean and production-edit pairs with the original suite after compiler shutdown
         type: boolean
         default: false
+      test_changes_only:
+        description: Check only test-source changes against both independent seeds
+        type: boolean
+        default: false
       attributed_compiler:
         description: Use the private compiler and isolated xUnit host for two-worker runs
         type: boolean
@@ -36,7 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.after_build_trial && '["clean","incremental"]' || '["clean","incremental","test-only"]') }}
+        scenario: ${{ fromJSON(inputs.test_changes_only && '["test-only"]' || inputs.after_build_trial && '["clean","incremental"]' || '["clean","incremental","test-only"]') }}
         scope: ${{ fromJSON((inputs.full_trial || inputs.after_build_trial) && '["full"]' || '["scoped","full"]') }}
         workers: ${{ fromJSON((inputs.full_trial || inputs.after_build_trial) && '[2]' || '[1,2]') }}
         exclude:
@@ -101,11 +105,10 @@ jobs:
           fi
           workload="fluentvalidation-regex-all-$TEST_SCOPE"
           if [[ "$SCENARIO" == test-only ]]; then
-            status=0
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "incremental-$workload" \
-              "${common[@]}" --scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch \
-              --output "$report/results" || status=$?
-            python3 - "$report/results/pair-01/pair.json" "$status" <<'PY'
+              "${common[@]}" --test-changes --scenario incremental --incremental-patch benchmarks/incremental/fluentvalidation-regex-test-only.patch \
+              --output "$report/results"
+            python3 - "$report/results/pair-01/pair.json" <<'PY'
           import json
           import sys
 
@@ -116,16 +119,15 @@ jobs:
               for stage in (tool, tool["seed"], tool["fresh"]):
                   assert stage["exit_code"] == 0 and "error" not in stage, stage.get("error")
           assert rmut["reused_outcomes"] == 0 and rmut["verified_fresh_survivor"]
-          assert not any(rmut["seed_differential"].values())
+          assert pair["equivalent"] and pair["stable"] and not any(pair["differential"].values())
           assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
           assert stryker["git_changed_files"] == 1
-          diff = pair["differential"]
-          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"]
-          [survivor] = diff["outcome_mismatches"]
-          assert survivor["identity"][1] == 1848 and survivor["rmut"]["outcome"] == "noCoverage"
-          assert survivor["stryker"] == {"outcome": "ignored", "reason": "Removed by since filter"}
-          assert sys.argv[2] == "1"
+          [survivor] = rmut["seed_differential"]["outcome_mismatches"]
+          assert survivor["identity"][1] == 1848 and survivor["stryker"]["outcome"] == "noCoverage"
+          assert survivor["rmut"] == {"outcome": "ignored", "reason": "Removed by since filter"}
           scope = survivor["identity"][0]
+          assert any(row["identity"] == survivor["identity"] and row["reason"] == "Removed by since filter"
+                     for row in stryker["mutants"])
           executed = [row for row in stryker["mutants"] if row["identity"][0] == scope and row["outcome"] == "killed"]
           assert len(executed) == 18 and all(row["reason"] == "One or more covering tests changed" for row in executed)
           PY

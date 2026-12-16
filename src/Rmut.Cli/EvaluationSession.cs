@@ -487,15 +487,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cache?.Remember(key, result);
     }
 
-    public void Save(RunReport report, CancellationToken cancellation)
+    public RunReport Complete(RunReport report, CancellationToken cancellation, bool publish)
     {
         if (cache is null)
-            return;
+            return report;
 
         var started = Stopwatch.GetTimestamp();
-        cache.Save(report, cancellation);
+        var saved = cache.Complete(report, cancellation, publish);
         log?.Invoke(FormattableString.Invariant(
             $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return saved;
     }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
@@ -585,7 +586,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
-                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild);
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 LogCacheValidation(started);
             }
 
@@ -597,7 +598,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 // to the fingerprint task. Replay can then modify only its build workspace.
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
                     targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
-                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild);
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
@@ -1038,6 +1039,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return true;
     }
 
+    internal static async Task<bool> ContainsSwitchAsync(Workspace template, string target, string id,
+        CancellationToken cancellation)
+    {
+        // The deferred baseline restores the original DLL at target. Inspect
+        // the immutable instrumented copy from which each test workspace is made.
+        if (!Workspace.Contains(template.SourceRoot, target))
+            return false;
+        var assembly = template.Map(target);
+        return File.Exists(assembly) &&
+            (await File.ReadAllBytesAsync(assembly, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(id)) >= 0;
+    }
+
     public bool CanQueueCoverage => xunitLauncher is not null && controlHits is not null;
 
     public IReadOnlyList<string> CoverageBatchIds() => sharedCoverageTests is not null &&
@@ -1096,8 +1109,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var verification = $"{coveragePath}-verify-{id}";
             var verify = controlHits is not null && !controlHits.Contains(id) &&
                 !sharedCoverageWitnesses.Contains(id) && !Path.Exists(verification) &&
-                productionTargetPath is { } target && File.Exists(target) &&
-                (await File.ReadAllBytesAsync(target, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(id)) >= 0;
+                productionTargetPath is { } target &&
+                await ContainsSwitchAsync(template, target, id, cancellation);
             var observedFull = verify ? new List<ExecutedTest>() : null;
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
                 useDirectPlan: UsedCompilerReplay, executedTests: observedFull);

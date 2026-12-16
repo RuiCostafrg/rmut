@@ -8,7 +8,7 @@ import unittest
 
 from reports import differential, rmut_records, stryker_records
 from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
-from run import verify_nunit_compiler, attributed_overlap_seconds
+from run import verify_nunit_compiler, attributed_overlap_seconds, verified_test_changes
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -56,6 +56,17 @@ class ProjectOverlapTests(unittest.TestCase):
             verify_uncovered([line], mutants, [target], 927)
         with self.assertRaises(ValueError):
             verify_uncovered([], [], [], 927)
+
+    def test_since_filter_preserves_independent_coverage_evidence(self):
+        row = {"id": "a", "outcome": "ignored", "details": "Removed by since filter",
+               "rawOutcome": "noCoverage", "rawDetails": "Full suite passed without reaching the selected edit."}
+        data = {"mutants": [row]}
+        self.assertEqual("noCoverage", verified_test_changes(data)["mutants"][0]["outcome"])
+        self.assertEqual("ignored", row["outcome"])
+        for bad in ([], [row, row], [dict(row, rawOutcome="survived")], [dict(row, rawDetails=None)],
+                    [dict(row, details=None)], [dict(row, outcome="killed")]):
+            with self.assertRaises(ValueError):
+                verified_test_changes({"mutants": bad})
 
     def test_fresh_survivor_must_be_the_identical_uncovered_edit(self):
         key = ("Code.cs", 1848, "body", "")
