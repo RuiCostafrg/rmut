@@ -469,6 +469,12 @@ during the seed and edited runs. The uninstrumented control runs separately.
 
 This opt-in filter requires attributed coverage and an outcome cache. Only
 the contents of existing C# files under a separate test directory may change.
+Nested project directories and production sources in the test directory
+disable this filter. A hit on an older cache without a test baseline seeds
+one for the next run. Writers use a sibling `.lock` file and skip publication
+if another run replaced the cache. A failed write leaves the verified report
+intact.
+
 The full cache key still invalidates. After execution, an edit uncovered in
 both runs is reported as ignored, with its measured outcome and explanation
 in `rawOutcome` and `rawDetails`. The harness checks the raw evidence against
