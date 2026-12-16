@@ -364,6 +364,14 @@ def switched_count(log, mutants, minimum):
     return len(switches)
 
 
+def verify_local_compiler(log, expected):
+    counts = re.findall(r"^Local SDK compiler responses: (\d+)$", log, re.M)
+    transfers = re.findall(r"^Transferred baseline compiler pipe: rmut-[0-9a-f]{32}$", log, re.M)
+    if expected <= 0 or counts != [str(expected)] or len(transfers) != 1 or "Fresh compiler pipe:" in log:
+        raise ValueError("Expected all isolated compiler requests in the local SDK host")
+    return expected
+
+
 def verify_warm_compiler(log):
     transferred = re.findall(r"^Transferred baseline compiler pipe: (rmut-[0-9a-f]{32})$", log, re.M)
     fresh = re.findall(r"^Fresh compiler pipe: (.+)$", log, re.M)
@@ -472,11 +480,14 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 )
                 if scoped and spec.get("require_xunit_inventory"):
                     result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
-                if scoped and spec.get("require_warm_compiler"):
-                    result["baseline_compiler_pipe"] = verify_warm_compiler(log)
                 if scoped and spec.get("require_captured_snapshot"):
                     result["persistent_compilations"] = verify_snapshot_route(
                         log, spec.get("expected_downstream_replays", 0))
+                if scoped and spec.get("require_warm_compiler"):
+                    if ENV.get("RMUT_LOCAL_COMPILER") == "1":
+                        result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"])
+                    else:
+                        result["baseline_compiler_pipe"] = verify_warm_compiler(log)
                 if not result["required_classification_builds"]:
                     raise ValueError("The installed tool did not use switching and required classification.")
             if spec.get("require_switched") and not seed:

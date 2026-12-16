@@ -87,6 +87,17 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     private bool disableClient;
     public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
+    public bool LocalHost { get; private set; }
+
+    internal async Task<bool> TryUseLocalHostAsync()
+    {
+        if (!OperatingSystem.IsLinux() || SdkDirectory.Name != "10.0.404" ||
+            client is not null || disableClient || LocalHost)
+            return false;
+        await ShutdownAsync();
+        LocalHost = true;
+        return true;
+    }
 
     // Fresh classifications run serially and never share this stream with switched builds.
     public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
@@ -99,7 +110,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         deadline.CancelAfter(timeout);
         try
         {
-            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe);
+            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe, LocalHost);
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token);
             ClientResponses++;
@@ -121,6 +132,12 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public async ValueTask DisposeAsync()
     {
         client?.Dispose();
+        // An MSBuild fallback can start the pipe again during a local trial.
+        await ShutdownAsync();
+    }
+
+    private async Task ShutdownAsync()
+    {
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,
             "exec", assembly, $"-pipename:{pipe}", "-shutdown");
         if (shutdown.ExitCode != 0)

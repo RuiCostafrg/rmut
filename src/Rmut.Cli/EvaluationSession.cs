@@ -43,7 +43,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
     public string? CompilerClientFailure => freshCompilerServer?.ClientFailure;
-    public string? FreshCompilerPipe => freshCompilerServer?.PipeName;
+    public string? FreshCompilerPipe => freshCompilerServer is { LocalHost: false } server ? server.PipeName : null;
+    public int LocalCompilerResponses => freshCompilerServer is { LocalHost: true } server ? server.ClientResponses : 0;
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
 
@@ -471,6 +472,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (forProbe && captureCompileOnly && TryUseBaselineSeed(cancellation))
         {
             RecordPhase("baseline seed reuse", started);
+            if (Environment.GetEnvironmentVariable("RMUT_LOCAL_COMPILER") == "1")
+                await freshCompilerServer!.TryUseLocalHostAsync();
             return;
         }
         freshBuildSnapshot = await SeedFreshBuildAsync(captureCompileOnly, cancellation, forProbe);

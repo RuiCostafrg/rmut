@@ -9,7 +9,7 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_baseline_seed, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
+                 summarize, switched_count, verify_baseline_seed, verify_local_compiler, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
@@ -35,6 +35,16 @@ class SnapshotRouteTests(unittest.TestCase):
                     control + execution + host.replace("A", "B"), control + (execution + host) * 2):
             with self.assertRaises(ValueError):
                 verify_xunit_inventory(log, 118, 8)
+
+    def test_local_compiler_requires_every_response_and_no_fresh_pipe(self):
+        pipe = "rmut-" + "c" * 32
+        transfer = f"Transferred baseline compiler pipe: {pipe}\n"
+        replies = "Local SDK compiler responses: 271\n"
+        self.assertEqual(verify_local_compiler(transfer + replies, 271), 271)
+        for log in (replies, transfer, transfer + replies * 2, transfer + replies.replace("271", "270"),
+                    transfer + replies + f"Fresh compiler pipe: {pipe}\n"):
+            with self.assertRaises(ValueError):
+                verify_local_compiler(log, 271)
 
     def test_warm_compiler_requires_matching_unique_pipes(self):
         pipe = "rmut-" + "a" * 32

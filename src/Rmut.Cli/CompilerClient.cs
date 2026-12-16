@@ -11,7 +11,7 @@ internal sealed class CompilerClient : IDisposable
     private readonly Process process;
     private readonly Task<string> standardError;
 
-    internal CompilerClient(string compiler, string pipe)
+    internal CompilerClient(string compiler, string pipe, bool localHost = false)
     {
         var start = new ProcessStartInfo(Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ?? "dotnet")
         {
@@ -21,7 +21,7 @@ internal sealed class CompilerClient : IDisposable
             RedirectStandardOutput = true,
             RedirectStandardError = true
         };
-        foreach (var arg in new[] { "exec", typeof(CompilerClient).Assembly.Location, "compiler-client", compiler, pipe })
+        foreach (var arg in new[] { "exec", typeof(CompilerClient).Assembly.Location, localHost ? "local-compiler-client" : "compiler-client", compiler, pipe })
             start.ArgumentList.Add(arg);
         process = Process.Start(start) ?? throw new IOException("Cannot start the SDK compiler client.");
         standardError = DrainErrorAsync(process.StandardError);
@@ -72,7 +72,7 @@ internal sealed class CompilerClient : IDisposable
         return JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
     }
 
-    internal static int Run(string compiler, string pipe)
+    internal static int Run(string compiler, string pipe, bool localHost = false)
     {
         var home = Path.GetDirectoryName(compiler)!;
         // The SDK client locates VBCSCompiler relative to the application base.
@@ -82,7 +82,8 @@ internal sealed class CompilerClient : IDisposable
             var path = Path.Combine(home, name.Name + ".dll");
             return File.Exists(path) ? context.LoadFromAssemblyPath(path) : null;
         };
-        var main = AssemblyLoadContext.Default.LoadFromAssemblyPath(compiler).EntryPoint!;
+        var local = localHost ? new LocalCompilerHost(home) : null;
+        var main = local is null ? AssemblyLoadContext.Default.LoadFromAssemblyPath(compiler).EntryPoint! : null;
         using var responses = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
         while (Console.ReadLine() is { } line)
         {
@@ -93,10 +94,17 @@ internal sealed class CompilerClient : IDisposable
             Console.SetError(error);
             // Snapshot restoration replaces the directory inode between requests.
             Directory.SetCurrentDirectory(request.Directory);
-            string[] arguments = [$"/shared:{pipe}", "/noconfig", .. request.Arguments];
-            var exit = (int)main.Invoke(null, [arguments])!;
+            ProcessResult result;
+            if (local is not null)
+                result = local.Compile(request.Directory, request.Arguments);
+            else
+            {
+                string[] arguments = [$"/shared:{pipe}", "/noconfig", .. request.Arguments];
+                var exit = (int)main!.Invoke(null, [arguments])!;
+                result = new ProcessResult(exit, output.ToString(), error.ToString());
+            }
             Directory.SetCurrentDirectory(home);
-            responses.WriteLine(JsonSerializer.Serialize(new ProcessResult(exit, output.ToString(), error.ToString())));
+            responses.WriteLine(JsonSerializer.Serialize(result));
         }
         return 0;
     }

@@ -72,7 +72,50 @@ public sealed class CompilerClientTests
     }
 
     [Fact]
-    public async Task ReopensReplacedWorkspaceAndKeepsDiagnosticsSeparate()
+    public async Task LocalHostRechecksAReplacedReferenceAtTheSamePath()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-replaced-reference-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            await using var server = await CompilerServer.TryCreateAsync(directory.FullName, timeout, default);
+            Assert.NotNull(server);
+            if (!await server.TryUseLocalHostAsync()) return;
+
+            var input = Path.Combine(directory.FullName, "Library.cs");
+            var reference = Path.Combine(directory.FullName, "Library.dll");
+            File.WriteAllText(Path.Combine(directory.FullName, "Consumer.cs"),
+                "class Consumer { int Read() => Library.Value; }");
+            string[] common = ["/nologo", "/target:library", "/nostdlib", "/reference:" + typeof(object).Assembly.Location];
+            foreach (var member in new[] { "Value", "Other", "Value" })
+            {
+                var oldTime = File.GetLastWriteTimeUtc(reference);
+                File.Delete(reference);
+                File.WriteAllText(input, $"public class Library {{ public static int {member} => 1; }}");
+                var built = await server.ClassifyAsync(directory.FullName, timeout, default,
+                    [.. common, "/out:Library.dll", "Library.cs"], false);
+                Assert.Equal(0, built.ExitCode);
+                if (File.GetLastWriteTimeUtc(reference) == oldTime)
+                    File.SetLastWriteTimeUtc(reference, oldTime.AddSeconds(1));
+                var check = await server.ClassifyAsync(directory.FullName, timeout, default,
+                    [.. common, "/out:Consumer.dll", "/reference:" + reference, "Consumer.cs"], false);
+                Assert.Equal(member == "Value" ? 0 : 1, check.ExitCode);
+                if (member == "Other") Assert.Contains("CS0117", check.Diagnostics);
+            }
+            Assert.Equal(6, server.ClientResponses);
+            Assert.Null(server.ClientFailure);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReopensReplacedWorkspaceAndKeepsDiagnosticsSeparate(bool localHost)
     {
         if (!OperatingSystem.IsLinux())
             return;
@@ -83,6 +126,14 @@ public sealed class CompilerClientTests
             var timeout = TimeSpan.FromMinutes(2);
             await using var server = await CompilerServer.TryCreateAsync(directory, timeout, CancellationToken.None);
             Assert.NotNull(server);
+            if (localHost && !await server.TryUseLocalHostAsync())
+            {
+                Assert.False(server.LocalHost);
+                Assert.False(server.IsSdkDirectory(Path.Combine(
+                    Environment.GetEnvironmentVariable("DOTNET_ROOT") ?? "/usr/share/dotnet", "sdk", "10.0.404")));
+                return;
+            }
+            Assert.Equal(localHost, server.LocalHost);
             string[] arguments = ["/nologo", "/target:library", "/out:Example.dll", "/nostdlib",
                 "/reference:" + typeof(object).Assembly.Location, "Example.cs"];
             foreach (var body in new[] { "return 1;", "", "return 2;" })

@@ -2,11 +2,11 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Rmut.Cli;
 
-if (args is ["compiler-client", var compilerPath, var pipeName])
+if (args is ["compiler-client" or "local-compiler-client", var compilerPath, var pipeName])
 {
     try
     {
-        return CompilerClient.Run(compilerPath, pipeName);
+        return CompilerClient.Run(compilerPath, pipeName, args[0] == "local-compiler-client");
     }
     catch (Exception ex)
     {
