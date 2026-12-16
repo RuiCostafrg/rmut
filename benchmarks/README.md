@@ -2,6 +2,8 @@
 
 Use Python 3.11+, Git, tar and the same .NET SDK and runtimes for both installed tools. The conformance projects target .NET 10. The harness uses Linux for both modes and needs a writable, delegated cgroup v2 subtree with CPU and memory accounting for measurement.
 
+See the [SmartEnum incremental results](SMARTENUM-INCREMENTAL.md) for the installed package profiles, outcome checks and remaining performance gap.
+
 ## Install and compare
 
 From the repository root, use a new tool and output directory outside Git checkouts for each build.
