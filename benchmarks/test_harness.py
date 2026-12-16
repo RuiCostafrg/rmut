@@ -8,7 +8,7 @@ import unittest
 
 from reports import differential, rmut_records, stryker_records
 from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
-from run import verify_nunit_compiler, verified_test_changes
+from run import verify_nunit_compiler, attributed_overlap_seconds, verified_test_changes
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
@@ -150,6 +150,26 @@ class ProjectOverlapTests(unittest.TestCase):
                     log[:6] + log[6:][::-1], log + [log[0]], log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
                 verify_attributed_compiler(bad, {})
+
+    def test_original_project_suite_must_pass_between_shutdown_and_control(self):
+        pipe = "rmut-" + "a" * 32
+        env = {"DOTNET_GCHeapHardLimit": "10000000"}
+        log = [f"Attributed baseline compiler pipe: {pipe}", f"Attributed switched compiler pipe: {pipe}",
+               "Switched build: 1.0 s", "Attributed compiler stopped before switched control.",
+               "Restored original attributed build before baseline tests.", "Original baseline test: 2.0 s",
+               "Baseline: Passed", "Coverage test phase: coverage control, 1.0 s."]
+        verify_attributed_compiler(log, env, after_build=True)
+        for i in range(len(log)):
+            with self.assertRaises(ValueError):
+                verify_attributed_compiler(log[:i] + log[i+1:], env, after_build=True)
+        for i in range(len(log)-1):
+            with self.assertRaises(ValueError):
+                verify_attributed_compiler(log[:i] + log[i:i+2][::-1] + log[i+2:], env, after_build=True)
+        window = "Outcome cache project preparation overlap: 0.750000 s"
+        self.assertEqual(0.75, attributed_overlap_seconds([window]))
+        for bad in ([], [window, window], [window.replace("750", "000")]):
+            with self.assertRaises(ValueError):
+                attributed_overlap_seconds(bad)
 
     def test_attributed_rebuild_requires_one_verified_suite(self):
         node = "MSBuild limited to one build node."

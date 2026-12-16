@@ -3,6 +3,10 @@ name: FluentValidation all-operator RegexValidator benchmark
 on:
   workflow_dispatch:
     inputs:
+      after_build_trial:
+        description: Run clean and production-edit pairs with the original suite after compiler shutdown
+        type: boolean
+        default: false
       test_changes_only:
         description: Check only test-source changes against both independent seeds
         type: boolean
@@ -36,9 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: ${{ fromJSON(inputs.test_changes_only && '["test-only"]' || '["clean","incremental","test-only"]') }}
-        scope: ${{ fromJSON(inputs.full_trial && '["full"]' || '["scoped","full"]') }}
-        workers: ${{ fromJSON(inputs.full_trial && '[2]' || '[1,2]') }}
+        scenario: ${{ fromJSON(inputs.test_changes_only && '["test-only"]' || inputs.after_build_trial && '["clean","incremental"]' || '["clean","incremental","test-only"]') }}
+        scope: ${{ fromJSON((inputs.full_trial || inputs.after_build_trial) && '["full"]' || '["scoped","full"]') }}
+        workers: ${{ fromJSON((inputs.full_trial || inputs.after_build_trial) && '[2]' || '[1,2]') }}
         exclude:
           - scope: scoped
             workers: 2
@@ -47,7 +51,8 @@ jobs:
     env:
       SCENARIO: ${{ matrix.scenario }}
       TEST_SCOPE: ${{ matrix.scope }}
-      ATTRIBUTED_COMPILER: ${{ inputs.attributed_compiler }}
+      ATTRIBUTED_COMPILER: ${{ inputs.attributed_compiler || inputs.after_build_trial }}
+      AFTER_BUILD: ${{ inputs.after_build_trial }}
       XUNIT_HOST: ${{ inputs.xunit_host }}
       WORKERS: ${{ matrix.workers }}
     steps:
@@ -94,6 +99,7 @@ jobs:
             --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut")
           if [[ "$ATTRIBUTED_COMPILER" == true && "$WORKERS" == 2 ]]; then
             common+=(--xunit-host --attributed-compiler)
+            if [[ "$AFTER_BUILD" == true ]]; then common+=(--baseline-after-build); fi
           elif [[ "$XUNIT_HOST" == true && "$WORKERS" == 2 ]]; then
             common+=(--xunit-host)
           fi

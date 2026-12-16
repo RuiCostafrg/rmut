@@ -7,6 +7,29 @@ namespace Rmut.Cli.Tests;
 public sealed class AttributedBuildTests
 {
     [Fact]
+    public async Task SwitchEvidenceComesFromTheTemplateAfterBaselineRestore()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var target = Path.Combine(root.FullName, "bin", "Subject.dll");
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            string id = new('A', 64), other = new('B', 64);
+            File.WriteAllBytes(target, Encoding.Unicode.GetBytes(id));
+            using var template = new Workspace(root.FullName, default, includeBuildOutputs: true);
+            File.WriteAllBytes(target, Encoding.Unicode.GetBytes(other));
+            Assert.True(await EvaluationSession.ContainsSwitchAsync(template, target, id, default));
+            Assert.False(await EvaluationSession.ContainsSwitchAsync(template, target, other, default));
+            File.Delete(template.Map(target));
+            Assert.False(await EvaluationSession.ContainsSwitchAsync(template, target, id, default));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task FullSuiteSharesTwoSlotsWithAllRemainingFilteredJobs()
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -89,6 +112,16 @@ public sealed class AttributedBuildTests
         string[] attributed = [.. basic, "--coverage", "attributed"];
         Assert.True(RunOptions.TryParse(attributed, out var options));
         Assert.True(options.ReuseProjectBuild && options.AttributeCoverage);
+        Assert.False(options.BaselineAfterBuild);
+        Assert.False(RunOptions.TryParse([.. attributed, "--switched-baseline", "after-build"], out _));
+        string[] deferred = [.. attributed, "--switched-project-compiler", "single-node-private",
+            "--switched-baseline", "after-build"];
+        Assert.True(RunOptions.TryParse(deferred, out var after));
+        Assert.True(after.BaselineAfterBuild);
+        Assert.False(after.DirectBaseline);
+        Assert.False(RunOptions.TryParse([.. deferred, "--cache-validation", "overlap"], out _));
+        Assert.True(RunOptions.TryParse([.. deferred, "--cache-validation", "overlap", "--outcome-cache",
+            "results", "--cache-inputs", "inputs.json"], out _));
         Assert.False(RunOptions.TryParse([.. attributed, "--project-build-artifacts", "seed",
             "--outcome-cache", "outcomes.bin", "--cache-inputs", "cache-inputs.json"], out _));
     }

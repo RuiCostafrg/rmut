@@ -246,11 +246,18 @@ def verify_nunit_compiler(log, environment):
     return pipe[1]
 
 
-def verify_attributed_compiler(log, environment):
+def verify_attributed_compiler(log, environment, *, after_build=False):
     markers = [line for line in log if line.startswith((
         "Attributed baseline compiler pipe:", "Attributed switched compiler pipe:",
         "Attributed compiler stopped", "Private compiler cleanup failed:", "Baseline: ",
-        "Switched build: ", "Coverage test phase: coverage control,"))]
+        "Switched build: ", "Coverage test phase: coverage control,",
+        "Restored original attributed build", "Original baseline test:"))]
+    if after_build:
+        if (len(markers) != 8 or markers[3] != "Attributed compiler stopped before switched control."
+                or markers[4] != "Restored original attributed build before baseline tests."
+                or not markers[5].startswith("Original baseline test: ") or markers[6] != "Baseline: Passed"):
+            raise ValueError("Expected the restored original baseline after compiler shutdown")
+        markers = [markers[0], markers[6], markers[1], markers[2], markers[3], markers[7]]
     if len(markers) != 6:
         raise ValueError("Expected one private compiler across both attributed builds")
     limits = [line for line in log if line.startswith("Private attributed build heap limit:")]
@@ -288,6 +295,14 @@ def verify_clean_discovery(log, scenario, *, captured=False, inventory=False):
 def verify_edited_discovery(log, restored):
     if log.count("Reused edited baseline discovery and test attribution.") != int(restored):
         raise ValueError("Expected discovery reuse only for the validated edited baseline")
+
+
+def attributed_overlap_seconds(log):
+    matches = [float(match[1]) for line in log
+               if (match := re.fullmatch(r"Outcome cache project preparation overlap: ([0-9.]+) s", line))]
+    if len(matches) != 1 or matches[0] <= 0:
+        raise ValueError("Expected cache hashing during the attributed build")
+    return matches[0]
 
 
 def project_overlap_seconds(log, hits):
@@ -661,7 +676,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     verify_attributed_build(log, spec["require_attributed_build_tests"])
                     result["attributed_build_reused"] = True
                     if spec.get("verify_attributed_compiler"):
-                        verify_attributed_compiler(log, ENV)
+                        after_build = spec.get("baseline_after_build", False)
+                        verify_attributed_compiler(log, ENV, after_build=after_build)
+                        if after_build and args.scenario == "incremental" and not hits:
+                            result["attributed_overlap_seconds"] = attributed_overlap_seconds(log)
                         result["attributed_compiler_shared"] = True
             if spec.get("verify_coverage_attribution") and not fresh:
                 if spec.get("require_attributed_build_tests"):
@@ -887,6 +905,7 @@ def main():
     parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--stryker-defaults", action="store_true",
                         help="Use Stryker's default coverage, bail and mutant mixing")
+    parser.add_argument("--baseline-after-build", action="store_true")
     parser.add_argument("--test-changes", action="store_true")
     parser.add_argument("--attributed-compiler", action="store_true")
     parser.add_argument("--xunit-host", action="store_true")
@@ -911,6 +930,8 @@ def main():
     if args.cgroup is not None:
         args.cgroup = args.cgroup.resolve(strict=True)
     spec = json.loads(args.manifest.read_text())[args.workload]
+    if args.baseline_after_build and not args.attributed_compiler:
+        parser.error("--baseline-after-build requires --attributed-compiler")
     if args.test_changes:
         if args.measure or args.scenario != "incremental" or not spec.get("require_attributed_build_tests"):
             parser.error("--test-changes requires an incremental attributed comparison")
@@ -935,6 +956,11 @@ def main():
                     if args.attributed_compiler:
                         options[options.index("--switched-project-compiler") + 1] = "single-node-private"
                         spec["verify_attributed_compiler"] = True
+                        if args.baseline_after_build:
+                            spec["baseline_after_build"] = True
+                            options.extend(["--switched-baseline", "after-build"])
+                            if args.scenario == "incremental":
+                                options.extend(["--cache-validation", "overlap"])
         for key in ("stryker_config", "stryker_seed_config"):
             if key in spec:
                 spec[key]["concurrency"] = 2

@@ -7,7 +7,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, string? MutateFile = null, bool AllOperators = false, bool AttributeCoverage = false, bool DirectAssemblyLaunch = false,
-    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false, bool NUnitFrameworkLaunch = false, bool XunitFrameworkLaunch = false)
+    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool SingleBuildNode = false, bool NUnitFrameworkLaunch = false, bool XunitFrameworkLaunch = false, bool BaselineAfterBuild = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -70,8 +70,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             return false;
 
         var baseline = paths.GetValueOrDefault("--switched-baseline", "project");
-        if (baseline is not ("project" or "direct" or "direct-all") ||
-            (baseline != "project" && compiler != "private-server-replay"))
+        if (baseline is not ("project" or "direct" or "direct-all" or "after-build") ||
+            (baseline is "direct" or "direct-all" && compiler != "private-server-replay"))
             return false;
 
         var projectFramework = paths.GetValueOrDefault("--project-framework");
@@ -104,7 +104,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         var validation = paths.GetValueOrDefault("--cache-validation", "serial");
         var overlapReplay = attribution == "capture" && replayProcess == "before-baseline-test";
-        var overlapProject = cache is not null && projectBuild == "reuse-baseline" && operators == "shared";
+        var overlapProject = cache is not null && projectBuild == "reuse-baseline" && (operators == "shared" || baseline == "after-build");
         if (validation is not ("serial" or "overlap") ||
             (validation == "overlap" && !overlapReplay && !overlapProject))
             return false;
@@ -122,6 +122,9 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (projectCompiler != "standalone" && projectBuild != "reuse-baseline"))
             return false;
 
+        if (baseline == "after-build" && (coverage != "attributed" || projectCompiler != "single-node-private"))
+            return false;
+
         var artifacts = paths.GetValueOrDefault("--project-build-artifacts");
         if (artifacts is not null && (projectBuild != "reuse-baseline" || coverage == "attributed" || inputs is null ||
             !paths.ContainsKey("--mutate-file")))
@@ -130,9 +133,9 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap", since is not null), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
-            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher is "direct" or "xunit",
+            workers == "2" ? 2 : 1, baseline is "direct" or "direct-all", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher is "direct" or "xunit",
             projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler is "private-server" or "single-node-private", artifacts,
-            projectCompiler is "single-node" or "single-node-private", launcher == "nunit", launcher == "xunit");
+            projectCompiler is "single-node" or "single-node-private", launcher == "nunit", launcher == "xunit", baseline == "after-build");
         return true;
     }
 
