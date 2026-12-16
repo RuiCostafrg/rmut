@@ -198,7 +198,11 @@
     "source_patch": "patches/smart-enum.patch",
     "expected_edits": 396,
     "reported_outcomes": true,
+    "require_xunit_inventory": 118,
+    "expected_xunit_runs": 8,
     "rmut_args": [
+      "--switched-xunit",
+      "default-settings",
       "--discovery",
       "stryker",
       "--block-probes",

@@ -10,7 +10,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
     string? SwitchedTestAssembly = null, bool ReuseBaselineBuild = false, int SwitchedWorkers = 1, bool UseCompilerServer = false,
     BaselineBuildMode BaselineBuild = BaselineBuildMode.Default, bool ReplayCompiler = false,
     bool StrykerDiscovery = false, bool ProbeBlocks = false, bool ReuseFreshBuild = false, bool UseFreshCompilerServer = false, bool UseBlockProbeCompilerServer = false,
-    bool IgnoreBlocks = false, bool StrykerCompatibility = false, OutcomeCacheOptions? OutcomeCache = null, string? ChangedSourceList = null)
+    bool IgnoreBlocks = false, bool StrykerCompatibility = false, OutcomeCacheOptions? OutcomeCache = null, string? ChangedSourceList = null, bool Xunit29 = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -21,7 +21,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--switched-workers" or "--switched-compiler" or "--switched-baseline-build" or "--discovery" or "--block-probes" or "--fresh-build" or "--compatibility" or "--outcome-cache" or "--cache-inputs" or "--changed-source-list") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--switched-workers" or "--switched-compiler" or "--switched-baseline-build" or "--discovery" or "--block-probes" or "--fresh-build" or "--compatibility" or "--outcome-cache" or "--cache-inputs" or "--changed-source-list" or "--switched-xunit") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -87,11 +87,16 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         if (changedSources is not null && (compatibility != "stryker" || blockProbes is not ("ignore" or "ignore-private-server")))
             return false;
 
+        var xunit = paths.GetValueOrDefault("--switched-xunit", "off");
+        if (xunit is not ("off" or "default-settings") ||
+            (xunit != "off" && (execution != "switched-incremental" || changedSources is null)))
+            return false;
+
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution != "fresh", assembly,
             execution == "switched-incremental", workers == "2" ? 2 : 1, compiler != "standalone", baselineBuild.Value, compiler == "private-server-replay",
             discovery == "stryker", blockProbes != "off", freshBuild != "clean", freshBuild == "incremental-private-server",
             blockProbes is "compile-private-server" or "ignore-private-server", blockProbes is "ignore" or "ignore-private-server",
-            compatibility == "stryker", cache is null ? null : new OutcomeCacheOptions(cache, inputs!), changedSources);
+            compatibility == "stryker", cache is null ? null : new OutcomeCacheOptions(cache, inputs!), changedSources, xunit != "off");
         return true;
     }
 }

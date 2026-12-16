@@ -205,6 +205,8 @@ internal static class NativeRunner
                         log(message.Text);
                         break;
                     case Finish finish when finish.Report is not null:
+                        foreach (var id in session.XunitRuns)
+                            log($"Isolated xUnit execution {id}");
                         if (session.OmittedWarningAnalyzer)
                             log("Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp.");
                         if (session.UsedCapturedFreshOutputs)

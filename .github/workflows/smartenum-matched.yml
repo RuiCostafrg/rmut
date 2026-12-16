@@ -12,6 +12,9 @@ on:
           - smart-enum-matched-incremental
           - smart-enum-matched
           - smart-enum-matched-edit
+      memory_profile:
+        type: boolean
+        default: false
       measure_incremental:
         type: boolean
         default: false
@@ -49,6 +52,7 @@ jobs:
         env:
           WORKLOAD: ${{ matrix.workload }}
           PAIR: ${{ matrix.pair }}
+          MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
@@ -65,6 +69,9 @@ jobs:
           pair_args=()
           if [[ "$PAIR" != 0 ]]; then
             pair_args=(--pair-index "$PAIR")
+          fi
+          if [[ "$MEMORY_PROFILE" == true ]]; then
+            pair_args+=(--memory-profile)
           fi
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
@@ -83,6 +90,7 @@ jobs:
             ${{ runner.temp }}/matched/*.json
             ${{ runner.temp }}/matched/pair-*/pair.json
             ${{ runner.temp }}/matched/pair-*/*/tool.log
+            ${{ runner.temp }}/matched/pair-*/*/memory.jsonl
             ${{ runner.temp }}/matched/pair-*/*/result.json
             ${{ runner.temp }}/matched/pair-*/*/changed-sources.json
             ${{ runner.temp }}/matched/pair-*/*/cache-inputs.json

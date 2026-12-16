@@ -104,6 +104,16 @@ arguments. Diagnostic text for failed replays can omit Sonar warnings.
 The harness checks the omission marker separately for each run and compares
 the resulting mutation outcomes with the full control and Stryker.
 
+The incremental sample opts into `--switched-xunit default-settings` for
+xUnit 2.9.3 with the verified VSTest adapter. Use it only with default
+runner settings. Both VSTest controls must agree on every executed method
+and display name. The isolated framework control and each mutant must
+return the same complete inventory, including distinct theory rows.
+An unsupported host or mismatched result falls back to VSTest in a fresh
+workspace. The harness requires all eight switched edits to use the host.
+Only fresh project results can be cached. The unfiltered seed and fresh
+control continue to use VSTest.
+
 The paired configurations explicitly select Stryker coverage analysis
 `off`, disable mutant mixing and bail, and set concurrency to two. The
 workload manifest records the Rmut execution, compiler and compatibility

@@ -9,10 +9,20 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_snapshot_route, verify_warm_compiler)
+                 summarize, switched_count, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_xunit_requires_a_control_and_one_suite_per_switch(self):
+        control = "Isolated xUnit control matched 118 project tests.\n"
+        execution = "".join(f"Switched execution {char * 64}\n" for char in "ABCDEF01")
+        host = "".join(f"Isolated xUnit execution {char * 64}\n" for char in "ABCDEF01")
+        self.assertEqual(verify_xunit_inventory(control + execution + host, 118, 8), 8)
+        for log in (execution + host, control * 2 + execution + host, control + execution,
+                    control + execution + host.replace("A", "B"), control + (execution + host) * 2):
+            with self.assertRaises(ValueError):
+                verify_xunit_inventory(log, 118, 8)
+
     def test_warm_compiler_requires_matching_unique_pipes(self):
         pipe = "rmut-" + "a" * 32
         transfer = f"Transferred baseline compiler pipe: {pipe}\n"

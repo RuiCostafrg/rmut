@@ -70,6 +70,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private string? productionAssemblyName;
     private sealed record VSTestConsole(string Path, IReadOnlyDictionary<string, string> Environment);
     private VSTestConsole? vstestConsole;
+    private readonly bool useXunit29;
+    private Xunit29Launcher? baselineSuite;
+    private Xunit29Launcher? switchedSuite;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> xunitRuns = new();
+    public IEnumerable<string> XunitRuns => xunitRuns;
 
     public List<string> SwitchedPreparationDiagnostics { get; } = [];
     public int SwitchedWorkers { get; }
@@ -80,6 +85,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
     {
+        useXunit29 = options.Xunit29;
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
@@ -97,8 +103,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 throw new IOException("The changed source list must contain production source paths.");
             changedSources = paths.ToHashSet(StringComparer.Ordinal);
         }
+        // Only fresh project results can enter this cache. Switching to the
+        // isolated host must not itself invalidate the incremental seed.
         OutcomeCache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject,
-            JsonSerializer.Serialize(options with { Json = null, OutcomeCache = null, ChangedSourceList = null }));
+            JsonSerializer.Serialize(options with { Json = null, OutcomeCache = null, ChangedSourceList = null, Xunit29 = false }));
         baselineWorkspace = new Workspace(root, cancellation);
         this.timeout = timeout;
         strykerDiscovery = options.StrykerDiscovery;
@@ -158,7 +166,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
 
-        var baseline = await TestAsync(privateProject, cancellation);
+        var baseline = await TestAsync(privateProject, cancellation,
+            inventory: useXunit29 ? suite => baselineSuite = suite : null);
         if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
             await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
                 baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
@@ -602,6 +611,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (selector is null)
             return new(SwitchedBuild.Unavailable);
 
+        switchedSuite = null;
         if (baselineBuildSnapshot is { } snapshot)
         {
             try
@@ -708,13 +718,28 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         // Only publish the speculative mutant result if the unselected control passes.
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-        var controlRun = TestSwitchedAsync(template, control, cancellation);
+        Xunit29Launcher? observed = null;
+        var controlRun = TestSwitchedAsync(template, control, cancellation,
+            inventory: useXunit29 ? suite => observed = suite : null);
         var firstRun = firstMutant is null ? Task.FromResult<RunResult?>(null)
             : EvaluateSwitchedInTemplateAsync(template, firstMutant, cancellation);
         await Task.WhenAll((Task)controlRun, firstRun);
         var result = await controlRun;
         if (result.Outcome == Outcome.Passed)
+        {
+            if (skipRestore && vstestConsole is not null && switchedTestAssembly is not null &&
+                observed is not null && baselineSuite?.Matches(observed) == true)
+            {
+                using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                var assembly = independent.Map(template.Map(switchedTestAssembly));
+                if (await observed.TryRunAsync(assembly, null, timeout, cancellation) is { Outcome: Outcome.Passed })
+                {
+                    switchedSuite = observed;
+                    SwitchedPreparationDiagnostics.Add($"Isolated xUnit control matched {observed.Count} project tests.");
+                }
+            }
             return (true, await firstRun);
+        }
 
         SwitchedPreparationDiagnostics.Add($"{phase} switched control: {result.Outcome}{Environment.NewLine}{result.Details}");
         return (false, null);
@@ -733,6 +758,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            if (switchedSuite is { } suite && switchedTestAssembly is not null)
+            {
+                using var attempt = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                var assembly = attempt.Map(template.Map(switchedTestAssembly));
+                if (await suite.TryRunAsync(assembly, new(selector, id), timeout, cancellation) is { } verified)
+                {
+                    xunitRuns.Enqueue(id);
+                    return verified;
+                }
+            }
+            // Never retry in a workspace touched by an incomplete host.
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id));
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
@@ -918,7 +954,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null)
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null,
+        Action<Xunit29Launcher>? inventory = null)
     {
         var privateProject = workspace.Map(template.Map(testProject));
         var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(switchedTestAssembly));
@@ -926,11 +963,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
 
         var console = template == baselineWorkspace ? vstestConsole : null;
-        return TestAsync(privateProject, cancellation, selection, privateAssembly, console);
+        return TestAsync(privateProject, cancellation, selection, privateAssembly, console, inventory);
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null,
+        Action<Xunit29Launcher>? inventory = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -967,9 +1005,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             var total = 0;
             var failed = 0;
-            foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
+            var reports = Directory.GetFiles(results, "*.trx");
+            foreach (var path in reports)
             {
-                var summary = XDocument.Load(path).Root?.Elements()
+                var root = XDocument.Load(path).Root;
+                var summary = root?.Elements()
                     .SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
                 var counters = summary?.Elements().SingleOrDefault(element => element.Name.LocalName == "Counters");
                 if (counters is null || (string?)summary?.Attribute("outcome") is not ("Completed" or "Failed" or "Passed") ||
@@ -982,6 +1022,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
                 total += (int)counters.Attribute("executed")!;
                 failed += (int)counters.Attribute("failed")!;
+                if (inventory is not null && reports.Length == 1 && root is not null &&
+                    Xunit29Launcher.Read(root) is { } suite && suite.Count == total)
+                    inventory(suite);
             }
 
             return (test.ExitCode, total, failed) switch

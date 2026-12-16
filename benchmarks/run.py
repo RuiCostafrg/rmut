@@ -83,7 +83,28 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def sample_memory(group, stream):
+    started = time.time()
+    current = int((group.path / "memory.current").read_text())
+    peak = int((group.path / "memory.peak").read_text())
+    charge = counters(group.path, "memory.stat")
+    processes = []
+    for pid in (group.path / "cgroup.procs").read_text().split():
+        proc = Path("/proc") / pid
+        try:
+            command = (proc / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+            pss = next((int(line.split()[1]) for line in (proc / "smaps_rollup").read_text().splitlines()
+                        if line.startswith("Pss:")), None)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        processes.append({"pid": int(pid), "command": [Path(arg).name for arg in command[:3]], "pss_kib": pss})
+    print(json.dumps({"time": started, "sample_finished": time.time(),
+                      "memory_current_bytes": current, "memory_peak_bytes": peak,
+                      "charge": {key: int(charge[key]) for key in ("anon", "file", "kernel", "shmem")},
+                      "processes": processes}), file=stream)
+
+
+def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
             with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
@@ -104,7 +125,18 @@ def execute(command, cwd, log, timeout, parent=None):
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
-                code = process.wait(timeout=timeout)
+                if profile:
+                    with log.with_name("memory.jsonl").open("w") as memory:
+                        while process.poll() is None:
+                            sample_memory(group, memory)
+                            try:
+                                process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                            except subprocess.TimeoutExpired:
+                                if time.monotonic() >= deadline:
+                                    raise
+                    code = process.returncode
+                else:
+                    code = process.wait(timeout=timeout)
                 while group.populated():
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Process tree stayed alive past timeout")
@@ -340,6 +372,16 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def verify_xunit_inventory(log, expected_tests, expected_edits):
+    controls = re.findall(r"^Isolated xUnit control matched (\d+) project tests\.$", log, re.M)
+    executed = re.findall(r"^Switched execution ([0-9A-F]{64})$", log, re.M)
+    isolated = re.findall(r"^Isolated xUnit execution ([0-9A-F]{64})$", log, re.M)
+    if (controls != [str(expected_tests)] or len(isolated) != expected_edits or len(set(isolated)) != len(isolated)
+            or sorted(executed) != sorted(isolated)):
+        raise ValueError("Expected one matching xUnit control and a full suite for every switched edit")
+    return len(isolated)
+
+
 def verify_snapshot_route(log, expected_downstream=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
@@ -363,7 +405,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     records = {}
     try:
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if not seed and not fresh else None))
+                              args.cgroup if not seed and not fresh else None,
+                              profile=getattr(args, "memory_profile", False) and not seed and not fresh))
         log = (directory / "tool.log").read_text()
         if tool == "stryker":
             report = workspace.parent / "reports" / "mutation-report.json"
@@ -411,6 +454,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
                     and "[" in line for line in log.splitlines()
                 )
+                if scoped and spec.get("require_xunit_inventory"):
+                    result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
                 if scoped and spec.get("require_warm_compiler"):
                     result["baseline_compiler_pipe"] = verify_warm_compiler(log)
                 if scoped and spec.get("require_captured_snapshot"):
@@ -543,9 +588,12 @@ def main():
     parser.add_argument("--pair-index", type=int, choices=range(1, 7))
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
+    parser.add_argument("--memory-profile", action="store_true")
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    if args.memory_profile and (args.measure or args.pair_index is not None or args.cgroup is None):
+        parser.error("Memory sampling requires a standalone comparison with cgroup accounting")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
     if args.pair_index is not None and (args.measure or args.scenario != "incremental" or args.cgroup is None):
@@ -604,6 +652,7 @@ def main():
             "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
+        "memory_profile": args.memory_profile,
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
         "tool_payload_sha256": {
             "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
