@@ -6,6 +6,34 @@ namespace Rmut.Cli.Tests;
 
 public sealed class NUnitLauncherTests
 {
+    [Fact]
+    public void PreparedCopiesAreIsolatedAndConsumedOnlyOnce()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-queue-");
+        try
+        {
+            using var queue = new NUnitWorkspaceQueue();
+            var output = Directory.CreateDirectory(Path.Combine(root.FullName, "bin"));
+            var file = Path.Combine(output.FullName, "input");
+            File.WriteAllText(file, "unchanged");
+            queue.Prepare(root.FullName, new CancellationToken(true));
+            Assert.Null(queue.Take(root.FullName));
+            queue.Prepare(root.FullName, default);
+            Assert.Null(queue.Take(output.FullName));
+            using var active = Assert.IsType<Workspace>(queue.Take(root.FullName));
+            Assert.Null(queue.Take(root.FullName));
+            File.WriteAllText(active.Map(file), "changed by a test");
+            queue.Prepare(root.FullName, default);
+            using var next = Assert.IsType<Workspace>(queue.Take(root.FullName));
+            Assert.NotEqual(active.Root, next.Root);
+            Assert.Equal("unchanged", File.ReadAllText(next.Map(file)));
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
     [Theory]
     [InlineData("Tests.dll")]
     [InlineData("Tests.deps.json")]

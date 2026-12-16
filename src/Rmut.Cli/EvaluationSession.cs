@@ -45,6 +45,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool directAssemblyLaunch;
     private readonly bool nunitFrameworkLaunch;
     private NUnitLauncher? nunitLauncher;
+    private readonly NUnitWorkspaceQueue nunitWorkspaces = new();
     private AssemblyTestLauncher? assemblyLauncher;
     private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
@@ -199,7 +200,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 }
                 LogProfilePhase("Baseline build snapshot", snapshotStarted);
             }
-            if (baselineAfterBuild && coveragePath is not null && compilerServer is not null &&
+            var deferNUnit = nunitFrameworkLaunch && cleanProjectInputs is not null && projectArtifacts is null;
+            if ((deferNUnit || (baselineAfterBuild && coveragePath is not null)) && compilerServer is not null &&
                 projectBuildSnapshot is { SkippedLinks: false } && !baselineWorkspace.SkippedLinks)
             {
                 // Keep the original snapshot untouched until the compiler exits.
@@ -426,7 +428,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke("Guarded direct baseline used.");
         var started = Stopwatch.GetTimestamp();
         var result = await TestAsync(privateProject, cancellation, baseline: plan,
-            executedTests: baselineAfterBuild ? baselineTests : null);
+            executedTests: nunitFrameworkLaunch || baselineAfterBuild ? baselineTests : null);
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -448,10 +450,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
         else
         {
-            if (baselineAfterBuild)
+            if (baselineAfterBuild || (nunitFrameworkLaunch && cleanProjectInputs is not null))
             {
                 baselineWorkspace.RestoreSnapshot(projectBuildSnapshot!);
-                log?.Invoke("Restored original attributed build before baseline tests.");
+                log?.Invoke(baselineAfterBuild ? "Restored original attributed build before baseline tests." :
+                    "Restored original NUnit build before baseline tests.");
             }
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
@@ -541,7 +544,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
-        if (captured is null && baselinePending && !baselineAfterBuild &&
+        if (captured is null && cleanProjectInputs is null && baselinePending && !baselineAfterBuild &&
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
@@ -660,6 +663,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         controlHits = null;
         xunitLauncher = null;
         nunitLauncher = null;
+        nunitWorkspaces.Dispose();
         if (selector is null)
             return false;
 
@@ -734,6 +738,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             productionTargetPath is { } targetPath &&
             await TryPrepareIncrementalProjectAsync(projectSnapshot, targetPath, files, cancellation))
             return true;
+
+        if (cleanProjectInputs is not null &&
+            (await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
+            return false;
 
         // A missing snapshot or rejected target can bypass the incremental build.
         if (coveragePath is null && cleanProjectInputs is not null && !await TryStopCompilerAsync())
@@ -932,14 +940,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return false;
 
             // The snapshot predates the original test run and is consumed by RestoreSnapshot.
-            var originalFingerprint = nunitFrameworkLaunch && baselineTests.Count > 0 &&
+            var originalFingerprint = nunitFrameworkLaunch && (baselinePending || baselineTests.Count > 0) &&
                 Workspace.Contains(baselineWorkspace.Root, testTarget)
                 ? await NUnitLauncher.TestFingerprintAsync(snapshot.Map(testTarget), cancellation) : null;
             var restoreStarted = Stopwatch.GetTimestamp();
             if (pendingCacheValidation is not null)
                 replayStarted = restoreStarted;
-            baselineWorkspace.RestoreSnapshot(snapshot);
-            LogProfilePhase("Restore baseline build snapshot", restoreStarted);
+            if (!baselinePending)
+            {
+                baselineWorkspace.RestoreSnapshot(snapshot);
+                LogProfilePhase("Restore baseline build snapshot", restoreStarted);
+            }
             foreach (var file in files)
                 await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
@@ -953,6 +964,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (!await TryStopCompilerAsync())
                     return false;
                 log?.Invoke("NUnit compiler stopped before switched control.");
+                if (baselinePending)
+                {
+                    if (build.Outcome != Outcome.Passed)
+                        return false;
+                    // Keep both builds at their original absolute paths when running tests.
+                    using var instrumented = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    if (instrumented.SkippedLinks ||
+                        (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+                        return false;
+                    baselineWorkspace.RestoreSnapshot(instrumented);
+                }
             }
             if (pendingCacheValidation is not null)
                 await FinishReplayPreparationAsync();
@@ -1006,7 +1028,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return false;
         var candidate = new NUnitLauncher(target, tests);
         using var independent = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
-        if (await candidate.TryRunAsync(independent, null, timeout, cancellation) is not { Outcome: Outcome.Passed })
+        var control = candidate.TryRunAsync(independent, null, timeout, cancellation);
+        if (SwitchedWorkers == 1 && cleanProjectInputs is not null)
+            nunitWorkspaces.Prepare(baselineWorkspace.Root, cancellation);
+        if (await control is not { Outcome: Outcome.Passed })
             return false;
         nunitLauncher = candidate;
         log?.Invoke($"NUnit framework control matched {tests.Count} project tests.");
@@ -1057,7 +1082,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
     public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation,
-        bool filteredOnly = false, bool skipCoverage = false)
+        bool filteredOnly = false, bool skipCoverage = false, bool prepareNext = false)
     {
         if (switchedWorkspace is not { } template || selector is null)
             return null;
@@ -1138,11 +1163,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     Directory.Move(verification, verification + "-discarded");
                 log?.Invoke("Retrying full xUnit verification through VSTest.");
             }
-            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            var serialNUnit = SwitchedWorkers == 1 && nunitLauncher is not null && cleanProjectInputs is not null;
+            var prepared = serialNUnit ? nunitWorkspaces.Take(template.Root) : null;
+            using var workspace = prepared ?? new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            if (prepared is not null)
+                log?.Invoke($"Prepared NUnit workspace consumed {id}");
             LogProfilePhase("Switched mutant workspace", workspaceStarted);
             var observedFull = verify ? new List<ExecutedTest>() : null;
-            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
+            var execution = TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
                 useDirectPlan: UsedCompilerReplay, executedTests: observedFull);
+            if (serialNUnit && prepareNext)
+                nunitWorkspaces.Prepare(template.Root, cancellation);
+            var result = await execution;
             if (result.Outcome == Outcome.Passed && observedFull is not null &&
                 AttributedCoverage.ConfirmUncovered(id, controlHits!, verification, baselineTests, observedFull))
             {
@@ -1242,6 +1274,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var prepared = nunitWorkspaces;
         using var artifactLease = projectArtifacts;
         using var snapshot = inputSnapshot;
         using var baseline = baselineWorkspace;
@@ -1367,29 +1400,49 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ["MSBUILDUSESERVER"] = "0",
             ["MSBUILDDISABLENODEREUSE"] = "1"
         };
-        if (environment is not null && (discovery is not null || (singleBuildNode && coveragePath is not null)))
+        var nunitRebuild = skipRestore && baselinePending && cleanProjectInputs is not null &&
+            nunitFrameworkLaunch && server is not null && server == compilerServer;
+        var privateNUnit = discovery is not null || nunitRebuild;
+        if (environment is not null && (privateNUnit || (singleBuildNode && coveragePath is not null)))
         {
             // The private compiler serves one project at a time. Avoid reserving
             // a server GC heap per processor for this short-lived build.
-            foreach (var (key, value) in new[] { ("GCHeapCount", "1"), ("GCConserveMemory", "5") })
+            SetDefault("GCHeapCount", "1");
+            // NUnit builds already have separate heap caps. Let the runtime
+            // schedule collections within those limits during compilation.
+            if (!privateNUnit)
+                SetDefault("GCConserveMemory", "5");
+
+            void SetDefault(string key, string value)
+            {
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
-            if (CanLimitCompilerHeap(Environment.GetEnvironmentVariable, attributed: discovery is null))
-            {
-                // Limit only the private build processes. Tests and standalone
-                // retries inherit the caller's original environment.
-                if (discovery is not null)
-                {
-                    environment["DOTNET_GCHeapHardLimit"] = "0x8000000";
-                    log?.Invoke("Private NUnit baseline build heap limit: 128 MiB per process.");
-                }
-                else
-                {
-                    environment["DOTNET_GCHeapHardLimit"] = "0xA000000";
-                    log?.Invoke("Private attributed build heap limit: 160 MiB per process.");
-                }
             }
+        }
+        // The private NUnit compiler lives for only two builds.
+        if (privateNUnit && environment is not null &&
+            Environment.GetEnvironmentVariable("DOTNET_TieredPGO") is null &&
+            Environment.GetEnvironmentVariable("COMPlus_TieredPGO") is null)
+        {
+            environment["DOTNET_TieredPGO"] = "0";
+            log?.Invoke(nunitRebuild ? "Private NUnit rebuild dynamic PGO disabled." :
+                "Private NUnit baseline build dynamic PGO disabled.");
+        }
+        if (privateNUnit && environment is not null &&
+            CanLimitCompilerHeap(Environment.GetEnvironmentVariable))
+        {
+            // Build processes only. Tests and standalone retries inherit the caller's settings.
+            // The no-restore MSBuild client reuses the already running compiler.
+            environment["DOTNET_GCHeapHardLimit"] = nunitRebuild ? "0x4000000" : "0x8000000";
+            log?.Invoke(nunitRebuild ? "Private NUnit rebuild heap limit: 64 MiB per process." :
+                "Private NUnit baseline build heap limit: 128 MiB per process.");
+        }
+        else if (!privateNUnit && environment is not null && singleBuildNode && coveragePath is not null &&
+            CanLimitCompilerHeap(Environment.GetEnvironmentVariable, attributed: true))
+        {
+            environment["DOTNET_GCHeapHardLimit"] = "0xA000000";
+            log?.Invoke("Private attributed build heap limit: 160 MiB per process.");
         }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];

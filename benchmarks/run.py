@@ -224,6 +224,7 @@ def verify_xunit_host(log, selected, uncovered=None):
     return len(launches)
 
 
+PGO_KEYS = ("DOTNET_TieredPGO", "COMPlus_TieredPGO")
 HEAP_LIMIT_KEYS = tuple(
     f"{prefix}GCHeapHardLimit{heap}{suffix}"
     for prefix in ("DOTNET_", "COMPlus_")
@@ -232,21 +233,39 @@ HEAP_LIMIT_KEYS = tuple(
 )
 
 
+def verify_nunit_workspaces(log, switched_ids):
+    prefix = "Prepared NUnit workspace consumed "
+    prepared = [line.removeprefix(prefix) for line in log if line.startswith(prefix)]
+    if not prepared or sorted(prepared) != sorted(switched_ids):
+        raise ValueError("Expected one prepared workspace per switched NUnit mutant")
+    return len(prepared)
+
+
 def verify_nunit_compiler(log, environment):
+    pgo = "Private NUnit baseline build dynamic PGO disabled."
+    expected = 0 if any(key in environment for key in PGO_KEYS) else 1
+    if log.count(pgo) != expected or log.count("Private NUnit rebuild dynamic PGO disabled.") != expected:
+        raise ValueError("Unexpected private NUnit build PGO settings")
+    rebuild = [line for line in log if line.startswith("Private NUnit rebuild heap limit:")]
+    expected_limits = [] if any(key in environment for key in HEAP_LIMIT_KEYS) else [
+        "Private NUnit rebuild heap limit: 64 MiB per process."]
+    if rebuild != expected_limits:
+        raise ValueError("Unexpected private NUnit rebuild heap limit")
     markers = [line for line in log if line.startswith((
         "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
-        "NUnit switched compiler pipe:", "NUnit compiler stopped", "Private compiler cleanup failed:",
+        "NUnit switched compiler pipe:", "NUnit compiler stopped", "Restored original NUnit build", "Private compiler cleanup failed:",
         "Baseline: ", "NUnit framework control matched ", "MSBuild private baseline compiler stopped"))]
     if not any(key in environment for key in HEAP_LIMIT_KEYS):
         if not markers or markers.pop(0) != "Private NUnit baseline build heap limit: 128 MiB per process.":
             raise ValueError("Expected the default NUnit compiler heap limit")
-    if len(markers) != 5:
+    if len(markers) != 6:
         raise ValueError("Expected one private NUnit compiler lifecycle")
     pipe = re.fullmatch(r"NUnit baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
-    if (not pipe or markers[1] != "Baseline: Passed"
-            or markers[2] != f"NUnit switched compiler pipe: {pipe[1]}"
-            or markers[3] != "NUnit compiler stopped before switched control."
-            or not markers[4].startswith("NUnit framework control matched ")):
+    if (not pipe or markers[1] != f"NUnit switched compiler pipe: {pipe[1]}"
+            or markers[2] != "NUnit compiler stopped before switched control."
+            or markers[3] != "Restored original NUnit build before baseline tests."
+            or markers[4] != "Baseline: Passed"
+            or not markers[5].startswith("NUnit framework control matched ")):
         raise ValueError("Expected a limited baseline and matching pipes stopped before NUnit control")
     return pipe[1]
 
@@ -800,6 +819,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         raise ValueError("Expected one build node for each original and switched build")
                 if spec.get("require_nunit_compiler_reuse"):
                     result["nunit_compiler_pipe"] = verify_nunit_compiler(log, ENV)
+                    result["prepared_nunit_workspaces"] = verify_nunit_workspaces(log, switched_ids)
                 elif spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)
@@ -1024,7 +1044,7 @@ def main():
             "DOTNET_CLI_USE_MSBUILD_SERVER", "MSBUILDDISABLENODEREUSE", "UseSharedCompilation",
         )},
         "dotnet_runtime_overrides": {key: ENV[key] for key in (
-            "DOTNET_ROOT", "DOTNET_GCRegionRange", "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP", *HEAP_LIMIT_KEYS,
+            "DOTNET_ROOT", "DOTNET_GCRegionRange", "RMUT_LIMIT_ATTRIBUTED_BUILD_HEAP", *PGO_KEYS, *HEAP_LIMIT_KEYS,
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,

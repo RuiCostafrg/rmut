@@ -548,11 +548,22 @@ Dispatch `nodatime-nunit-benchmark.yml` with `clean_private_trial=true`.
 For a clean, single-file NUnit run with `--switched-project-compiler single-node-private`,
 Rmut retains the private compiler when the baseline build captured the source
 and project targets. The original tests still run through the project.
-The switched build restores the pre-test snapshot at its original paths and
-reuses the compiler. Rmut stops it before running the NUnit control.
+The switched build reuses the compiler. Rmut then stops the compiler,
+restores the original build at its original paths, and requires the original
+project tests to pass before running the switched NUnit control.
 
+For a single NUnit worker, Rmut copies the next private workspace from
+the switched template during control or mutant execution. Each process
+still runs the complete test suite in its own directory. The clean trial
+checks that the prepared workspace IDs match the switched execution IDs.
+
+Both private NUnit builds disable dynamic profile-guided optimization
+unless the caller sets `DOTNET_TieredPGO` or `COMPlus_TieredPGO`. The shared
+compiler inherits this setting. Test processes retain the caller's settings.
 The baseline build sets a 128 MiB managed heap limit per process when no
-caller heap limit is set. This includes the compiler it starts. Tests and
+caller heap limit is set. This includes the compiler it starts. The second MSBuild
+process runs without restore and has a 64 MiB managed heap limit under the
+same conditions. The existing compiler keeps its original limit. Tests and
 standalone retries inherit the caller's environment. This limit does not
 bound total process-tree memory. A failed private build retries from clean
 inputs and the benchmark rejects that fallback.

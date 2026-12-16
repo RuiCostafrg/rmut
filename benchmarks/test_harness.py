@@ -8,31 +8,57 @@ import unittest
 
 from reports import differential, rmut_records, stryker_records
 from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
-from run import verify_nunit_compiler, attributed_overlap_seconds, verified_test_changes
+from run import verify_nunit_compiler, verify_nunit_workspaces, attributed_overlap_seconds, verified_test_changes
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_prepared_workspaces_must_cover_the_exact_switched_ids(self):
+        first, second = [f"Prepared NUnit workspace consumed {name}" for name in ("first", "second")]
+        ids = ["first", "second"]
+        self.assertEqual(2, verify_nunit_workspaces([second, first], ids))
+        for log in ([], [first], [first, first], [first, second, first]):
+            with self.assertRaises(ValueError):
+                verify_nunit_workspaces(log, ids)
+
     def test_nunit_requires_matching_private_compiler_and_shutdown(self):
         pipe = "rmut-" + "a" * 32
+        pgo = "Private NUnit baseline build dynamic PGO disabled."
+        rebuild_pgo = "Private NUnit rebuild dynamic PGO disabled."
+        rebuild_heap = "Private NUnit rebuild heap limit: 64 MiB per process."
         log = ["Private NUnit baseline build heap limit: 128 MiB per process.",
-               f"NUnit baseline compiler pipe: {pipe}", "Baseline: Passed",
+               f"NUnit baseline compiler pipe: {pipe}",
                f"NUnit switched compiler pipe: {pipe}",
                "NUnit compiler stopped before switched control.",
+               "Restored original NUnit build before baseline tests.", "Baseline: Passed",
                "NUnit framework control matched 100 project tests."]
-        self.assertEqual(pipe, verify_nunit_compiler(log, {}))
+        log.append(rebuild_heap)
+        for key in ("DOTNET_TieredPGO", "COMPlus_TieredPGO"):
+            for value in ("0", "1"):
+                self.assertEqual(pipe, verify_nunit_compiler(log, {key: value}))
+                with self.assertRaisesRegex(ValueError, "PGO"):
+                    verify_nunit_compiler([pgo, *log], {key: value})
+        for invalid in (log, [pgo, *log], [rebuild_pgo, *log], [pgo, pgo, rebuild_pgo, *log]):
+            with self.assertRaisesRegex(ValueError, "PGO"):
+                verify_nunit_compiler(invalid, {})
+        log.append(rebuild_pgo)
+        self.assertEqual(pipe, verify_nunit_compiler([pgo, *log], {}))
+        for bad in (log[:-2] + [rebuild_pgo], log + [rebuild_heap]):
+            with self.assertRaisesRegex(ValueError, "rebuild heap"):
+                verify_nunit_compiler([pgo, *bad], {})
         for key in ("DOTNET_GCHeapHardLimit", "COMPlus_GCHeapHardLimitPercent",
                     "DOTNET_GCHeapHardLimitSOHPercent", "COMPlus_GCHeapHardLimitLOH"):
-            self.assertEqual(pipe, verify_nunit_compiler(log[1:], {key: "10"}))
+            self.assertEqual(pipe, verify_nunit_compiler([pgo, *log[1:-2], rebuild_pgo], {key: "10"}))
             with self.assertRaises(ValueError):
-                verify_nunit_compiler(log, {key: "10"})
+                verify_nunit_compiler([pgo, *log], {key: "10"})
         with self.assertRaises(ValueError):
-            verify_nunit_compiler(log[1:], {"DOTNET_GCHeapCount": "1"})
+            verify_nunit_compiler([pgo, *log[1:]], {"DOTNET_GCHeapCount": "1"})
         for bad in (log[1:], log + [log[1]], log[:4] + log[4:][::-1],
-                    log[:3] + [log[3][:-1] + "b"] + log[4:],
+                    log[:2] + [log[2][:-1] + "b"] + log[3:],
+                    log[:2] + [log[5]] + log[2:5] + log[6:], log[:4] + log[5:],
                     log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
-                verify_nunit_compiler(bad, {})
+                verify_nunit_compiler([pgo, *bad], {})
 
     def test_ignored_block_requires_completed_nested_witness(self):
         block = {"id": "block", "outcome": "ignored", "details": "Enclosed executable mutant: edit"}

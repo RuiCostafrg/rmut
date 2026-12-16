@@ -35,7 +35,7 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record CoverageBatchIds : Request;
     private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
-    private sealed record EvaluateSwitched(string Id) : Request;
+    private sealed record EvaluateSwitched(string Id, bool PrepareNext) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
@@ -193,7 +193,8 @@ internal static class NativeRunner
                             await ReplyAsync(reusedSwitched);
                             break;
                         }
-                        var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
+                        var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation,
+                            prepareNext: evaluation.PrepareNext);
                         RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
                         break;
