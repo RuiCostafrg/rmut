@@ -1,6 +1,7 @@
 // Diagnostic for the pinned SmartEnum fixture only. Never supplies runtime outcomes.
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Text;
 using System.Collections.Immutable;
@@ -76,10 +77,13 @@ foreach (var (source, error) in controls)
 }
 Console.WriteLine("Baseline and four controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
+bool scoped = args is ["--method"];
+Console.WriteLine(scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
 using var process = Process.GetCurrentProcess();
 var startCpu = process.TotalProcessorTime;
 var timer = Stopwatch.StartNew();
-int count = 0, rejected = 0, changed = 0;
+int count = 0, rejected = 0, changed = 0, predicted = 0;
+var fullTime = TimeSpan.Zero;
 foreach (var item in cases.RootElement.EnumerateArray())
 {
     var path = Path.GetFullPath("source/" + item.GetProperty("path").GetString());
@@ -92,7 +96,29 @@ foreach (var item in cases.RootElement.EnumerateArray())
     // Each edit branches from the same unmodified compilation and generator state.
     var sample = baseline.ReplaceSyntaxTree(tree, edit);
     driver.RunGeneratorsAndUpdateCompilation(sample, out var compiled, out var messages);
-    var (ids, hash) = await Classify(compiled, messages);
+    string[] ids;
+    string hash;
+    var method = scoped ? SimpleMethod(tree, span) : null;
+    var replacement = new TextSpan(span.Start, item.GetProperty("replacement").GetString().Length);
+    var body = method is null ? null : SimpleMethod(edit, replacement);
+    if (body is null || body.SpanStart != method.SpanStart || !tree.IsEquivalentTo(edit, topLevel: true) ||
+        messages.Length != 0 || compiled.SyntaxTrees.Count() != trees.Length)
+    {
+        var started = timer.Elapsed;
+        (ids, hash) = await Classify(compiled, messages);
+        fullTime += timer.Elapsed - started;
+    }
+    else
+    {
+        var model = compiled.GetSemanticModel(edit);
+        var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
+        ids = model.GetDiagnostics(body.Span).Concat(reports)
+            .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
+            .Select(d => d.Id).Distinct().Order().ToArray();
+        // Hypothesis only. Compare against the actual independent SDK output below.
+        hash = ids.Length == 0 ? expected : null;
+        predicted++;
+    }
     if (!ids.SequenceEqual(item.GetProperty("errors").EnumerateArray().Select(i => i.GetString())) ||
         hash != item.GetProperty("digest").GetString())
         throw new InvalidDataException($"Mismatch {item.GetProperty("id")} [{string.Join(',', ids)}] {hash}");
@@ -100,10 +126,22 @@ foreach (var item in cases.RootElement.EnumerateArray())
     else if (hash != expected) changed++;
     count++;
 }
+Console.WriteLine($"Method predictions {predicted}, full compilations {count - predicted}, full time {fullTime.TotalSeconds:F2}s");
+if (scoped && predicted == 0)
+    throw new InvalidDataException("No method predictions exercised.");
 Console.WriteLine($"Cases {count}, rejected {rejected}, changed references {changed}, elapsed {timer.Elapsed.TotalSeconds:F2}s, " +
     $"CPU {(process.TotalProcessorTime - startCpu).TotalSeconds:F2}s, process peak {process.PeakWorkingSet64} bytes");
 if ((count, rejected, changed) != (241, 56, 11))
     throw new InvalidDataException("Unexpected case inventory.");
+
+static BaseMethodDeclarationSyntax SimpleMethod(SyntaxTree tree, TextSpan span)
+{
+    var method = tree.GetRoot().FindNode(span).AncestorsAndSelf().OfType<BaseMethodDeclarationSyntax>().FirstOrDefault();
+    if (method is null || method.DescendantNodes().Any(n =>
+        n is AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax or QueryExpressionSyntax))
+        return null;
+    return method;
+}
 
 sealed class Loader : IAnalyzerAssemblyLoader
 {

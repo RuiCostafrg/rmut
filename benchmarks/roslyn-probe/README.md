@@ -1,0 +1,31 @@
+# SmartEnum compiler diagnostic
+
+Use the Matched SmartEnum workflow with `compiler_probe=true` to compare two
+Roslyn strategies against independent SDK compilations. This diagnostic leaves
+the installed tool and performance gates unchanged. It measures the edit loop
+inside the probe process. It excludes setup, the baseline and the four controls.
+The process peak includes startup. These figures cannot establish elapsed,
+CPU or memory parity for a complete mutation run.
+
+For a local run, use Linux with SDK 10.0.404, set DOTNET_ROOT to the SDK
+installation root and start in an empty scratch directory. Pass the absolute
+path of the extracted pair-01/rmut directory from
+[the original matched run](https://github.com/RuiCostafrg/rmut/actions/runs/49774678175)
+to `bash /absolute/path/to/benchmarks/roslyn-probe/run.sh`. A later download
+can fail after the artifact expires. The script clones and patches a private
+checkout and restores the edited file after every compiler invocation.
+
+The 241 cases comprise 205 unselected edits, 28 missing-return retries and
+eight selected edits. The SDK runs the complete captured analyzer inventory
+for each case. The probe checks the distinct error IDs and reference assembly
+SHA-256 for each edit, including 11 repairs that change the reference.
+It does not compare diagnostic wording or positions, run downstream test
+compilation, execute tests or cover the separate block probes.
+
+The first pass emits the reference on every edit. The second tries method
+diagnostics and predicts an unchanged reference after a successful check.
+It falls back to emission for changed declarations, closure or query syntax,
+generator output and edits outside methods. Both passes check every prediction
+against the SDK. Neither models arbitrary analyzer configuration or proves
+that method diagnostics include all errors discovered during emission.
+Keep these predictions out of the mutation report and cache.
