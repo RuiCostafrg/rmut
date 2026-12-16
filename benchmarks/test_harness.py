@@ -8,11 +8,19 @@ import unittest
 
 from reports import differential, rmut_records, stryker_records
 from run import verify_coverage_queue, verify_block_witnesses, verify_uncovered, verify_uncovered_against_fresh, require_validator_inventory
-from run import verify_nunit_compiler, attributed_overlap_seconds, verified_test_changes
+from run import verify_nunit_compiler, verify_nunit_workspaces, attributed_overlap_seconds, verified_test_changes
 from run import GATES, invoke, project_overlap_seconds, summarize, verify_attributed_build, verify_attributed_compiler, verify_clean_discovery, verify_edited_discovery, verify_xunit_host
 
 
 class ProjectOverlapTests(unittest.TestCase):
+    def test_prepared_workspaces_must_cover_the_exact_switched_ids(self):
+        first, second = [f"Prepared NUnit workspace consumed {name}" for name in ("first", "second")]
+        ids = ["first", "second"]
+        self.assertEqual(2, verify_nunit_workspaces([second, first], ids))
+        for log in ([], [first], [first, first], [first, second, first]):
+            with self.assertRaises(ValueError):
+                verify_nunit_workspaces(log, ids)
+
     def test_nunit_requires_matching_private_compiler_and_shutdown(self):
         pipe = "rmut-" + "a" * 32
         pgo = "Private NUnit baseline build dynamic PGO disabled."

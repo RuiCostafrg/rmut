@@ -45,6 +45,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool directAssemblyLaunch;
     private readonly bool nunitFrameworkLaunch;
     private NUnitLauncher? nunitLauncher;
+    private readonly NUnitWorkspaceQueue nunitWorkspaces = new();
     private AssemblyTestLauncher? assemblyLauncher;
     private (string Assembly, IReadOnlyList<ExecutedTest> Tests)? projectTestSuite;
     private readonly List<ExecutedTest> baselineTests = [];
@@ -662,6 +663,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         controlHits = null;
         xunitLauncher = null;
         nunitLauncher = null;
+        nunitWorkspaces.Dispose();
         if (selector is null)
             return false;
 
@@ -1026,7 +1028,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return false;
         var candidate = new NUnitLauncher(target, tests);
         using var independent = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
-        if (await candidate.TryRunAsync(independent, null, timeout, cancellation) is not { Outcome: Outcome.Passed })
+        var control = candidate.TryRunAsync(independent, null, timeout, cancellation);
+        if (SwitchedWorkers == 1 && cleanProjectInputs is not null)
+            nunitWorkspaces.Prepare(baselineWorkspace.Root, cancellation);
+        if (await control is not { Outcome: Outcome.Passed })
             return false;
         nunitLauncher = candidate;
         log?.Invoke($"NUnit framework control matched {tests.Count} project tests.");
@@ -1077,7 +1082,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         coveringTests is not null ? [.. coveringTests.Keys, .. sharedCoverageWitnesses] : [];
 
     public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation,
-        bool filteredOnly = false, bool skipCoverage = false)
+        bool filteredOnly = false, bool skipCoverage = false, bool prepareNext = false)
     {
         if (switchedWorkspace is not { } template || selector is null)
             return null;
@@ -1158,11 +1163,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     Directory.Move(verification, verification + "-discarded");
                 log?.Invoke("Retrying full xUnit verification through VSTest.");
             }
-            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            var serialNUnit = SwitchedWorkers == 1 && nunitLauncher is not null && cleanProjectInputs is not null;
+            var prepared = serialNUnit ? nunitWorkspaces.Take(template.Root) : null;
+            using var workspace = prepared ?? new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            if (prepared is not null)
+                log?.Invoke($"Prepared NUnit workspace consumed {id}");
             LogProfilePhase("Switched mutant workspace", workspaceStarted);
             var observedFull = verify ? new List<ExecutedTest>() : null;
-            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
+            var execution = TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
                 useDirectPlan: UsedCompilerReplay, executedTests: observedFull);
+            if (serialNUnit && prepareNext)
+                nunitWorkspaces.Prepare(template.Root, cancellation);
+            var result = await execution;
             if (result.Outcome == Outcome.Passed && observedFull is not null &&
                 AttributedCoverage.ConfirmUncovered(id, controlHits!, verification, baselineTests, observedFull))
             {
@@ -1262,6 +1274,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        using var prepared = nunitWorkspaces;
         using var artifactLease = projectArtifacts;
         using var snapshot = inputSnapshot;
         using var baseline = baselineWorkspace;

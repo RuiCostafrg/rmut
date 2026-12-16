@@ -233,6 +233,14 @@ HEAP_LIMIT_KEYS = tuple(
 )
 
 
+def verify_nunit_workspaces(log, switched_ids):
+    prefix = "Prepared NUnit workspace consumed "
+    prepared = [line.removeprefix(prefix) for line in log if line.startswith(prefix)]
+    if not prepared or sorted(prepared) != sorted(switched_ids):
+        raise ValueError("Expected one prepared workspace per switched NUnit mutant")
+    return len(prepared)
+
+
 def verify_nunit_compiler(log, environment):
     pgo = "Private NUnit baseline build dynamic PGO disabled."
     expected = 0 if any(key in environment for key in PGO_KEYS) else 1
@@ -811,6 +819,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         raise ValueError("Expected one build node for each original and switched build")
                 if spec.get("require_nunit_compiler_reuse"):
                     result["nunit_compiler_pipe"] = verify_nunit_compiler(log, ENV)
+                    result["prepared_nunit_workspaces"] = verify_nunit_workspaces(log, switched_ids)
                 elif spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)

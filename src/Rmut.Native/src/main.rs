@@ -104,6 +104,7 @@ enum Request<'a> {
     },
     EvaluateSwitched {
         id: String,
+        prepare_next: bool,
     },
     Evaluate {
         id: String,
@@ -289,7 +290,8 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 .sort_by_key(|mutant| (mutant.block, mutant.original.len()));
         }
         let mut executed: Vec<(usize, usize, String)> = Vec::new();
-        for mutant in file.mutations {
+        let mut mutations = file.mutations.into_iter().peekable();
+        while let Some(mutant) = mutations.next() {
             let end = mutant.offset + mutant.original.encode_utf16().count();
             let witness = mutant
                 .block
@@ -319,6 +321,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             } else if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {
                     id: mutant.id.clone(),
+                    prepare_next: mutations.peek().is_some_and(|next| next.can_switch()),
                 })?
             } else {
                 None
