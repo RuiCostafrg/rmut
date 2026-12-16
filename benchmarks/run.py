@@ -210,18 +210,19 @@ def verify_nunit_compiler(log, environment):
         raise ValueError("Unexpected private NUnit build PGO settings")
     markers = [line for line in log if line.startswith((
         "Private NUnit baseline build heap limit:", "NUnit baseline compiler pipe:",
-        "NUnit switched compiler pipe:", "NUnit compiler stopped", "Private compiler cleanup failed:",
+        "NUnit switched compiler pipe:", "NUnit compiler stopped", "Restored original NUnit build", "Private compiler cleanup failed:",
         "Baseline: ", "NUnit framework control matched ", "MSBuild private baseline compiler stopped"))]
     if not any(key in environment for key in HEAP_LIMIT_KEYS):
         if not markers or markers.pop(0) != "Private NUnit baseline build heap limit: 128 MiB per process.":
             raise ValueError("Expected the default NUnit compiler heap limit")
-    if len(markers) != 5:
+    if len(markers) != 6:
         raise ValueError("Expected one private NUnit compiler lifecycle")
     pipe = re.fullmatch(r"NUnit baseline compiler pipe: (rmut-[0-9a-f]{32})", markers[0])
-    if (not pipe or markers[1] != "Baseline: Passed"
-            or markers[2] != f"NUnit switched compiler pipe: {pipe[1]}"
-            or markers[3] != "NUnit compiler stopped before switched control."
-            or not markers[4].startswith("NUnit framework control matched ")):
+    if (not pipe or markers[1] != f"NUnit switched compiler pipe: {pipe[1]}"
+            or markers[2] != "NUnit compiler stopped before switched control."
+            or markers[3] != "Restored original NUnit build before baseline tests."
+            or markers[4] != "Baseline: Passed"
+            or not markers[5].startswith("NUnit framework control matched ")):
         raise ValueError("Expected a limited baseline and matching pipes stopped before NUnit control")
     return pipe[1]
 

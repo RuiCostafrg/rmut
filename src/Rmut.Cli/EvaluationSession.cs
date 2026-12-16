@@ -195,6 +195,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 }
                 LogProfilePhase("Baseline build snapshot", snapshotStarted);
             }
+            if (nunitFrameworkLaunch && cleanProjectInputs is not null && compilerServer is not null &&
+                projectArtifacts is null && projectBuildSnapshot is { SkippedLinks: false } &&
+                !baselineWorkspace.SkippedLinks)
+            {
+                // Both builds can share the warm compiler without retaining it during VSTest.
+                baselinePending = true;
+                return buildResult;
+            }
             var storeStarted = Stopwatch.GetTimestamp();
             using var seed = projectArtifacts is not null &&
                 inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
@@ -414,7 +422,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        var result = await TestAsync(privateProject, cancellation, baseline: plan,
+            executedTests: nunitFrameworkLaunch ? baselineTests : null);
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -436,6 +445,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
         else
         {
+            if (nunitFrameworkLaunch && cleanProjectInputs is not null)
+            {
+                baselineWorkspace.RestoreSnapshot(projectBuildSnapshot!);
+                log?.Invoke("Restored original NUnit build before baseline tests.");
+            }
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
                 compilerReplay is { } replay && replayCompilerSdk is { } server &&
@@ -523,7 +537,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
-        if (captured is null && baselinePending &&
+        if (captured is null && cleanProjectInputs is null && baselinePending &&
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
@@ -717,6 +731,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await TryPrepareIncrementalProjectAsync(projectSnapshot, targetPath, files, cancellation))
             return true;
 
+        if (cleanProjectInputs is not null &&
+            (await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
+            return false;
+
         // A missing snapshot or rejected target can bypass the incremental build.
         if (coveragePath is null && cleanProjectInputs is not null && !await TryStopCompilerAsync())
             return false;
@@ -904,14 +922,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return false;
 
             // The snapshot predates the original test run and is consumed by RestoreSnapshot.
-            var originalFingerprint = nunitFrameworkLaunch && baselineTests.Count > 0 &&
+            var originalFingerprint = nunitFrameworkLaunch && (baselinePending || baselineTests.Count > 0) &&
                 Workspace.Contains(baselineWorkspace.Root, testTarget)
                 ? await NUnitLauncher.TestFingerprintAsync(snapshot.Map(testTarget), cancellation) : null;
             var restoreStarted = Stopwatch.GetTimestamp();
             if (pendingCacheValidation is not null)
                 replayStarted = restoreStarted;
-            baselineWorkspace.RestoreSnapshot(snapshot);
-            LogProfilePhase("Restore baseline build snapshot", restoreStarted);
+            if (!baselinePending)
+            {
+                baselineWorkspace.RestoreSnapshot(snapshot);
+                LogProfilePhase("Restore baseline build snapshot", restoreStarted);
+            }
             foreach (var file in files)
                 await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
@@ -925,6 +946,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (!await TryStopCompilerAsync())
                     return false;
                 log?.Invoke("NUnit compiler stopped before switched control.");
+                if (baselinePending)
+                {
+                    if (build.Outcome != Outcome.Passed)
+                        return false;
+                    // Keep both builds at their original absolute paths when running tests.
+                    using var instrumented = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    if (instrumented.SkippedLinks ||
+                        (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+                        return false;
+                    baselineWorkspace.RestoreSnapshot(instrumented);
+                }
             }
             if (pendingCacheValidation is not null)
                 await FinishReplayPreparationAsync();

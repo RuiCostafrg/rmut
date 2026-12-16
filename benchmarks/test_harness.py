@@ -17,9 +17,10 @@ class ProjectOverlapTests(unittest.TestCase):
         pipe = "rmut-" + "a" * 32
         pgo = "Private NUnit baseline build dynamic PGO disabled."
         log = ["Private NUnit baseline build heap limit: 128 MiB per process.",
-               f"NUnit baseline compiler pipe: {pipe}", "Baseline: Passed",
+               f"NUnit baseline compiler pipe: {pipe}",
                f"NUnit switched compiler pipe: {pipe}",
                "NUnit compiler stopped before switched control.",
+               "Restored original NUnit build before baseline tests.", "Baseline: Passed",
                "NUnit framework control matched 100 project tests."]
         for key in ("DOTNET_TieredPGO", "COMPlus_TieredPGO"):
             for value in ("0", "1"):
@@ -38,7 +39,8 @@ class ProjectOverlapTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_nunit_compiler([pgo, *log[1:]], {"DOTNET_GCHeapCount": "1"})
         for bad in (log[1:], log + [log[1]], log[:4] + log[4:][::-1],
-                    log[:3] + [log[3][:-1] + "b"] + log[4:],
+                    log[:2] + [log[2][:-1] + "b"] + log[3:],
+                    log[:2] + [log[5]] + log[2:5] + log[6:], log[:4] + log[5:],
                     log + ["Private compiler cleanup failed: timeout"]):
             with self.assertRaises(ValueError):
                 verify_nunit_compiler([pgo, *bad], {})
