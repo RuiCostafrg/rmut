@@ -38,8 +38,19 @@ internal sealed class XunitLauncher(IReadOnlyList<ExecutedTest> tests)
         return failures.ToArray();
     }
 
+    internal static bool MatchesFullSuite(string report, IReadOnlyList<ExecutedTest> expected)
+    {
+        using var data = JsonDocument.Parse(report);
+        var root = data.RootElement;
+        return expected.Count > 0 && root.ValueKind == JsonValueKind.Object &&
+            root.EnumerateObject().Count() == expected.Count &&
+            expected.Select(t => t.DisplayName).Distinct(StringComparer.Ordinal).Count() == expected.Count &&
+            expected.All(t => t.FilterName is not null && root.TryGetProperty(t.DisplayName, out var method) &&
+                method.ValueKind == JsonValueKind.String && method.GetString() == t.FilterName);
+    }
+
     internal async Task<ExecutedTest[]?> TryRunAsync(string assembly, KeyValuePair<string, string> selection,
-        TimeSpan timeout, CancellationToken cancellation)
+        TimeSpan timeout, CancellationToken cancellation, bool full = false)
     {
         try
         {
@@ -47,7 +58,7 @@ internal sealed class XunitLauncher(IReadOnlyList<ExecutedTest> tests)
             var config = Path.ChangeExtension(assembly, ".runtimeconfig.json");
             var deps = Path.ChangeExtension(assembly, ".deps.json");
             var settings = Path.Combine(directory, "xunit.runner.json");
-            if (tests.Any(t => t.DisplayName != t.FilterName) ||
+            if ((!full && tests.Any(t => t.DisplayName != t.FilterName)) ||
                 File.Exists(Path.ChangeExtension(assembly, ".xunit.runner.json")) ||
                 !SupportsSettings(await File.ReadAllTextAsync(settings, cancellation)))
                 return null;
@@ -66,10 +77,13 @@ internal sealed class XunitLauncher(IReadOnlyList<ExecutedTest> tests)
             var process = await DotnetProcess.RunAsync(directory, timeout, cancellation,
                 new Dictionary<string, string> { [selection.Key] = selection.Value },
                 ["exec", "--depsfile", deps, "--runtimeconfig", config, host, assembly, report,
-                    .. tests.Select(t => t.DisplayName)]);
+                    .. (full ? new[] { "--verify-all" } : tests.Select(t => t.DisplayName))]);
             if (process.TimedOut || process.ExitCode != 0)
                 return null;
-            return Failures(await File.ReadAllTextAsync(report, cancellation), tests);
+            var json = await File.ReadAllTextAsync(report, cancellation);
+            if (full)
+                return MatchesFullSuite(json, tests) ? [] : null;
+            return Failures(json, tests);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
             or JsonException or InvalidOperationException)

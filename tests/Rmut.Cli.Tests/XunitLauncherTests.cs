@@ -6,6 +6,20 @@ namespace Rmut.Cli.Tests;
 public sealed class XunitLauncherTests
 {
     [Fact]
+    public void FullSuiteRequiresEveryTheoryRowAndItsOriginalMethod()
+    {
+        ExecutedTest a = new(Guid.NewGuid(), "T.A(1)", "T.A");
+        ExecutedTest b = new(Guid.NewGuid(), "T.A(2)", "T.A");
+        const string valid = """{"T.A(1)":"T.A","T.A(2)":"T.A"}""";
+        Assert.True(XunitLauncher.MatchesFullSuite(valid, [b, a]));
+        Assert.False(XunitLauncher.MatchesFullSuite(valid, [a, a]));
+        Assert.False(XunitLauncher.MatchesFullSuite(valid, [a]));
+        Assert.False(XunitLauncher.MatchesFullSuite(valid, [a, b with { FilterName = "T.B" }]));
+        Assert.False(XunitLauncher.MatchesFullSuite(valid.Replace("(2)", "(1)"), [a, b]));
+        Assert.False(XunitLauncher.MatchesFullSuite("{}", []));
+    }
+
+    [Fact]
     public void RequiresExplicitAttributedTwoWorkerExecution()
     {
         string[] basic = ["run", "--project", "P.csproj", "--test-project", "T.csproj",

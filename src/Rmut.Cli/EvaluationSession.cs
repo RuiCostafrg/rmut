@@ -1102,8 +1102,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
 
             var workspaceStarted = Stopwatch.GetTimestamp();
-            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-            LogProfilePhase("Switched mutant workspace", workspaceStarted);
             // Missing control markers alone are insufficient. Verify the switch is
             // in the compiled product and repeat coverage with the mutant enabled.
             var verification = $"{coveragePath}-verify-{id}";
@@ -1111,6 +1109,37 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 !sharedCoverageWitnesses.Contains(id) && !Path.Exists(verification) &&
                 productionTargetPath is { } target &&
                 await ContainsSwitchAsync(template, target, id, cancellation);
+            if (verify && baselineAfterBuild && xunitLauncher is not null && switchedTestAssembly is { } assembly)
+            {
+                using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+                var targetAssembly = independent.Map(Path.Combine(template.Root, Path.GetRelativePath(root, assembly)));
+                var full = new XunitLauncher(baselineTests);
+                var started = Stopwatch.GetTimestamp();
+                var passed = await full.TryRunAsync(targetAssembly, new(selector, "~" + id), timeout, cancellation, full: true);
+                var finished = Stopwatch.GetTimestamp();
+                var repeated = AttributedCoverage.ReadHits(verification);
+                if (passed is [] && repeated is not null &&
+                    controlHits!.Count > 0 && controlHits.SetEquals(repeated.Keys))
+                {
+                    var elapsed = Stopwatch.GetElapsedTime(started, finished).TotalSeconds;
+                    log?.Invoke($"xUnit verification matched {baselineTests.Count} tests for {id}.");
+                    log?.Invoke($"Test cases executed: {baselineTests.Count} (full).");
+                    log?.Invoke(FormattableString.Invariant($"Coverage test phase: full mutant, {elapsed:F6} s."));
+                    log?.Invoke(FormattableString.Invariant($"Full test window: {id}, {started}, {finished}, {Stopwatch.Frequency}."));
+                    LogSwitchedTestTime(new(selector, "~" + id), started, finished);
+                    log?.Invoke($"Verified uncovered {id} with {baselineTests.Count} passing tests.");
+                    return new RunResult(Outcome.NoCoverage, "Full suite passed without reaching the selected edit.");
+                }
+                // A direct hit rules out reporting this edit as uncovered even if VSTest misses it.
+                if (repeated is null || repeated.ContainsKey(id))
+                    verify = false;
+                // VSTest must produce all its own coverage evidence on retry.
+                if (Directory.Exists(verification))
+                    Directory.Move(verification, verification + "-discarded");
+                log?.Invoke("Retrying full xUnit verification through VSTest.");
+            }
+            using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+            LogProfilePhase("Switched mutant workspace", workspaceStarted);
             var observedFull = verify ? new List<ExecutedTest>() : null;
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, verify ? "~" + id : id),
                 useDirectPlan: UsedCompilerReplay, executedTests: observedFull);

@@ -207,7 +207,12 @@ def verify_coverage_queue(log, selected, uncovered):
     return {"launches": len(windows), "peak": peak, "seconds": overlap / frequencies.pop()}
 
 
-def verify_xunit_host(log, selected):
+def verify_xunit_host(log, selected, uncovered=None):
+    if uncovered is not None:
+        full = [line for line in log if line.startswith("xUnit verification matched ")]
+        if (full != [f"xUnit verification matched 927 tests for {uncovered}."]
+                or any(line.startswith("Retrying full xUnit verification") for line in log)):
+            raise ValueError("Expected one full xUnit verification without fallback")
     launches = re.findall(r"^xUnit filtered mutant matched 15 tests for ([a-fA-F0-9]{64})\.$",
                           "\n".join(log), re.M)
     if (log.count("xUnit control matched 15 filtered tests.") != 1
@@ -716,7 +721,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if spec.get("verify_direct_assembly_launch"):
                     result["direct_assembly_launches"] = log.count("Direct assembly test launched.")
                     if spec.get("verify_xunit_host"):
-                        result["xunit_launches"] = verify_xunit_host(log, selected)
+                        result["xunit_launches"] = verify_xunit_host(
+                            log, selected, result["uncovered_id"] if spec.get("baseline_after_build") and not hits else None)
                     elif not hits and result["direct_assembly_launches"] != (
                         result["coverage_test_phases"].get("filtered mutant", {}).get("launches", 0) + 1
                     ):
