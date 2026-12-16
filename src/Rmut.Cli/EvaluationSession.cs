@@ -1334,10 +1334,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             // The private compiler serves one project at a time. Avoid reserving
             // a server GC heap per processor for this short-lived build.
-            foreach (var (key, value) in new[] { ("GCHeapCount", "1"), ("GCConserveMemory", "5") })
+            SetDefault("GCHeapCount", "1");
+            // NUnit builds already have separate heap caps. Let the runtime
+            // schedule collections within those limits during compilation.
+            if (!privateNUnit)
+                SetDefault("GCConserveMemory", "5");
+
+            void SetDefault(string key, string value)
+            {
                 if (Environment.GetEnvironmentVariable($"DOTNET_{key}") is null &&
                     Environment.GetEnvironmentVariable($"COMPlus_{key}") is null)
                     environment[$"DOTNET_{key}"] = value;
+            }
         }
         // The private NUnit compiler lives for only two builds.
         if (privateNUnit && environment is not null &&
