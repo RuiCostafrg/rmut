@@ -63,7 +63,7 @@ async Task<(string[], string)> Classify(Compilation compilation, ImmutableArray<
 var controls = new (string source, string error)[] {
     ("class Broken { int Missing() {} }", "CS0161"),
     ("[System.Runtime.Versioning.RequiresPreviewFeatures] class Preview {} class Consumer { Preview x = new Preview(); }", "CA2252"),
-    ("partial class Invalid { [System.Text.RegularExpressions.GeneratedRegex(\\\"[\\\")] private static partial System.Text.RegularExpressions.Regex Bad(); }", "SYSLIB1042"),
+    ("""partial class Invalid { [System.Text.RegularExpressions.GeneratedRegex("[")] private static partial System.Text.RegularExpressions.Regex Bad(); }""", "SYSLIB1042"),
     ("public class Changed { public const int Value = 23; }", "")
 };
 foreach (var (source, error) in controls)
