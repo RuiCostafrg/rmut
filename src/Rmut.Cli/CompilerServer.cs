@@ -99,6 +99,30 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         return true;
     }
 
+    // Roslyn caches file metadata by path and last-write time. Resetting the
+    // workspace restores the pre-test timestamp, so track prior replacements
+    // across resets for the lifetime of the compiler as well.
+    private readonly Dictionary<string, DateTime> referenceTimes = new(
+        OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+
+    internal bool PrepareReplacedReference(string path, DateTime originalTime)
+    {
+        if (referenceTimes.TryGetValue(path, out var previous) && previous > originalTime)
+            originalTime = previous;
+        var current = File.GetLastWriteTimeUtc(path);
+        if (current <= originalTime)
+        {
+            if (originalTime > DateTime.MaxValue.AddSeconds(-2))
+                return false;
+            File.SetLastWriteTimeUtc(path, originalTime.AddSeconds(2));
+            current = File.GetLastWriteTimeUtc(path);
+            if (current <= originalTime)
+                return false;
+        }
+        referenceTimes[path] = current;
+        return true;
+    }
+
     // Fresh classifications run serially and never share this stream with switched builds.
     public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
         string[] arguments, bool rejectFrameworkTypeConflicts)

@@ -167,8 +167,11 @@ internal sealed class CompilerReplay : IDisposable
             // analyzers and generators, requiring both fresh outputs and the same test API.
             File.Delete(Assembly);
             File.Delete(Reference);
+            var originalTime = File.GetLastWriteTimeUtc(ProductionReference);
             File.Delete(ProductionReference);
             await File.WriteAllBytesAsync(ProductionReference, changedReference, cancellation);
+            if (!server.PrepareReplacedReference(ProductionReference, originalTime))
+                return false;
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
                 rejectFrameworkTypeConflicts: false);
             return build.ExitCode == 0 && !build.TimedOut && File.Exists(Assembly) && File.Exists(Reference) &&

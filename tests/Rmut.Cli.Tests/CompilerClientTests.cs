@@ -71,8 +71,10 @@ public sealed class CompilerClientTests
         }
     }
 
-    [Fact]
-    public async Task LocalHostRechecksAReplacedReferenceAtTheSamePath()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RechecksReplacedReferencesWithIdenticalTimestamps(bool localHost)
     {
         if (!OperatingSystem.IsLinux()) return;
         var directory = Directory.CreateTempSubdirectory("rmut-replaced-reference-");
@@ -81,7 +83,7 @@ public sealed class CompilerClientTests
             var timeout = TimeSpan.FromMinutes(2);
             await using var server = await CompilerServer.TryCreateAsync(directory.FullName, timeout, default);
             Assert.NotNull(server);
-            if (!await server.TryUseLocalHostAsync()) return;
+            if (localHost && !await server.TryUseLocalHostAsync()) return;
 
             var input = Path.Combine(directory.FullName, "Library.cs");
             var reference = Path.Combine(directory.FullName, "Library.dll");
@@ -90,14 +92,15 @@ public sealed class CompilerClientTests
             string[] common = ["/nologo", "/target:library", "/nostdlib", "/reference:" + typeof(object).Assembly.Location];
             foreach (var member in new[] { "Value", "Other", "Value" })
             {
-                var oldTime = File.GetLastWriteTimeUtc(reference);
                 File.Delete(reference);
                 File.WriteAllText(input, $"public class Library {{ public static int {member} => 1; }}");
                 var built = await server.ClassifyAsync(directory.FullName, timeout, default,
                     [.. common, "/out:Library.dll", "Library.cs"], false);
                 Assert.Equal(0, built.ExitCode);
-                if (File.GetLastWriteTimeUtc(reference) == oldTime)
-                    File.SetLastWriteTimeUtc(reference, oldTime.AddSeconds(1));
+                // Simulate three writes in a single filesystem clock tick. Each
+                // request starts from the same older baseline in the snapshot.
+                File.SetLastWriteTimeUtc(reference, DateTime.UnixEpoch.AddDays(20000));
+                Assert.True(server.PrepareReplacedReference(reference, DateTime.UnixEpoch.AddDays(19999)));
                 var check = await server.ClassifyAsync(directory.FullName, timeout, default,
                     [.. common, "/out:Consumer.dll", "/reference:" + reference, "Consumer.cs"], false);
                 Assert.Equal(member == "Value" ? 0 : 1, check.ExitCode);
