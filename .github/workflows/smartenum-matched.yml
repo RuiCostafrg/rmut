@@ -12,6 +12,9 @@ on:
           - smart-enum-matched-incremental
           - smart-enum-matched
           - smart-enum-matched-edit
+      reuse_classification_seed:
+        type: boolean
+        default: false
       compact_build:
         type: boolean
         default: false
@@ -86,6 +89,7 @@ jobs:
         env:
           WORKLOAD: ${{ matrix.workload }}
           PAIR: ${{ matrix.pair }}
+          RMUT_BASELINE_CLASSIFICATION: ${{ inputs.reuse_classification_seed && '1' || '0' }}
           RMUT_COMPACT_INCREMENTAL_BUILD: ${{ inputs.compact_build && '1' || '0' }}
           MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |

@@ -9,10 +9,21 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
+                 summarize, switched_count, verify_baseline_seed, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_baseline_seed_requires_one_reuse_and_no_independent_seed(self):
+        reuse = "Incremental phase baseline seed reuse: 1 calls, 0.012 elapsed seconds.\n"
+        seed = "Incremental phase snapshot seed: 1 calls, 2.001 elapsed seconds.\n"
+        self.assertTrue(verify_baseline_seed(reuse, True))
+        self.assertFalse(verify_baseline_seed(seed, False))
+        for log in ("", reuse * 2, reuse + seed, reuse.replace("1 calls", "2 calls")):
+            with self.assertRaises(ValueError):
+                verify_baseline_seed(log, True)
+        with self.assertRaises(ValueError):
+            verify_baseline_seed(reuse, False)
+
     def test_xunit_requires_a_control_and_one_suite_per_switch(self):
         control = "Isolated xUnit control matched 118 project tests.\n"
         execution = "".join(f"Switched execution {char * 64}\n" for char in "ABCDEF01")

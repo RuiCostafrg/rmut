@@ -7,7 +7,7 @@ internal sealed class Workspace : IDisposable
         ".git", ".vs", "bin", "obj", "TestResults"
     };
 
-    public string SourceRoot { get; }
+    public string SourceRoot { get; private init; }
     public string Root { get; }
 
     public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false)
@@ -26,6 +26,11 @@ internal sealed class Workspace : IDisposable
             throw;
         }
     }
+
+    // A switched template must keep mapping original project paths after the
+    // build directory is reclaimed for isolated compiler requests.
+    internal Workspace ForkBuild(CancellationToken cancellation) =>
+        new Workspace(Root, cancellation, includeBuildOutputs: true) { SourceRoot = this.SourceRoot };
 
     public void RestoreSnapshot(Workspace snapshot)
     {

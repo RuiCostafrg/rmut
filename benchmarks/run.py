@@ -382,6 +382,13 @@ def verify_xunit_inventory(log, expected_tests, expected_edits):
     return len(isolated)
 
 
+def verify_baseline_seed(log, scoped):
+    reuse = re.findall(r"^Incremental phase baseline seed reuse: (\d+) calls,", log, re.M)
+    if reuse != (["1"] if scoped else []) or (scoped and "Incremental phase snapshot seed:" in log):
+        raise ValueError("Expected exactly one reuse of the pre-test baseline instead of another seed build")
+    return scoped
+
+
 def verify_snapshot_route(log, expected_downstream=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
@@ -441,6 +448,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["cache_state"] = state[1] if state else None
                     result["reused_outcomes"] = log.splitlines().count("Outcome cache hit.")
                 scoped = args.scenario == "incremental" and not seed and not fresh
+                if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
+                    result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 if ENV.get("RMUT_COMPACT_INCREMENTAL_BUILD") == "1":
                     marker = "Private incremental build requested GCConserveMemory=9."
                     if log.splitlines().count(marker) != int(scoped):

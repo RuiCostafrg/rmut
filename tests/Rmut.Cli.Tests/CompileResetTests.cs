@@ -6,6 +6,28 @@ namespace Rmut.Cli.Tests;
 public sealed class CompileResetTests
 {
     [Fact]
+    public void SwitchedTemplateSurvivesRestoringTheOriginalCompilerWorkspace()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var tree = new Fixture();
+        var original = tree.Original.FullName;
+        using var snapshot = new FreshBuildSnapshot(tree.Copy, new Workspace(tree.Copy.Root, default, true),
+            FreshBuildSnapshot.Fingerprint(original, default), tree.Output, tree.Output, [], []);
+        File.WriteAllText(tree.Source, "switched");
+        File.WriteAllText(tree.Output, "switched assembly");
+        using var template = tree.Copy.ForkBuild(default);
+        Assert.True(snapshot.Reset(original, default, compileOnly: true));
+        Assert.False(File.Exists(tree.Output));
+        Assert.Equal("source", File.ReadAllText(tree.Source));
+        var assembly = template.Map(Path.Combine(original, "obj", "Code.dll"));
+        Assert.Equal("switched assembly", File.ReadAllText(assembly));
+        using var test = new Workspace(template.Root, default, includeBuildOutputs: true);
+        File.WriteAllText(test.Map(assembly), "test write");
+        Assert.Equal("switched assembly", File.ReadAllText(assembly));
+        Assert.Equal("output", File.ReadAllText(Path.Combine(original, "obj", "Code.dll")));
+    }
+
+    [Fact]
     public void RestoresMissingOutputsAndSameSizeEditsDespiteOriginalTimestamp()
     {
         if (!OperatingSystem.IsLinux()) return;

@@ -35,6 +35,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public string? CompilerReplayRejection => compilerReplay?.Rejection ?? replaySetupRejection;
     private Workspace? baselineBuildSnapshot;
     private FreshBuildSnapshot? freshBuildSnapshot;
+    private FreshBuildSnapshot? baselineSeed;
+    private CompilerServer? seedServer;
+    internal bool ReusedClassificationSeed { get; private set; }
     private bool initializeFreshBuild;
     private readonly bool useFreshCompilerServer;
     private CompilerServer? freshCompilerServer;
@@ -137,8 +140,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 baselineWorkspace.Map(switchedTestAssembly), compilerServer, out replaySetupRejection);
         if (replayCompiler && compilerServer is null)
             replaySetupRejection = "The private compiler server is unavailable for this workspace.";
+        using var seedCapture = TryCaptureBaseline(privateProject);
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
-            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
+            rejectFrameworkTypeConflicts: seedCapture is not null,
+            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay ?? seedCapture);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
             UsedBaselineBuildMode = baselineBuild;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
@@ -165,6 +170,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
+        else if (seedCapture is not null && compilerServer is not null)
+            await SaveBaselineSeedAsync(seedCapture, compilerServer, cancellation);
 
         var baseline = await TestAsync(privateProject, cancellation,
             inventory: useXunit29 ? suite => baselineSuite = suite : null);
@@ -341,6 +348,94 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    private CompilerReplay? TryCaptureBaseline(string privateTest)
+    {
+        if (Environment.GetEnvironmentVariable("RMUT_BASELINE_CLASSIFICATION") != "1" ||
+            compilerReplay is not null || compilerServer is null || !reuseBaselineBuild ||
+            changedSources is null || outcomeInputs is null || !initializeFreshBuild ||
+            !initializeBlockProbeCompiler || !useFreshCompilerServer || !useXunit29)
+            return null;
+        try
+        {
+            var production = baselineWorkspace.Map(project);
+            if (production.IndexOfAny([';', '\'', '$', '%']) >= 0 || privateTest.IndexOfAny([';', '\'', '$', '%']) >= 0 ||
+                compilerServer.HasSdkCommonTargetsHook() || compilerServer.FindSdkEnvironmentOverride() is not null ||
+                FreshBuildSnapshot.UnsupportedInputs(root, project, testProject) is not null ||
+                FreshBuildSnapshot.UnsupportedInputs(baselineWorkspace.Root, production, privateTest) is not null)
+                return null;
+            return CompilerReplay.CaptureFreshBuild(production, privateTest);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    private async Task SaveBaselineSeedAsync(CompilerReplay capture, CompilerServer server, CancellationToken cancellation)
+    {
+        try
+        {
+            var fingerprint = FreshBuildSnapshot.Fingerprint(outcomeInputs!.Root, cancellation);
+            var production = baselineWorkspace.Map(project);
+            var tests = baselineWorkspace.Map(testProject);
+            if (!fingerprint.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(baselineWorkspace.Root, cancellation)) ||
+                capture.ReadFreshOutputs() is not { } paths ||
+                !Workspace.Contains(Path.Combine(Path.GetDirectoryName(production)!, "obj"), paths.Intermediate) ||
+                !Workspace.Contains(baselineWorkspace.Root, paths.Target) || !File.Exists(paths.Intermediate))
+                return;
+            var copy = Path.Combine(paths.Target, Path.GetFileName(paths.Intermediate));
+            if (!File.Exists(copy) || !File.ReadAllBytes(copy).AsSpan().SequenceEqual(File.ReadAllBytes(paths.Intermediate)))
+                return;
+            var compilation = await capture.ReadFreshCompilationAsync(server, paths.Intermediate, cancellation);
+            if (compilation?.Downstream is null)
+                return;
+            var dependencies = FreshBuildSnapshot.CaptureDependencies(production, tests);
+            var packages = FreshBuildSnapshot.CapturePackageFiles(dependencies);
+            var plan = ClassificationAnalyzers.Select(compilation.Directory, compilation.Arguments, server.IsSdkAnalyzer);
+            if (plan.Length == compilation.Arguments.Length)
+                return;
+            var original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            seedServer = server;
+            baselineSeed = new FreshBuildSnapshot(baselineWorkspace, original, fingerprint, paths.Intermediate,
+                copy, dependencies, packages)
+            {
+                Compilation = compilation with { Arguments = plan },
+                ProbeValidated = true
+            };
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or
+            JsonException or ArgumentException or KeyNotFoundException)
+        {
+            // Missing capture data leaves the normal independent seed build in place.
+        }
+    }
+
+    private bool TryUseBaselineSeed(CancellationToken cancellation)
+    {
+        if (baselineSeed is not { } seed || switchedWorkspace != baselineWorkspace ||
+            switchedSuite is null || blockProbeCompiler is null || blockProbeCompiler != seedServer || blockProbeInputs is null)
+            return false;
+        try
+        {
+            if (!seed.PackageFilesMatch() || !seed.DependenciesMatch() ||
+                !blockProbeInputs.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(outcomeInputs!.Root, cancellation)) ||
+                !blockProbeInputs.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(root, cancellation)))
+                return false;
+            // Reset restores the pre-test build at its original absolute paths.
+            // Keep the validated switched outputs independent of every reset.
+            switchedWorkspace = baselineWorkspace.ForkBuild(cancellation);
+            freshBuildSnapshot = seed;
+            baselineSeed = null;
+            freshCompilerServer = blockProbeCompiler;
+            ReusedClassificationSeed = UsedCapturedFreshOutputs = OmittedWarningAnalyzer = true;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     private async Task InitializeFreshSnapshotAsync(bool captureCompileOnly, CancellationToken cancellation,
         bool forProbe = false)
     {
@@ -349,6 +444,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         initializeFreshBuild = false;
         var started = Stopwatch.GetTimestamp();
+        if (forProbe && captureCompileOnly && TryUseBaselineSeed(cancellation))
+        {
+            RecordPhase("baseline seed reuse", started);
+            return;
+        }
         freshBuildSnapshot = await SeedFreshBuildAsync(captureCompileOnly, cancellation, forProbe);
         RecordPhase("snapshot seed", started);
     }
@@ -795,6 +895,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var snapshot = baselineBuildSnapshot;
         using var replay = compilerReplay;
         using var fresh = freshBuildSnapshot;
+        using var unusedSeed = baselineSeed;
         await using var freshCompiler = ReferenceEquals(freshCompilerServer, blockProbeCompiler) ? null : freshCompilerServer;
         await using var probeCompiler = blockProbeCompiler;
         try
@@ -975,7 +1076,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (privateAssembly is not null && !File.Exists(privateAssembly))
             return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
 
-        var console = template == baselineWorkspace ? vstestConsole : null;
+        var console = template == baselineWorkspace || (ReusedClassificationSeed && template == switchedWorkspace)
+            ? vstestConsole : null;
         return TestAsync(privateProject, cancellation, selection, privateAssembly, console, inventory);
     }
 
