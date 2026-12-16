@@ -16,9 +16,11 @@ class SnapshotRouteTests(unittest.TestCase):
     def test_baseline_seed_requires_one_reuse_and_no_independent_seed(self):
         reuse = "Incremental phase baseline seed reuse: 1 calls, 0.012 elapsed seconds.\n"
         seed = "Incremental phase snapshot seed: 1 calls, 2.001 elapsed seconds.\n"
-        self.assertTrue(verify_baseline_seed(reuse, True))
+        discovery = "Production sources read from the original build.\n"
+        self.assertTrue(verify_baseline_seed(discovery + reuse, True))
         self.assertFalse(verify_baseline_seed(seed, False))
-        for log in ("", reuse * 2, reuse + seed, reuse.replace("1 calls", "2 calls")):
+        for log in ("", reuse, discovery, discovery * 2 + reuse, discovery + reuse * 2,
+                    discovery + reuse + seed, discovery + reuse.replace("1 calls", "2 calls")):
             with self.assertRaises(ValueError):
                 verify_baseline_seed(log, True)
         with self.assertRaises(ValueError):

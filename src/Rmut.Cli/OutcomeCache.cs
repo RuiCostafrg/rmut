@@ -51,7 +51,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation)
+        CancellationToken cancellation, CompilerReplay.Evaluation? captured = null)
     {
         try
         {
@@ -61,26 +61,35 @@ internal sealed class OutcomeCache
                 manifest.ExternalInputs.Any(string.IsNullOrWhiteSpace))
                 return;
 
-            var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProject)!, timeout, cancellation,
-                "msbuild", baselineProject, "-nologo", "-getProperty:MSBuildSDKsPath",
-                "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
-            if (sdk.ExitCode != 0 || sdk.TimedOut)
-                return;
+            string sdkPath, assetsPath, testAssembly, productionAssembly;
+            if (captured is not null)
+            {
+                (sdkPath, assetsPath, testAssembly, productionAssembly) =
+                    (captured.SdkPath, captured.Assets, captured.Test, captured.Production);
+            }
+            else
+            {
+                var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProject)!, timeout, cancellation,
+                    "msbuild", baselineProject, "-nologo", "-getProperty:MSBuildSDKsPath",
+                    "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
+                if (sdk.ExitCode != 0 || sdk.TimedOut)
+                    return;
 
-            using var evaluation = JsonDocument.Parse(sdk.Output);
-            var properties = evaluation.RootElement.GetProperty("Properties");
-            var sdkPath = properties.GetProperty("MSBuildSDKsPath").GetString()!;
+                using var evaluation = JsonDocument.Parse(sdk.Output);
+                var properties = evaluation.RootElement.GetProperty("Properties");
+                sdkPath = properties.GetProperty("MSBuildSDKsPath").GetString()!;
+                assetsPath = properties.GetProperty("ProjectAssetsFile").GetString()!;
+
+                testAssembly = properties.GetProperty("TargetPath").GetString()!;
+                var production = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProduction)!, timeout,
+                    cancellation, "msbuild", baselineProduction, "-nologo", "-getProperty:TargetPath");
+                productionAssembly = production.Output.Trim();
+                if (production.ExitCode != 0 || production.TimedOut)
+                    return;
+            }
             var install = Directory.GetParent(sdkPath)?.Parent?.Parent;
-            var assetsPath = properties.GetProperty("ProjectAssetsFile").GetString()!;
             if (install is null || !Path.IsPathFullyQualified(assetsPath) ||
-                !Workspace.Contains(baselineRoot, assetsPath))
-                return;
-
-            var testAssembly = properties.GetProperty("TargetPath").GetString()!;
-            var production = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProduction)!, timeout,
-                cancellation, "msbuild", baselineProduction, "-nologo", "-getProperty:TargetPath");
-            var productionAssembly = production.Output.Trim();
-            if (production.ExitCode != 0 || production.TimedOut ||
+                !Workspace.Contains(baselineRoot, assetsPath) ||
                 !Path.IsPathFullyQualified(testAssembly) || !Path.IsPathFullyQualified(productionAssembly) ||
                 !Workspace.Contains(baselineRoot, testAssembly) || !Workspace.Contains(baselineRoot, productionAssembly) ||
                 !File.Exists(testAssembly) || (selectedAssembly is not null &&

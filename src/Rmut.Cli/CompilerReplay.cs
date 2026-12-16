@@ -34,11 +34,17 @@ internal sealed class CompilerReplay : IDisposable
         if (freshTestProject is not null)
         {
             target.Element("Target")!.Add(new XElement("WriteLinesToFile",
+                new XAttribute("File", ProductionTargetPath), new XAttribute("Lines", "$(TargetPath)"),
+                new XAttribute("Overwrite", "true")));
+            target.Element("Target")!.Add(new XElement("WriteLinesToFile",
                 new XAttribute("File", IntermediatePath), new XAttribute("Lines", "@(IntermediateAssembly->'%(FullPath)')"),
                 new XAttribute("Overwrite", "true")));
             target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestReferences"),
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                new XElement("WriteLinesToFile", new XAttribute("File", TestPropertiesPath),
+                    new XAttribute("Lines", "$(MSBuildSDKsPath);$(ProjectAssetsFile);$(TargetPath)"),
+                    new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", TestPlanPath),
                     new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", TestIntermediatePath),
@@ -69,6 +75,8 @@ internal sealed class CompilerReplay : IDisposable
 
     private string? FreshTestProject { get; }
     private string IntermediatePath => Path.Combine(capture.FullName, "intermediate.txt");
+    private string ProductionTargetPath => Path.Combine(capture.FullName, "production-target.txt");
+    private string TestPropertiesPath => Path.Combine(capture.FullName, "test-properties.txt");
     private string TestPlanPath => Path.Combine(capture.FullName, "test-arguments.txt");
     private string TestIntermediatePath => Path.Combine(capture.FullName, "test-intermediate.txt");
     private string TestDirectoryPath => Path.Combine(capture.FullName, "test-directory.txt");
@@ -322,12 +330,44 @@ internal sealed class CompilerReplay : IDisposable
 
     internal sealed record Discovery(string Target, string Sdk, string Host, string Rid, string[] Sources);
 
-    public async Task<Discovery?> TryDiscoverAsync(CompilerServer server, CancellationToken cancellation)
+    internal sealed record Evaluation(Discovery Discovery, string SdkPath, string Assets, string Test, string Production)
+    {
+        internal static Evaluation? Validate(Discovery discovery, string project, string testProject,
+            string[] properties, string[] targets)
+        {
+            if (properties is not [var sdk, var assets, var test] || targets is not [var production] ||
+                !properties.Concat(targets).All(Path.IsPathFullyQualified) ||
+                !Directory.Exists(sdk) || !File.Exists(assets) || !File.Exists(test) || !File.Exists(production) ||
+                Path.TrimEndingDirectorySeparator(sdk) != Path.Combine(Path.TrimEndingDirectorySeparator(discovery.Sdk), "Sdks") ||
+                assets != Path.Combine(Path.GetDirectoryName(testProject)!, "obj", "project.assets.json") ||
+                !Workspace.Contains(Path.Combine(Path.GetDirectoryName(testProject)!, "bin"), test) ||
+                !Workspace.Contains(Path.Combine(Path.GetDirectoryName(project)!, "bin"), production) ||
+                Path.GetFileName(production) != discovery.Target)
+                return null;
+            return new Evaluation(discovery, sdk, assets, test, production);
+        }
+    }
+
+    internal async Task<Evaluation?> ReadBaselineEvaluationAsync(CompilerServer server, string workspace,
+        CancellationToken cancellation)
+    {
+        if (FreshTestProject is null || !File.Exists(TestPropertiesPath) || !File.Exists(ProductionTargetPath) ||
+            FreshBuildSnapshot.UnsupportedInputs(workspace, project, FreshTestProject) is not null ||
+            await ReadDiscoveryAsync(server, cancellation) is not { } discovery)
+            return null;
+        return Evaluation.Validate(discovery, project, FreshTestProject, File.ReadAllLines(TestPropertiesPath),
+            File.ReadAllLines(ProductionTargetPath));
+    }
+
+    public Task<Discovery?> TryDiscoverAsync(CompilerServer server, CancellationToken cancellation) =>
+        HasBuildOverrides(project) ? Task.FromResult<Discovery?>(null) : ReadDiscoveryAsync(server, cancellation);
+
+    private async Task<Discovery?> ReadDiscoveryAsync(CompilerServer server, CancellationToken cancellation)
     {
         try
         {
             if (!File.Exists(DiscoveryPath) || !await HasSupportedImportsAsync(server, cancellation) ||
-                HasBuildOverrides(project) || File.ReadAllText(project) != projectContents)
+                File.ReadAllText(project) != projectContents)
                 return null;
 
             var entries = await File.ReadAllLinesAsync(DiscoveryPath, cancellation);

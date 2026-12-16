@@ -386,6 +386,8 @@ def verify_baseline_seed(log, scoped):
     reuse = re.findall(r"^Incremental phase baseline seed reuse: (\d+) calls,", log, re.M)
     if reuse != (["1"] if scoped else []) or (scoped and "Incremental phase snapshot seed:" in log):
         raise ValueError("Expected exactly one reuse of the pre-test baseline instead of another seed build")
+    if scoped and log.splitlines().count("Production sources read from the original build.") != 1:
+        raise ValueError("Expected one validated source inventory from the baseline build")
     return scoped
 
 

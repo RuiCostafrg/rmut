@@ -37,6 +37,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private FreshBuildSnapshot? freshBuildSnapshot;
     private FreshBuildSnapshot? baselineSeed;
     private CompilerServer? seedServer;
+    private CompilerReplay.Evaluation? seedEvaluation;
     internal bool ReusedClassificationSeed { get; private set; }
     private bool initializeFreshBuild;
     private readonly bool useFreshCompilerServer;
@@ -176,9 +177,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var baseline = await TestAsync(privateProject, cancellation,
             inventory: useXunit29 ? suite => baselineSuite = suite : null);
         if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
+        {
+            if (seedCapture is not null && baselineSeed is not null && compilerServer is not null)
+                seedEvaluation = await ReadSeedEvaluationAsync(seedCapture, compilerServer, cancellation);
             await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
                 baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
-                timeout, cancellation);
+                timeout, cancellation, seedEvaluation);
+        }
         return baseline;
     }
 
@@ -407,6 +412,25 @@ internal sealed class EvaluationSession : IAsyncDisposable
             JsonException or ArgumentException or KeyNotFoundException)
         {
             // Missing capture data leaves the normal independent seed build in place.
+        }
+    }
+
+    private async Task<CompilerReplay.Evaluation?> ReadSeedEvaluationAsync(CompilerReplay capture,
+        CompilerServer server, CancellationToken cancellation)
+    {
+        try
+        {
+            if (baselineSeed is not { } seed || !seed.DependenciesMatch() || !seed.PackageFilesMatch() ||
+                !FreshBuildSnapshot.Fingerprint(outcomeInputs!.Root, cancellation).AsSpan()
+                    .SequenceEqual(FreshBuildSnapshot.Fingerprint(baselineWorkspace.Root, cancellation)) ||
+                await capture.ReadBaselineEvaluationAsync(server, baselineWorkspace.Root, cancellation) is not { } evaluation ||
+                switchedTestAssembly is null || evaluation.Test != baselineWorkspace.Map(switchedTestAssembly))
+                return null;
+            return evaluation;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
+        {
+            return null;
         }
     }
 
@@ -912,8 +936,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths)> DiscoverSourcesAsync(
         string project, string workspace, CancellationToken cancellation)
     {
-        if (compilerReplay is { } replay && compilerServer is { } server &&
-            await replay.TryDiscoverAsync(server, cancellation) is { } discovery)
+        var discovered = seedEvaluation?.Discovery;
+        if (discovered is null && compilerReplay is { } replay && compilerServer is { } server)
+            discovered = await replay.TryDiscoverAsync(server, cancellation);
+        if (discovered is { } discovery)
         {
             ConfigureSwitchedLaunch(project, workspace, discovery.Target, discovery.Sdk, discovery.Host, discovery.Rid);
             UsedCapturedDiscovery = true;
