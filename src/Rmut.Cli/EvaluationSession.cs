@@ -470,15 +470,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cache?.Remember(key, result);
     }
 
-    public void Save(RunReport report, CancellationToken cancellation)
+    public RunReport Complete(RunReport report, CancellationToken cancellation, bool publish)
     {
         if (cache is null)
-            return;
+            return report;
 
         var started = Stopwatch.GetTimestamp();
-        cache.Save(report, cancellation);
+        var saved = cache.Complete(report, cancellation, publish);
         log?.Invoke(FormattableString.Invariant(
             $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return saved;
     }
 
     public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
@@ -568,7 +569,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
-                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild);
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log, testFramework: testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 LogCacheValidation(started);
             }
 
@@ -580,7 +581,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 // to the fingerprint task. Replay can then modify only its build workspace.
                 await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
                     targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
-                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild);
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end), testFramework, evaluatedProject: reuseProjectBuild, productionSources: paths);
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
