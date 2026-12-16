@@ -153,6 +153,60 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
     Ok(())
 }
 
+// A diagnostic only changes probe order. Every block still needs a successful
+// compilation to be admitted, including all blocks outside the suspect set.
+fn assignment_suspects(blocks: &[&discovery::Mutation<'_>], details: &str) -> Vec<usize> {
+    let Some(name) = unassigned_local(details).filter(|name| !name.is_empty()) else {
+        return Vec::new();
+    };
+    // Instrumentation inserts guards without changing source line numbers.
+    // Ignore same-named locals in unrelated methods.
+    let Some(line) = details.lines().find_map(|text| {
+        let (location, _) = text.split_once(": error CS0165:")?;
+        location
+            .rsplit_once('(')?
+            .1
+            .split_once(',')?
+            .0
+            .parse::<usize>()
+            .ok()
+    }) else {
+        return Vec::new();
+    };
+    let Some(scope) = blocks
+        .iter()
+        .filter(|block| {
+            block.line <= line && line <= block.line + block.original.matches('\n').count()
+        })
+        .min_by_key(|block| block.original.len())
+    else {
+        return Vec::new();
+    };
+    let mentions = |block: &discovery::Mutation<'_>| {
+        block
+            .original
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| word == name)
+    };
+    // Guarding an enclosing method can be legal even if skipping a branch
+    // inside it leaves a local unassigned. Prefer the innermost occurrences.
+    let mut suspects = Vec::new();
+    for (index, block) in blocks.iter().enumerate() {
+        if scope.contains(block)
+            && mentions(block)
+            && !blocks
+                .iter()
+                .any(|child| block.contains(child) && mentions(child))
+        {
+            suspects.push(index);
+            if suspects.len() > 4 || suspects.len() * 2 >= blocks.len() {
+                return Vec::new();
+            }
+        }
+    }
+    suspects
+}
+
 fn probe_blocks(
     host: &mut Host,
     index: usize,
@@ -182,6 +236,25 @@ fn probe_blocks(
         compiled.extend(blocks.iter().map(|block| block.id.clone()));
     }
     if matches!(result.outcome, Outcome::BuildFailed) && blocks.len() > 1 {
+        let suspects = assignment_suspects(blocks, result.details.as_deref().unwrap_or_default());
+        if !suspects.is_empty() {
+            let mut remaining = Vec::with_capacity(blocks.len() - suspects.len());
+            for (position, block) in blocks.iter().enumerate() {
+                if suspects.contains(&position) {
+                    probe_blocks(
+                        host,
+                        index,
+                        source,
+                        &blocks[position..=position],
+                        selector,
+                        compiled,
+                    )?;
+                } else {
+                    remaining.push(*block);
+                }
+            }
+            return probe_blocks(host, index, source, &remaining, selector, compiled);
+        }
         let (left, right) = blocks.split_at(blocks.len() / 2);
         probe_blocks(host, index, source, left, selector, compiled)?;
         probe_blocks(host, index, source, right, selector, compiled)?;
@@ -750,6 +823,42 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod block_filter_tests {
     use super::*;
+
+    #[test]
+    fn assignment_diagnostics_partition_only_small_unambiguous_groups() {
+        let source = r#"class C {
+            int Get(bool b) {
+                int value;
+                if (b) { Fill(out value); } else { value = 2; }
+                return value;
+            }
+            void Other() { if (x) { Use(value); } else { Use(_value); } }
+        }"#;
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let edits = discovery::discover(&mut parser, "C.cs", source, true)
+            .unwrap()
+            .mutations;
+        let blocks: Vec<_> = edits.iter().filter(|edit| edit.is_block()).collect();
+        let error = "C.cs(5,1): error CS0165: Use of unassigned local variable 'value'";
+        let suspects = assignment_suspects(&blocks, error);
+        assert_eq!(
+            suspects
+                .iter()
+                .map(|&i| blocks[i].original)
+                .collect::<Vec<_>>(),
+            ["{ Fill(out value); }", "{ value = 2; }"]
+        );
+        assert!(
+            assignment_suspects(&blocks, &format!("{error}\nC.cs: error CS0103: missing"))
+                .is_empty()
+        );
+        assert!(assignment_suspects(&blocks, "error CS0165").is_empty());
+        assert!(assignment_suspects(&blocks[..2], error).is_empty());
+        assert!(assignment_suspects(&blocks, &error.replace("(5,1)", "(99,1)")).is_empty());
+    }
 
     #[test]
     fn only_confirmed_host_crashes_use_the_compatibility_timeout() {
