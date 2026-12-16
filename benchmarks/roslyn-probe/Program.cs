@@ -75,7 +75,22 @@ foreach (var (source, error) in controls)
     if (error == "" ? hash == expected || ids.Length != 0 : !ids.Contains(error))
         throw new InvalidDataException($"Invalid control {source} [{string.Join(',', ids)}]");
 }
-Console.WriteLine("Baseline and four controls passed.");
+// Removing a static method-group conversion can remove the compiler's
+// synthesized <>O cache even when no anonymous function is present.
+var controlHashes = new HashSet<string>();
+foreach (var value in new[] { "M", "null" })
+{
+    var source = "public class DelegateControl { static void M() {} public System.Action Get() { return " + value + "; } }";
+    var tree = CSharpSyntaxTree.ParseText(source, command.ParseOptions, "DelegateControl.cs", Encoding.UTF8);
+    var test = baseline.AddSyntaxTrees(tree);
+    var method = tree.GetRoot().DescendantNodes().OfType<MethodDeclarationSyntax>().Last();
+    if (HasMethodGroup(test, method) != (value == "M"))
+        throw new InvalidDataException("Incorrect delegate conversion classification.");
+    var (ids, hash) = await Classify(test, ImmutableArray<Diagnostic>.Empty);
+    if (ids.Length != 0 || !controlHashes.Add(hash))
+        throw new InvalidDataException("Expected a distinct method-group reference.");
+}
+Console.WriteLine("Baseline and five controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
 bool scoped = args is ["--method"];
 Console.WriteLine(scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
@@ -102,7 +117,8 @@ foreach (var item in cases.RootElement.EnumerateArray())
     var replacement = new TextSpan(span.Start, item.GetProperty("replacement").GetString().Length);
     var body = method is null ? null : SimpleMethod(edit, replacement);
     if (body is null || body.SpanStart != method.SpanStart || !tree.IsEquivalentTo(edit, topLevel: true) ||
-        messages.Length != 0 || compiled.SyntaxTrees.Count() != trees.Length)
+        messages.Length != 0 || compiled.SyntaxTrees.Count() != trees.Length ||
+        HasMethodGroup(updated, method) || HasMethodGroup(compiled, body))
     {
         var started = timer.Elapsed;
         (ids, hash) = await Classify(compiled, messages);
@@ -133,6 +149,13 @@ Console.WriteLine($"Cases {count}, rejected {rejected}, changed references {chan
     $"CPU {(process.TotalProcessorTime - startCpu).TotalSeconds:F2}s, process peak {process.PeakWorkingSet64} bytes");
 if ((count, rejected, changed) != (241, 56, 11))
     throw new InvalidDataException("Unexpected case inventory.");
+
+static bool HasMethodGroup(Compilation compilation, BaseMethodDeclarationSyntax method)
+{
+    var model = compilation.GetSemanticModel(method.SyntaxTree);
+    return method.DescendantNodes().OfType<ExpressionSyntax>()
+        .Any(expression => model.GetConversion(expression).IsMethodGroup);
+}
 
 static BaseMethodDeclarationSyntax SimpleMethod(SyntaxTree tree, TextSpan span)
 {

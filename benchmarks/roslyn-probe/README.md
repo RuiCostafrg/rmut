@@ -3,7 +3,7 @@
 Use the Matched SmartEnum workflow with `compiler_probe=true` to compare two
 Roslyn strategies against independent SDK compilations. This diagnostic leaves
 the installed tool and performance gates unchanged. It measures the edit loop
-inside the probe process. It excludes setup, the baseline and the four controls.
+inside the probe process. It excludes setup, the baseline and the five controls.
 The process peak includes startup. These figures cannot establish elapsed,
 CPU or memory parity for a complete mutation run.
 
@@ -25,7 +25,7 @@ compilation, execute tests or cover the separate block probes.
 The first pass emits the reference on every edit. The second tries method
 diagnostics and predicts an unchanged reference after a successful check.
 It falls back to emission for changed declarations, closure or query syntax,
-generator output and edits outside methods. Both passes check every prediction
+method-group conversions, generator output and edits outside methods. Both passes check every prediction
 against the SDK. Neither models arbitrary analyzer configuration or proves
 that method diagnostics include all errors discovered during emission.
 Keep these predictions out of the mutation report and cache.
