@@ -889,6 +889,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
 
+        // Local classification will use a separate process after the controls.
+        // Release the transferred build server now, without accepting the seed
+        // or switching to the local compiler before those checks have passed.
+        if (skipRestore && baselineSeed is not null && blockProbeCompiler is { } transferred &&
+            transferred == seedServer && Environment.GetEnvironmentVariable("RMUT_LOCAL_COMPILER") == "1" &&
+            Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1")
+        {
+            var shutdownStarted = Stopwatch.GetTimestamp();
+            await transferred.ShutdownAsync();
+            RecordPhase("pre-control compiler shutdown", shutdownStarted);
+            SwitchedPreparationDiagnostics.Add("Private build compiler stopped before switched control.");
+        }
+
         // Only publish the speculative mutant result if the unselected control passes.
         var controlStarted = Stopwatch.GetTimestamp();
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);

@@ -426,6 +426,32 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def verify_compiler_shutdown(log, profile=None):
+    timing = re.findall(r"^Incremental phase pre-control compiler shutdown: (\d+) calls, "
+                        r"(\d+\.\d+) elapsed seconds\.$", log, re.M)
+    marker = "Private build compiler stopped before switched control."
+    if (len(timing) != 1 or timing[0][0] != "1" or log.splitlines().count(marker) != 1
+            or log.find(marker) > log.find("Isolated xUnit control matched ")):
+        raise ValueError("Expected one compiler shutdown before switched control")
+    result = {"seconds": float(timing[0][1])}
+    if profile is not None:
+        # The project baseline also starts VSTest. Only the switched control
+        # runs the console directly, without a dotnet test parent.
+        controls = []
+        for row in profile["intervals"]:
+            commands = [p["command"] for p in row["processes"]]
+            if (["dotnet", "exec", "vstest.console.dll"] in commands
+                    and not any(cmd[:2] == ["dotnet", "test"] for cmd in commands)):
+                if any(cmd[:1] == ["VBCSCompiler"] or "VBCSCompiler.dll" in cmd for cmd in commands):
+                    raise ValueError("Build compiler overlapped switched VSTest")
+                controls.append(row)
+        if not controls:
+            raise ValueError("Missing switched VSTest samples")
+        result["sampled_control_peak_bytes"] = max(row["sampled_peak_bytes"] for row in controls)
+        result["approx_control_cpu_seconds"] = sum(row["approx_cpu_seconds"] for row in controls)
+    return result
+
+
 def verify_build_pgo(log, scoped, env):
     expected = 2 if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
                      and "DOTNET_TieredPGO" not in env and "COMPlus_TieredPGO" not in env) else 0
@@ -653,6 +679,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
+                            profile = (json.loads((directory / "process-intervals.json").read_text())
+                                       if getattr(args, "memory_profile", False) else None)
+                            result["compiler_shutdown"] = verify_compiler_shutdown(log, profile)
                             result["classifications_before_batches"] = selected_batch_positions(
                                 log, spec["expected_xunit_runs"])
                             result["compiler_through_last_edit"] = compiler_counters(log)

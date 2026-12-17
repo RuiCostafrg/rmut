@@ -6,6 +6,16 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     public string PipeName => pipe;
 
+    // Reading the pipe name for diagnostics does not start a server. Every
+    // SDK invocation that can start one must rearm cleanup, including retries.
+    private bool pipeRequested;
+
+    private string RequestPipe()
+    {
+        pipeRequested = true;
+        return pipe;
+    }
+
     public bool UsesSameSdk(CompilerServer other) => other.IsSdkDirectory(SdkDirectory.FullName);
 
     internal bool CanReuseForProbes(CompilerServer selected, byte[] currentInputs, string originalRoot,
@@ -13,7 +23,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         UsesSameSdk(selected) && currentInputs.AsSpan().SequenceEqual(FreshBuildSnapshot.Fingerprint(originalRoot, cancellation));
 
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
-        $"-p:SharedCompilationId={pipe}"];
+        $"-p:SharedCompilationId={RequestPipe()}"];
 
     public static async Task<CompilerServer?> TryCreateAsync(string directory, TimeSpan timeout,
         CancellationToken cancellation)
@@ -80,7 +90,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     public Task<ProcessResult> ReplayAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
         string[] arguments, bool rejectFrameworkTypeConflicts = true) => DotnetProcess.RunAsync(directory, timeout, cancellation,
-            ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
+            ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{RequestPipe()}",
                 "/noconfig", .. arguments, .. (rejectFrameworkTypeConflicts ? new[] { "/warnaserror+:0436" } : [])]);
 
     private CompilerClient? client;
@@ -171,7 +181,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         deadline.CancelAfter(timeout);
         try
         {
-            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe, LocalHost);
+            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), LocalHost ? pipe : RequestPipe(), LocalHost);
             var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -214,11 +224,14 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         await ShutdownAsync();
     }
 
-    private async Task ShutdownAsync()
+    internal async Task ShutdownAsync()
     {
+        if (!pipeRequested)
+            return;
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,
             "exec", assembly, $"-pipename:{pipe}", "-shutdown");
         if (shutdown.ExitCode != 0)
             throw new IOException($"Could not stop the private compiler server. {shutdown.Diagnostics}");
+        pipeRequested = false;
     }
 }

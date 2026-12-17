@@ -303,6 +303,34 @@ public sealed class CompilerClientTests
     }
 
     [Fact]
+    public async Task SharedReplayCanRestartAfterEarlyShutdown()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-restart-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            await using var server = await CompilerServer.TryCreateAsync(directory.FullName, timeout, default);
+            Assert.NotNull(server);
+            string[] arguments = ["/nologo", "/target:library", "/out:Example.dll", "/nostdlib",
+                "/reference:" + typeof(object).Assembly.Location, "Example.cs"];
+            foreach (var member in new[] { "public int Read() => 1;", "public int Read() {}" })
+            {
+                File.WriteAllText(Path.Combine(directory.FullName, "Example.cs"), $"public class Example {{ {member} }}");
+                var built = await server.ReplayAsync(directory.FullName, timeout, default, arguments);
+                Assert.Equal(member.EndsWith(';') ? 0 : 1, built.ExitCode);
+                if (built.ExitCode != 0) Assert.Contains("CS0161", built.Diagnostics);
+                await server.ShutdownAsync();
+                Assert.False(server.LocalHost);
+            }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task MissingCompilerReportsChildErrorBeforeFallback()
     {
         if (!OperatingSystem.IsLinux())

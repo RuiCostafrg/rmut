@@ -8,11 +8,29 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_compiler_shutdown_requires_a_separate_switched_control(self):
+        marker = "Private build compiler stopped before switched control.\n"
+        control = "Isolated xUnit control matched 118 project tests.\n"
+        timing = "Incremental phase pre-control compiler shutdown: 1 calls, 0.123 elapsed seconds.\n"
+        log = marker + control + timing
+        console = {"command": ["dotnet", "exec", "vstest.console.dll"]}
+        server = {"command": ["VBCSCompiler", "-pipename:private"]}
+        baseline = {"processes": [console, server, {"command": ["dotnet", "test", "Tests.csproj"]}]}
+        switched = {"processes": [console], "sampled_peak_bytes": 100, "approx_cpu_seconds": 1.1}
+        self.assertEqual(verify_compiler_shutdown(log, {"intervals": [baseline, switched]}),
+                         {"seconds": .123, "sampled_control_peak_bytes": 100, "approx_control_cpu_seconds": 1.1})
+        for bad in (control + marker + timing, marker + log, marker + control, log + timing):
+            with self.assertRaises(ValueError):
+                verify_compiler_shutdown(bad)
+        for rows in ([baseline], [switched, dict(switched, processes=[console, server])]):
+            with self.assertRaises(ValueError):
+                verify_compiler_shutdown(log, {"intervals": rows})
+
     def test_profile_intervals_keep_peak_processes_and_account_for_cpu_tail(self):
         def sample(cpu, memory, *pids):
             return {"cpu_usec": cpu, "memory_current_bytes": memory,

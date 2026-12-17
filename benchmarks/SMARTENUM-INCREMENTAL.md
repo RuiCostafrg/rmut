@@ -412,3 +412,35 @@ at its highest sampled cgroup charge and approximate CPU seconds from the
 first sample until the next process change or exit. Short-lived processes
 can fall between samples. Time before the first sample is tracked separately.
 Only the final cgroup counters determine the benchmark ratios.
+
+[Profiled installed comparison on 2f60ec5](https://github.com/RuiCostafrg/rmut/actions/runs/50115363461)
+confirmed the setting on both private builds. All 396 reported edits
+matched Stryker and all raw outcomes matched the earlier Rmut control.
+The eight selected edits matched both fresh controls, with three kills
+and five survivors across 118 tests per edit. Neither tool reused outcomes.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 47.502 | 27.919 | 1.701 | 0.50 |
+| CPU seconds | 75.584 | 37.761 | 2.002 | 0.80 |
+| Peak bytes | 423018496 | 393220096 | 1.076 | 0.80 |
+
+All three ratios exceeded the targets. The interval sums including the
+first sample reconcile with both cgroup CPU totals. The interval after
+the last selected batch with just the CLI, Rust engine and compiler
+client consumed about 38.773 CPU seconds, already over the entire 30.209
+second CPU budget. Across all requests, production emission including
+concurrent analyzers took 18.007 elapsed seconds and downstream compiler
+requests took 4.241 seconds. The highest sampled charge was 421990400
+bytes during switched VSTest with the private build compiler still live.
+
+### Stop the private compiler before switched control
+
+The memory-edits experiment now releases the transferred build compiler
+after verifying the instrumented assembly and before starting VSTest.
+The original project tests, switched VSTest and independent xUnit control
+still run. Only after validation can the local compiler claim the seed.
+A shared compiler retry requests the pipe again and re-enables cleanup.
+The harness checks the shutdown timing and marker order. Profiled
+comparisons also require a direct VSTest sample and reject an overlapping
+build compiler. Samples cannot exclude overlap between observations.
