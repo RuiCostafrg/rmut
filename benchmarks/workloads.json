@@ -192,6 +192,7 @@
     "expected_local_reference_matches": 2,
     "expected_production_compiles": 260,
     "expected_incremental_emissions": 195,
+    "expected_incremental_rejections": 65,
     "verify_warning_analyzer": true,
     "require_warm_compiler": true,
     "repository": "https://github.com/ardalis/SmartEnum.git",

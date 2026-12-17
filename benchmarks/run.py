@@ -371,11 +371,14 @@ def verify_compiler_audit(log, expected):
     return {"count": expected, "elapsed_seconds": float(counts[0][1])}
 
 
-def verify_local_compiler(log, expected, emissions=0):
+def verify_local_compiler(log, expected, emissions=0, rejections=0):
+    rejected = re.findall(r"^Incremental production rejections: (\d+)$", log, re.M)
+    if rejected != ([str(rejections)] if rejections else []):
+        raise ValueError("Unexpected incremental production rejection count")
     emitted = re.findall(r"^Incremental production emissions: (\d+)$", log, re.M)
     if emitted != ([str(emissions)] if emissions else []):
         raise ValueError("Unexpected incremental production emission count")
-    expected -= emissions
+    expected -= emissions + rejections
     counts = re.findall(r"^Local SDK compiler responses: (\d+)$", log, re.M)
     transfers = re.findall(r"^Transferred baseline compiler pipe: rmut-[0-9a-f]{32}$", log, re.M)
     if expected <= 0 or counts != [str(expected)] or len(transfers) != 1 or "Fresh compiler pipe:" in log:
@@ -502,7 +505,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         emissions = spec["expected_incremental_emissions"] if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
-                        result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"], emissions)
+                        rejections = spec["expected_incremental_rejections"] if emissions else 0
+                        result["local_compilations"] = verify_local_compiler(
+                            log, result["persistent_compilations"], emissions, rejections)
+                        result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])

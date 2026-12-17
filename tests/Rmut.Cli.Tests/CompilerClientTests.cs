@@ -44,7 +44,7 @@ public sealed class CompilerClientTests
     }
 
     [Fact]
-    public async Task IncrementalEmissionWritesFreshOutputsAndFallsBackForErrorsAndChangedSettings()
+    public async Task IncrementalEmissionMatchesSdkErrorsAndFallsBackForChangedSettings()
     {
         if (!OperatingSystem.IsLinux()) return;
         var directory = Directory.CreateTempSubdirectory("rmut-incremental-emit-");
@@ -60,11 +60,11 @@ public sealed class CompilerClientTests
             var api = Path.Combine(output, "Api.dll");
             var implementation = Path.Combine(output, "Example.dll");
             var source = Path.Combine(directory.FullName, "Example.cs");
-            string[] arguments = ["/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
+            string[] arguments = ["/target:library", "/nostdlib+", "/deterministic+", "/debug:portable", "/fullpaths",
                 "/reference:" + runtime, "/out:" + implementation, "/refout:" + api, "Example.cs"];
             using var client = new CompilerClient(compiler, "unused", localHost: true);
             using var deadline = new CancellationTokenSource(timeout);
-            foreach (var member in new[] { "int Value => 1;", "int Value() {}", "long Value => 2;" })
+            foreach (var member in new[] { "int Value => 1;", "int Value() {}", "int Value(out int n) {}", "long Value => 2;" })
             {
                 File.WriteAllText(source, "public class Example { public " + member + " }");
                 File.Delete(api);
@@ -72,10 +72,16 @@ public sealed class CompilerClientTests
                 var result = await client.CompileAsync(directory.FullName, arguments, deadline.Token, emit: true);
                 if (member.Contains("{}"))
                 {
-                    Assert.False(result.IncrementalEmission);
+                    Assert.True(result.IncrementalEmission);
                     Assert.Equal(1, result.ExitCode);
                     Assert.Contains("CS0161", result.Diagnostics);
+                    Assert.Equal(member.Contains("out int"), result.Diagnostics.Contains("CS0177"));
                     Assert.False(File.Exists(api));
+                    Assert.False(File.Exists(implementation));
+                    var sdkError = await client.CompileAsync(directory.FullName, arguments, deadline.Token);
+                    Assert.Equal(1, sdkError.ExitCode);
+                    Assert.Equal(sdkError.Diagnostics.Split('\n').Where(line => line.Contains(": error ")).Order(),
+                        result.Diagnostics.Split('\n').Order());
                     continue;
                 }
                 Assert.True(result.IncrementalEmission);

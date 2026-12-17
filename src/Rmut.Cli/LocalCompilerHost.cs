@@ -47,8 +47,8 @@ internal sealed class LocalCompilerHost
         {
             if (!compilations.TryGetValue(key, out var emitter))
                 compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments));
-            if (emitter.TryEmit(arguments))
-                return new ProcessResult(0, "", "") { IncrementalEmission = true };
+            if (emitter.TryEmit(arguments) is { } emitted)
+                return emitted;
         }
         string[] command = ["/noconfig", .. arguments];
         var input = request.Invoke([Guid.NewGuid().ToString(), "C#", directory, Path.GetTempPath(),

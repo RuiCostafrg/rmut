@@ -114,13 +114,15 @@ The trial only accepts the captured library options and SDK reference and
 analyzer paths. It keeps generators, suppressors and analyzers that can
 produce errors. Warning-only SDK analyzer classes can be omitted from this
 compile-only check. A configuration that can promote their warnings retains
-the relevant analyzers. The SDK handles unsupported options, generated trees
-and rejections. Neither these implementation assemblies nor their discarded
+the relevant analyzers. The command-line SDK handles unsupported options, generated trees
+and failures without a complete set of source-located C# errors. For failed
+emissions with only source errors, the trial returns every diagnostic to
+the normal source-location and missing-return checks. Neither these implementation assemblies nor their discarded
 debug symbols are used to execute tests. The existing downstream checks
 still apply to changed references.
 
 The expected 269 client requests comprise 195 incremental successes (185
-individual compilations and ten probes) and 74 conventional SDK requests
-(56 individual rejections, nine rejected probes and nine downstream builds).
+individual compilations and ten probes), 65 source rejections (56 individual
+edits and nine rejected probes) and nine conventional downstream builds.
 Two more downstream references must match previously verified bytes. A
 missing or unexpected count disqualifies the benchmark.

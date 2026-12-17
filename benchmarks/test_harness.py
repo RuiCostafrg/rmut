@@ -51,6 +51,12 @@ class SnapshotRouteTests(unittest.TestCase):
         replies = "Local SDK compiler responses: 74\n"
         emitted = "Incremental production emissions: 195\n"
         self.assertEqual(verify_local_compiler(transfer + replies + emitted, 269, 195), 74)
+        rejected = "Incremental production rejections: 65\n"
+        accepted = transfer + replies.replace("74", "9") + emitted
+        self.assertEqual(verify_local_compiler(accepted + rejected, 269, 195, 65), 9)
+        for log in (accepted, accepted + rejected * 2, accepted.replace("9\n", "10\n") + rejected.replace("65", "64")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_local_compiler(log, 269, 195, 65)
         for log in (replies, replies + emitted * 2, replies.replace("74", "269") + emitted,
                     replies.replace("74", "75") + emitted.replace("195", "194")):
             with self.subTest(log=log), self.assertRaises(ValueError):

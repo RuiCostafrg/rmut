@@ -78,7 +78,7 @@ internal sealed class IncrementalCompiler
     }
 
     // Only the pinned SDK reference pack and analyzers qualify. Other arguments,
-    // generators producing extra trees, and all rejections go through csc.
+    // generators producing extra trees, and non-source failures go through csc.
     public static bool SupportsEmission(string directory, string[] arguments, string compilerDirectory)
     {
         var sdk = Directory.GetParent(compilerDirectory)!.Parent!;
@@ -120,7 +120,7 @@ internal sealed class IncrementalCompiler
         return true;
     }
 
-    private (string[] Errors, byte[] Reference, bool Success, bool Generated) Emit(string[] current, Stream assembly)
+    private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated) Emit(string[] current, Stream assembly)
     {
         if (!arguments.SequenceEqual(current))
             throw new InvalidDataException("Compiler audit arguments changed.");
@@ -137,28 +137,40 @@ internal sealed class IncrementalCompiler
         using var resources = updated.CreateDefaultWin32Resources(true, false, null, null);
         var emitted = updated.Emit(assembly, pdbStream: command.EmitPdb ? Stream.Null : null, win32Resources: resources, metadataPEStream: reference,
             options: command.EmitOptions.WithIncludePrivateMembers(false));
-        var ids = emitted.Diagnostics.Concat(reports).Concat(messages)
+        var errors = emitted.Diagnostics.Concat(reports).Concat(messages)
             .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id is "AD0001" or "CS8784" or "CS8785")
-            .Select(d => d.Id).Distinct().Order().ToArray();
-        return (ids, reference.ToArray(), emitted.Success, updated.SyntaxTrees.Count() != compilation.SyntaxTrees.Length);
+            .ToArray();
+        return (errors, reference.ToArray(), emitted.Success, updated.SyntaxTrees.Count() != compilation.SyntaxTrees.Length);
     }
 
-    public bool TryEmit(string[] current)
+    public ProcessResult? TryEmit(string[] current)
     {
         if (!arguments.SequenceEqual(current) ||
-            configFiles.Any(file => File.ReadAllText(file.Path) != file.Text)) return false;
+            configFiles.Any(file => File.ReadAllText(file.Path) != file.Text)) return null;
         using var assembly = new MemoryStream();
         var (errors, reference, success, generated) = Emit(current, assembly);
-        if (!success || generated || errors.Length != 0 || assembly.Length == 0 || reference.Length == 0)
-            return false;
-        File.WriteAllBytes(Path.Combine(command.OutputDirectory!, command.OutputFileName!), assembly.ToArray());
+        if (generated) return null;
+        var output = Path.Combine(command.OutputDirectory!, command.OutputFileName!);
+        if (!success && errors.Length > 0 && !File.Exists(output) && !File.Exists(command.OutputRefFilePath) &&
+            errors.All(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource &&
+                d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id is not ("CS8784" or "CS8785")))
+        {
+            // Keep every diagnostic. Rust distinguishes a missing return alone
+            // from one accompanied by e.g. an unassigned out parameter.
+            var diagnostics = string.Join(Environment.NewLine, errors.Select(d => d.ToString()));
+            return new ProcessResult(1, diagnostics, "") { IncrementalEmission = true };
+        }
+        if (!success || errors.Length != 0 || assembly.Length == 0 || reference.Length == 0)
+            return null;
+        File.WriteAllBytes(output, assembly.ToArray());
         File.WriteAllBytes(command.OutputRefFilePath!, reference);
-        return true;
+        return new ProcessResult(0, "", "") { IncrementalEmission = true };
     }
 
     public void Verify(string[] current, ProcessResult sdk)
     {
-        var (ids, reference, success, _) = Emit(current, Stream.Null);
+        var (errors, reference, success, _) = Emit(current, Stream.Null);
+        var ids = errors.Select(d => d.Id).Distinct().Order().ToArray();
         var expected = Regex.Matches(sdk.Diagnostics, @"\berror ([A-Z]+[0-9]+):")
             .Select(m => m.Groups[1].Value).Distinct().Order().ToArray();
         if (!ids.SequenceEqual(expected) || sdk.ExitCode != (ids.Length == 0 ? 0 : 1) ||

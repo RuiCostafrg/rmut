@@ -88,6 +88,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
     public bool LocalHost { get; private set; }
+    public int IncrementalRejections { get; private set; }
     public int IncrementalEmissions { get; private set; }
     public int AuditedResponses { get; private set; }
     public double AuditSeconds { get; private set; }
@@ -142,7 +143,11 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit);
-            if (result.IncrementalEmission) IncrementalEmissions++;
+            if (result.IncrementalEmission)
+            {
+                if (result.ExitCode == 0) IncrementalEmissions++;
+                else IncrementalRejections++;
+            }
             if (audit)
             {
                 AuditSeconds += result.AuditSeconds ?? throw new InvalidDataException("Missing SDK audit response.");
