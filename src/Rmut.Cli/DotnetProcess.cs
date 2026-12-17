@@ -5,6 +5,7 @@ namespace Rmut.Cli;
 
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {
+    public bool IncrementalEmission { get; init; }
     public double? AuditSeconds { get; init; }
     public string Diagnostics => string.Join(Environment.NewLine,
         new[] { Output.Trim(), Error.Trim() }.Where(value => value.Length != 0));

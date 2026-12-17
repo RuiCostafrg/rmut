@@ -46,6 +46,18 @@ class SnapshotRouteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_local_compiler(log, 271)
 
+    def test_incremental_emission_accounts_for_the_remaining_sdk_requests(self):
+        transfer = "Transferred baseline compiler pipe: rmut-" + "c" * 32 + "\n"
+        replies = "Local SDK compiler responses: 74\n"
+        emitted = "Incremental production emissions: 195\n"
+        self.assertEqual(verify_local_compiler(transfer + replies + emitted, 269, 195), 74)
+        for log in (replies, replies + emitted * 2, replies.replace("74", "269") + emitted,
+                    replies.replace("74", "75") + emitted.replace("195", "194")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_local_compiler(transfer + log, 269, 195)
+        with self.assertRaises(ValueError):
+            verify_local_compiler(transfer + replies + emitted, 74)
+
     def test_emission_audit_requires_all_production_requests(self):
         line = "SDK emission comparisons: 260 in 24.503 seconds.\n"
         self.assertEqual(verify_compiler_audit(line, 260), {"count": 260, "elapsed_seconds": 24.503})

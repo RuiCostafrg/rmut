@@ -371,7 +371,11 @@ def verify_compiler_audit(log, expected):
     return {"count": expected, "elapsed_seconds": float(counts[0][1])}
 
 
-def verify_local_compiler(log, expected):
+def verify_local_compiler(log, expected, emissions=0):
+    emitted = re.findall(r"^Incremental production emissions: (\d+)$", log, re.M)
+    if emitted != ([str(emissions)] if emissions else []):
+        raise ValueError("Unexpected incremental production emission count")
+    expected -= emissions
     counts = re.findall(r"^Local SDK compiler responses: (\d+)$", log, re.M)
     transfers = re.findall(r"^Transferred baseline compiler pipe: rmut-[0-9a-f]{32}$", log, re.M)
     if expected <= 0 or counts != [str(expected)] or len(transfers) != 1 or "Fresh compiler pipe:" in log:
@@ -497,7 +501,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
-                        result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"])
+                        emissions = spec["expected_incremental_emissions"] if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
+                        result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"], emissions)
+                        result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:
@@ -637,6 +643,10 @@ def main():
             args.measure or args.pair_index is not None or args.scenario != "incremental"
             or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
         parser.error("Compiler auditing requires a standalone SmartEnum incremental local host comparison")
+    if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" and (
+            ENV.get("RMUT_COMPILER_AUDIT") == "1" or args.scenario != "incremental"
+            or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
+        parser.error("Incremental emission needs the SmartEnum local host without simultaneous auditing")
     if args.memory_profile and (args.measure or args.pair_index is not None or args.cgroup is None):
         parser.error("Memory sampling requires a standalone comparison with cgroup accounting")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
@@ -699,6 +709,7 @@ def main():
         ) if key in ENV},
         "memory_profile": args.memory_profile,
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
+        "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
         "tool_payload_sha256": {
             "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),

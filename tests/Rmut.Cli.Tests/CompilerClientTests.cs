@@ -13,10 +13,8 @@ public sealed class CompilerClientTests
         try
         {
             var timeout = TimeSpan.FromMinutes(2);
-            var sdk = await DotnetProcess.RunAsync(directory.FullName, timeout, default, "--list-sdks");
-            var install = sdk.Output.Split('\n').FirstOrDefault(line => line.StartsWith("10.0.404 [", StringComparison.Ordinal));
-            if (install is null) return;
-            var compiler = Path.Combine(install.Trim()["10.0.404 [".Length..^1], "10.0.404", "Roslyn", "bincore", "csc.dll");
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
             using var client = new CompilerClient(compiler, "unused", localHost: true);
             using var deadline = new CancellationTokenSource(timeout);
             string[] arguments = ["/nologo", "/target:library", "/nostdlib", "/deterministic+",
@@ -30,6 +28,110 @@ public sealed class CompilerClientTests
                 Assert.Equal(member.Contains("{}") ? 1 : 0, result.ExitCode);
                 if (result.ExitCode == 1) Assert.Contains("CS0161", result.Diagnostics);
             }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    private static async Task<string?> AuditCompilerAsync(string directory, TimeSpan timeout)
+    {
+        var sdk = await DotnetProcess.RunAsync(directory, timeout, default, "--list-sdks");
+        var install = sdk.Output.Split('\n').FirstOrDefault(line => line.StartsWith("10.0.404 [", StringComparison.Ordinal));
+        return install is null ? null : Path.Combine(install.Trim()["10.0.404 [".Length..^1],
+            "10.0.404", "Roslyn", "bincore", "csc.dll");
+    }
+
+    [Fact]
+    public async Task IncrementalEmissionWritesFreshOutputsAndFallsBackForErrorsAndChangedSettings()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-incremental-emit-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
+            var sdk = Directory.GetParent(compiler)!.Parent!.Parent!;
+            var runtime = Path.Combine(sdk.Parent!.Parent!.FullName, "packs", "Microsoft.NETCore.App.Ref",
+                "10.0.15", "ref", "net10.0", "System.Runtime.dll");
+            var output = directory.CreateSubdirectory("obj").FullName;
+            var api = Path.Combine(output, "Api.dll");
+            var implementation = Path.Combine(output, "Example.dll");
+            var source = Path.Combine(directory.FullName, "Example.cs");
+            string[] arguments = ["/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
+                "/reference:" + runtime, "/out:" + implementation, "/refout:" + api, "Example.cs"];
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            foreach (var member in new[] { "int Value => 1;", "int Value() {}", "long Value => 2;" })
+            {
+                File.WriteAllText(source, "public class Example { public " + member + " }");
+                File.Delete(api);
+                File.Delete(implementation);
+                var result = await client.CompileAsync(directory.FullName, arguments, deadline.Token, emit: true);
+                if (member.Contains("{}"))
+                {
+                    Assert.False(result.IncrementalEmission);
+                    Assert.Equal(1, result.ExitCode);
+                    Assert.Contains("CS0161", result.Diagnostics);
+                    Assert.False(File.Exists(api));
+                    continue;
+                }
+                Assert.True(result.IncrementalEmission);
+                Assert.Equal(0, result.ExitCode);
+                Assert.True(File.Exists(implementation));
+                var reference = File.ReadAllBytes(api);
+                File.Delete(api);
+                var control = await client.CompileAsync(directory.FullName, arguments, deadline.Token);
+                Assert.Equal(0, control.ExitCode);
+                Assert.Equal(reference, File.ReadAllBytes(api));
+            }
+            var changed = await client.CompileAsync(directory.FullName, [.. arguments, "/warnaserror+"], deadline.Token, emit: true);
+            Assert.False(changed.IncrementalEmission);
+            Assert.Equal(0, changed.ExitCode);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Theory]
+    [InlineData("config", "CA1822")]
+    [InlineData("command", "CA1822")]
+    [InlineData("default", "CA2252")]
+    public async Task AuditRetainsAnalyzerErrors(string mode, string expected)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-analyzer-audit-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
+            var sdk = Directory.GetParent(compiler)!.Parent!.Parent!;
+            var analyzers = Path.Combine(sdk.FullName, "Sdks", "Microsoft.NET.Sdk", "analyzers");
+            var references = Path.Combine(sdk.Parent!.Parent!.FullName, "packs", "Microsoft.NETCore.App.Ref",
+                "10.0.15", "ref", "net10.0");
+            var config = Path.Combine(directory.FullName, ".editorconfig");
+            File.WriteAllText(config, "root = true\n[*.cs]\n" +
+                (mode == "config" ? "dotnet_diagnostic.CA1822.severity = error\n" : ""));
+            File.WriteAllText(Path.Combine(directory.FullName, "Example.cs"), mode == "default"
+                ? "[System.Runtime.Versioning.RequiresPreviewFeatures] class Preview {} class Consumer { Preview x = new Preview(); }"
+                : "public class C { public int Get() => 3; }");
+            string[] arguments = ["/nologo", "/target:library", "/nostdlib", "/deterministic+",
+                "/out:Example.dll", "/refout:Api.dll", "Example.cs", "/analyzerconfig:" + config,
+                "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll"),
+                "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.NetAnalyzers.dll"),
+                .. Directory.GetFiles(references, "*.dll").Select(path => "/reference:" + path),
+                .. mode == "command" ? new[] { "/warnaserror+:CA1822" } : Array.Empty<string>()];
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            var result = await client.CompileAsync(directory.FullName, arguments, deadline.Token, audit: true);
+            Assert.True(result.AuditSeconds > 0);
+            Assert.Equal(1, result.ExitCode);
+            Assert.Contains("error " + expected, result.Diagnostics);
         }
         finally
         {

@@ -62,11 +62,11 @@ internal sealed class CompilerClient : IDisposable
         }
     }
 
-    private sealed record Request(string Directory, string[] Arguments, bool Audit = false);
+    private sealed record Request(string Directory, string[] Arguments, bool Audit = false, bool Emit = false);
 
-    internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false)
+    internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false)
     {
-        var request = JsonSerializer.Serialize(new Request(directory, arguments, audit));
+        var request = JsonSerializer.Serialize(new Request(directory, arguments, audit, emit));
         await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
         var response = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException();
         return JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
@@ -96,7 +96,7 @@ internal sealed class CompilerClient : IDisposable
             Directory.SetCurrentDirectory(request.Directory);
             ProcessResult result;
             if (local is not null)
-                result = local.Compile(request.Directory, request.Arguments, request.Audit);
+                result = local.Compile(request.Directory, request.Arguments, request.Audit, request.Emit);
             else
             {
                 string[] arguments = [$"/shared:{pipe}", "/noconfig", .. request.Arguments];

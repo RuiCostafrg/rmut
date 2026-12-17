@@ -100,3 +100,27 @@ SDK host. A failed comparison disables the client and disqualifies the run.
 The recorded comparison time includes initialization and reference checks
 and overlaps the compiler-client phase. Running both compilers changes the
 process memory and timing, so this mode is excluded from release measurements.
+
+## Incremental emission trial
+
+Use `incremental_emit=true` with `compact_build=true` on the incremental
+workload. This is separate from the audit. It opts into full Roslyn emission
+for production compile-only requests in a disposable Linux SDK 10.0.404
+client. Strict probes and ordinary requests have separate compilation state.
+Every request rereads the source files and replaces changed trees, including
+the previous edit when the next edit affects another file.
+
+The trial only accepts the captured library options and SDK reference and
+analyzer paths. It keeps generators, suppressors and analyzers that can
+produce errors. Warning-only SDK analyzer classes can be omitted from this
+compile-only check. A configuration that can promote their warnings retains
+the relevant analyzers. The SDK handles unsupported options, generated trees
+and rejections. Neither these implementation assemblies nor their discarded
+debug symbols are used to execute tests. The existing downstream checks
+still apply to changed references.
+
+The expected 269 client requests comprise 195 incremental successes (185
+individual compilations and ten probes) and 74 conventional SDK requests
+(56 individual rejections, nine rejected probes and nine downstream builds).
+Two more downstream references must match previously verified bytes. A
+missing or unexpected count disqualifies the benchmark.

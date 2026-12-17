@@ -207,6 +207,8 @@ internal static class NativeRunner
                     case Finish finish when finish.Report is not null:
                         foreach (var id in session.XunitRuns)
                             log($"Isolated xUnit execution {id}");
+                        if (session.IncrementalEmissions > 0)
+                            log($"Incremental production emissions: {session.IncrementalEmissions}");
                         if (session.CompilerAudits > 0)
                             log(FormattableString.Invariant($"SDK emission comparisons: {session.CompilerAudits} in {session.CompilerAuditSeconds:F3} seconds."));
                         if (session.LocalCompilerResponses > 0)

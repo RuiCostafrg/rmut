@@ -10,6 +10,7 @@ internal sealed class LocalCompilerHost
 {
     private const BindingFlags Members = BindingFlags.Public | BindingFlags.NonPublic |
         BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+    private readonly string compilerDirectory;
     private readonly object host;
     private readonly ConstructorInfo request;
     private readonly MethodInfo compile;
@@ -19,6 +20,7 @@ internal sealed class LocalCompilerHost
 
     public LocalCompilerHost(string directory)
     {
+        compilerDirectory = directory;
         var sdk = AssemblyLoadContext.Default.LoadFromAssemblyPath(Path.Combine(directory, "VBCSCompiler.dll"));
         Type Find(string suffix) => sdk.GetType("Microsoft.CodeAnalysis." + suffix, throwOnError: true)!;
         var logger = Find("CommandLine.EmptyCompilerServerLogger").GetProperty("Instance", Members)!.GetValue(null);
@@ -36,10 +38,18 @@ internal sealed class LocalCompilerHost
         output = completed.GetField("Output", Members)!;
     }
 
-    private readonly Dictionary<(string Directory, bool Strict), CompilationAudit> audits = new();
+    private readonly Dictionary<(string Directory, bool Strict), IncrementalCompiler> compilations = new();
 
-    public ProcessResult Compile(string directory, string[] arguments, bool audit = false)
+    public ProcessResult Compile(string directory, string[] arguments, bool audit = false, bool emit = false)
     {
+        var key = (directory, arguments.Contains("/warnaserror+:0436"));
+        if (emit && !audit && IncrementalCompiler.SupportsEmission(directory, arguments, compilerDirectory))
+        {
+            if (!compilations.TryGetValue(key, out var emitter))
+                compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments));
+            if (emitter.TryEmit(arguments))
+                return new ProcessResult(0, "", "") { IncrementalEmission = true };
+        }
         string[] command = ["/noconfig", .. arguments];
         var input = request.Invoke([Guid.NewGuid().ToString(), "C#", directory, Path.GetTempPath(),
             Environment.GetEnvironmentVariable("LIB"), command]);
@@ -54,9 +64,8 @@ internal sealed class LocalCompilerHost
             return result;
 
         var started = System.Diagnostics.Stopwatch.GetTimestamp();
-        var key = (directory, arguments.Contains("/warnaserror+:0436"));
-        if (!audits.TryGetValue(key, out var comparison))
-            audits.Add(key, comparison = new CompilationAudit(directory, arguments));
+        if (!compilations.TryGetValue(key, out var comparison))
+            compilations.Add(key, comparison = new IncrementalCompiler(directory, arguments));
         comparison.Verify(arguments, result);
         return result with { AuditSeconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds };
     }
