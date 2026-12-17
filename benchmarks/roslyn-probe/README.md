@@ -40,3 +40,15 @@ edit and repair. It checks this one exception-message change only. It
 does not establish that edits in other files generally preserve compilation,
 or authorize reusing test results. The eight edits in ThrowHelper are always
 excluded from the seed comparison. Neither pass writes to Rmut's cache.
+
+[Run 49947837761](https://github.com/RuiCostafrg/rmut/actions/runs/49947837761)
+matched all 233 cases across the message change, including 56 compiler
+rejections and 177 identical reference digests. In a separate control both
+baselines compiled. Changing a private constant in one partial declaration
+made an edit in the other declaration fail with CS0152 (duplicate case).
+An unchanged source hash alone therefore cannot authorize reuse.
+
+On that runner full emission took 22.62 seconds and 62.88 CPU seconds.
+Method diagnostics with 29 full compilations took 7.70 seconds and 15.58
+CPU seconds. Both matched all 241 SDK cases. These are isolated compiler
+measurements, excluding the before-and-after SDK comparison itself.
