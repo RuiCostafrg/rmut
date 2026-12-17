@@ -413,6 +413,26 @@ def verify_baseline_seed(log, scoped):
     return scoped
 
 
+def request_costs(log, elapsed):
+    # These are serial protocol requests. A batch includes its concurrent
+    # workers once. Never add nested reset/replay timers to the wall total.
+    rows = {}
+    for name, calls, seconds in re.findall(
+            r"^Incremental phase ((?:baseline|discovery|preparation|batch|fresh) request|block probe): "
+            r"(\d+) calls, (\d+\.\d+) elapsed seconds\.$", log, re.M):
+        if name in rows or not int(calls):
+            raise ValueError(f"Invalid request count for {name}")
+        rows[name] = {"calls": int(calls), "elapsed_seconds": float(seconds),
+                      "mean_ms": round(float(seconds) * 1000 / int(calls), 3)}
+    if not rows:
+        return None
+    other = elapsed - sum(row["elapsed_seconds"] for row in rows.values())
+    if other < -0.001 * len(rows):
+        raise ValueError("Request timers exceed measured wall time")
+    return {"by_elapsed": sorted(rows, key=lambda key: -rows[key]["elapsed_seconds"]),
+            "requests": rows, "other_seconds": round(max(0, other), 4)}
+
+
 def verify_memory_edits(log, production, downstream):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
@@ -525,6 +545,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if scoped and spec.get("require_xunit_inventory"):
                     result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
                 if scoped and spec.get("require_captured_snapshot"):
+                    result["request_costs"] = request_costs(log, result["elapsed_seconds"])
                     result["persistent_compilations"] = verify_snapshot_route(
                         log, spec.get("expected_downstream_replays", 0),
                         spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)

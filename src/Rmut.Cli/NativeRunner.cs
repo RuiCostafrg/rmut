@@ -98,7 +98,9 @@ internal static class NativeRunner
                 switch (request)
                 {
                     case Baseline:
+                        var baselineStarted = Stopwatch.GetTimestamp();
                         var baseline = await session.BaselineAsync(cancellation);
+                        session.RecordPhase("baseline request", baselineStarted);
                         if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
                         if (session.OutcomeCache is { InputsVerified: true } cache)
@@ -108,7 +110,9 @@ internal static class NativeRunner
                         await ReplyAsync(baseline);
                         break;
                     case Sources:
+                        var discoveryStarted = Stopwatch.GetTimestamp();
                         var sources = await session.DiscoverAsync(cancellation);
+                        session.RecordPhase("discovery request", discoveryStarted);
                         if (session.UsedCapturedDiscovery)
                             log("Production sources read from the original build.");
                         else if (session.CapturedDiscoveryRejection is { } discoveryRejection)
@@ -122,8 +126,10 @@ internal static class NativeRunner
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
                         var baselinePipe = session.BaselineCompilerPipe;
+                        var preparationStarted = Stopwatch.GetTimestamp();
                         var prepared = await session.PrepareSwitchedAsync(
                             preparation.Files, preparation.FirstMutant, cancellation);
+                        session.RecordPhase("preparation request", preparationStarted);
                         if (baselinePipe is not null && session.BlockProbeCompilerPipe == baselinePipe)
                             log($"Transferred baseline compiler pipe: {baselinePipe}");
                         foreach (var diagnostic in session.SwitchedPreparationDiagnostics)
@@ -154,8 +160,10 @@ internal static class NativeRunner
                     case EvaluateSwitched evaluation when evaluation.Ids is { Length: > 0 } &&
                         evaluation.Ids.Length <= session.SwitchedWorkers &&
                         evaluation.Ids.All(id => id is { Length: 64 }):
+                        var batchStarted = Stopwatch.GetTimestamp();
                         var results = await Task.WhenAll(evaluation.Ids.Select(id =>
                             session.EvaluateSwitchedAsync(id, cancellation)));
+                        session.RecordPhase("batch request", batchStarted);
                         if (results.Length > 1)
                             log($"Switched batch completed with {results.Length} workers.");
                         for (var index = 0; index < results.Length; index++)
@@ -179,6 +187,7 @@ internal static class NativeRunner
                         break;
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
+                        var freshStarted = Stopwatch.GetTimestamp();
                         var cacheKey = session.OutcomeCache is null || evaluation.CompileOnly ? null :
                             $"{evaluation.Index}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evaluation.MutatedSource)))}";
                         var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
@@ -197,6 +206,7 @@ internal static class NativeRunner
                         {
                             log("Outcome cache hit.");
                         }
+                        session.RecordPhase("fresh request", freshStarted);
                         if (cacheKey is not null)
                             session.OutcomeCache?.Remember(cacheKey, fresh);
                         await ReplyAsync(fresh);

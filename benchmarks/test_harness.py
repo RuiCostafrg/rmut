@@ -8,11 +8,24 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, invoke, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_request_costs_do_not_double_count_nested_work(self):
+        log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.
+Incremental phase block probe: 3 calls, 3.000 elapsed seconds.
+Incremental phase persistent compiler client: 3 calls, 2.500 elapsed seconds.
+"""
+        costs = request_costs(log, 5)
+        self.assertEqual(costs["by_elapsed"], ["block probe", "batch request"])
+        self.assertEqual(costs["requests"]["batch request"]["mean_ms"], 750)
+        self.assertEqual(costs["other_seconds"], .5)
+        for bad in (log + log, log.replace("2 calls", "0 calls"), log.replace("1.500", "3.500")):
+            with self.assertRaises(ValueError):
+                request_costs(bad, 5)
+
     def test_baseline_seed_requires_one_reuse_and_no_independent_seed(self):
         reuse = "Incremental phase baseline seed reuse: 1 calls, 0.012 elapsed seconds.\n"
         seed = "Incremental phase snapshot seed: 1 calls, 2.001 elapsed seconds.\n"
@@ -106,7 +119,7 @@ Incremental phase persistent compiler client: 1 calls, 1 elapsed seconds.
 Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
 """
             with patch("run.tool_command", return_value=(["rmut"], root, report)), \
-                    patch("run.execute", return_value={"exit_code": 0}):
+                    patch("run.execute", return_value={"exit_code": 0, "elapsed_seconds": 2}):
                 (root / "tool.log").write_text(log)
                 result, _ = invoke("rmut", args, spec, root, root)
                 self.assertEqual(result.get("error"), "Expected output paths from a single snapshot build")
