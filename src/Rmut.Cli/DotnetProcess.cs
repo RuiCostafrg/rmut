@@ -5,7 +5,7 @@ namespace Rmut.Cli;
 
 internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached);
 
-internal sealed record CompilerCounters(double JitMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2, string Pgo);
+internal sealed record CompilerCounters(double CpuMs, double JitMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2, string Pgo);
 
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {

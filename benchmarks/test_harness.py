@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -99,6 +99,16 @@ class SnapshotRouteTests(unittest.TestCase):
                 result, _ = run_tool("rmut", args, {"cache_inputs": {}, "incremental_patch": "edit.patch"}, root / "run")
             self.assertEqual(result["error"], "Unexpected incremental production emission count")
             self.assertNotIn("fresh", result)
+
+    def test_compiler_costs_reconcile_each_route(self):
+        rows = [f"Compiler cost {route}: {count} calls, CPU 36.00 ms, JIT 12.30 ms, allocated 789 bytes.\n"
+                for route, count in (("emitted", 3), ("rejected", 2), ("downstream", 1))]
+        log = "".join(rows)
+        self.assertEqual(compiler_costs(log, 3, 2, 1)["emitted"]["cpu_ms_per_call"], 12)
+        for bad in (log + rows[0], "".join(rows[:2]), log.replace("2 calls", "3 calls"),
+                    log.replace("36.00", "-1.0"), log.replace("emitted", "unknown")):
+            with self.assertRaises(ValueError):
+                compiler_costs(bad, 3, 2, 1)
 
     def test_compiler_counters_are_one_cumulative_sample(self):
         line = "Compiler client through last edit: PGO disabled, JIT 12.30 ms, allocated 789 bytes, collections 8/2/0.\n"

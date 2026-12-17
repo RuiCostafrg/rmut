@@ -522,3 +522,31 @@ controls retain the VSTest path in a separate workspace.
 The pinned benchmark requires exactly one direct xUnit control and no
 switched VSTest retry. In profiled runs it also checks the xUnit process
 before local classification and excludes later mutant batches.
+
+[Installed trial 50142799165](https://github.com/RuiCostafrg/rmut/actions/runs/50142799165)
+on `8493b5b` matched all 118 tests in the direct control and all 396
+reported mutations. The eight selected edits matched fresh controls
+(three killed and five survived). The invalidated cache supplied no
+outcomes. The unprofiled pair missed every target. Rmut took 42.411 s
+against 24.543 s (1.728×), consumed 74.277 against 37.413 CPU seconds
+(1.985×), and peaked at 411,299,840 against 391,655,424 bytes (1.050×).
+This is a diagnostic pair. The control took 0.361 s. The persistent
+compiler took 22.576 s including 16.660 s in 260 emissions with attached
+analyzers and 3.713 s in nine downstream requests.
+
+### Compiler costs by result
+
+In the memory trial, partition the disposable compiler's cumulative CPU,
+JIT time and managed allocations across successful production emissions,
+rejections and downstream requests. Include startup in the first interval.
+Background work counts against the interval where it ran. JIT time overlaps
+CPU and managed allocations measure churn. The process-tree gates continue
+to use independent cgroup measurements.
+
+Send the complete edit argument list once per consecutive sequence of
+identical plans in the same project directory. Keep downstream commands
+separate. Recheck analyzer configuration and every source edit, and emit
+each compilation independently. Keep analyzer drivers and managers local
+to each request. Reusing the manager matched all 241 local SDK reference
+digests and error sets but raised sampled compiler high-water RSS from
+212,520 to 327,300 KiB on ARM64, so that experiment was discarded.

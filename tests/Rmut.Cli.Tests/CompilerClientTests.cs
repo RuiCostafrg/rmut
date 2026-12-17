@@ -122,6 +122,7 @@ public sealed class CompilerClientTests
             Assert.Null(bad.InMemoryReference);
             var good = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
                 edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }"));
+            Assert.Equal(1, client.RepeatedPlans);
             Assert.True(good.IncrementalEmission);
             Assert.True(good.Counters is { AllocatedBytes: > 0, JitMs: >= 0 });
             Assert.True(good.Timing is { EmitMs: > 0, AnalyzerMs: >= 0, InputMs: >= 0, GeneratorMs: >= 0 });
@@ -140,6 +141,7 @@ public sealed class CompilerClientTests
             var relaxed = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
                 edit: new CompilerClient.Edit(other,
                     "namespace System { public class Object {} } class Other { System.Object value; }"));
+            Assert.Equal(1, client.RepeatedPlans);
             Assert.True(relaxed.IncrementalEmission);
             Assert.Equal(0, relaxed.ExitCode);
             var unknown = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,

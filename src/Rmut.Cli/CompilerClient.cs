@@ -69,14 +69,28 @@ internal sealed class CompilerClient : IDisposable
     }
 
     internal sealed record Edit(string Path, string Content, bool WriteOutputs = false);
-    private sealed record Request(string Directory, string[] Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null);
+    // This stream is serial. A null argument list refers only to the last
+    // acknowledged edit in this child, never to a cached compile result.
+    private string[]? previousArguments;
+    private string? previousDirectory;
+    internal int RepeatedPlans { get; private set; }
+    private sealed record Request(string Directory, string[]? Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null);
 
     internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false, Edit? edit = null)
     {
-        var request = JsonSerializer.Serialize(new Request(directory, arguments, audit, emit, edit));
+        var repeat = edit is not null && previousDirectory == directory &&
+            previousArguments is not null && previousArguments.AsSpan().SequenceEqual(arguments);
+        var request = JsonSerializer.Serialize(new Request(directory, repeat ? null : arguments, audit, emit, edit));
         await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
         var response = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException();
-        return JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
+        var result = JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
+        if (repeat) RepeatedPlans++;
+        else if (edit is not null)
+        {
+            previousArguments = [.. arguments];
+            previousDirectory = directory;
+        }
+        return result;
     }
 
     internal static int Run(string compiler, string pipe, bool localHost = false)
@@ -92,9 +106,22 @@ internal sealed class CompilerClient : IDisposable
         var local = localHost ? new LocalCompilerHost(home) : null;
         var main = local is null ? AssemblyLoadContext.Default.LoadFromAssemblyPath(compiler).EntryPoint! : null;
         using var responses = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        string[]? lastPlan = null;
+        string? lastDirectory = null;
         while (Console.ReadLine() is { } line)
         {
             var request = JsonSerializer.Deserialize<Request>(line)!;
+            if (request.Arguments is null)
+            {
+                if (request.Edit is null || lastPlan is null || lastDirectory != request.Directory)
+                    throw new InvalidDataException("No matching compiler plan.");
+                request = request with { Arguments = lastPlan };
+            }
+            else if (request.Edit is not null)
+            {
+                lastPlan = request.Arguments;
+                lastDirectory = request.Directory;
+            }
             using var output = new StringWriter();
             using var error = new StringWriter();
             Console.SetOut(output);
@@ -112,12 +139,13 @@ internal sealed class CompilerClient : IDisposable
                 var exit = (int)main!.Invoke(null, [arguments])!;
                 result = new ProcessResult(exit, output.ToString(), error.ToString());
             }
-            if (local is not null && request.Edit is not null)
+            if (local is not null && (request.Edit is not null || Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1"))
             {
                 // Latest process totals also include startup and any prior downstream requests.
                 var pgo = Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ??
                     Environment.GetEnvironmentVariable("COMPlus_TieredPGO");
                 result = result with { Counters = new CompilerCounters(
+                    Environment.CpuUsage.TotalTime.TotalMilliseconds,
                     System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds, GC.GetTotalAllocatedBytes(),
                     GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
                     pgo == "0" ? "disabled" : "inherited") };

@@ -547,6 +547,22 @@ def emission_costs(log, expected, downstream=0):
     return metrics
 
 
+def compiler_costs(log, emitted, rejected, downstream):
+    expected = {key: count for key, count in (("emitted", emitted), ("rejected", rejected),
+                                               ("downstream", downstream)) if count}
+    rows = {}
+    for route, calls, cpu, jit, allocated in re.findall(
+            r"^Compiler cost (\w+): (\d+) calls, CPU (\d+\.\d+) ms, JIT (\d+\.\d+) ms, allocated (\d+) bytes\.$",
+            log, re.M):
+        if route in rows or expected.get(route) != int(calls):
+            raise ValueError(f"Inconsistent compiler costs for {route}")
+        rows[route] = {"calls": int(calls), "cpu_ms": float(cpu), "jit_ms": float(jit),
+                       "allocated_bytes": int(allocated), "cpu_ms_per_call": round(float(cpu) / int(calls), 3)}
+    if rows.keys() != expected.keys():
+        raise ValueError("Incomplete compiler costs")
+    return rows
+
+
 def compiler_counters(log):
     rows = re.findall(
         r"^Compiler client through last edit: PGO (disabled|inherited), JIT (\d+\.\d+) ms, "
@@ -699,6 +715,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_shutdown"] = verify_compiler_shutdown(log, profile, direct_xunit=True)
                             result["classifications_before_batches"] = selected_batch_positions(
                                 log, spec["expected_xunit_runs"])
+                            result["compiler_costs"] = compiler_costs(
+                                log, emissions, rejections, result["persistent_compilations"] - emissions - rejections)
                             result["compiler_through_last_edit"] = compiler_counters(log)
                             result["memory_edits"] = verify_memory_edits(
                                 log, spec["expected_production_compiles"], spec["expected_downstream_replays"])

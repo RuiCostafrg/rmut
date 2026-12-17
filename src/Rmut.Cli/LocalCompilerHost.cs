@@ -39,12 +39,15 @@ internal sealed class LocalCompilerHost
     }
 
     private readonly IncrementalCompiler.SdkReferences sdkReferences = new();
-    private readonly Dictionary<(string Directory, bool Strict, bool InMemory), IncrementalCompiler> compilations = new();
+    private readonly Dictionary<(string Directory, bool Strict, bool InMemory, bool Audit), IncrementalCompiler> compilations = new();
 
     public ProcessResult Compile(string directory, string[] arguments, bool audit = false, bool emit = false, CompilerClient.Edit? edit = null)
     {
-        var key = (directory, arguments.Contains("/warnaserror+:0436"), edit is not null);
-        if (emit && !audit && IncrementalCompiler.SupportsEmission(directory, arguments, compilerDirectory))
+        var key = (directory, arguments.Contains("/warnaserror+:0436"), edit is not null, audit);
+        // A cached plan was already allowlisted. TryEmit still requires every
+        // argument and the on-disk analyzer configuration to match.
+        if (emit && !audit && (compilations.ContainsKey(key) ||
+            IncrementalCompiler.SupportsEmission(directory, arguments, compilerDirectory)))
         {
             if (!compilations.TryGetValue(key, out var emitter))
                 compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments, sdkReferences));
