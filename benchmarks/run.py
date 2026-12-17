@@ -399,11 +399,15 @@ def verify_baseline_seed(log, scoped):
     return scoped
 
 
-def verify_snapshot_route(log, expected_downstream=0):
+def verify_snapshot_route(log, expected_downstream=0, expected_reuse=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
     clients = re.findall(r"^Incremental phase persistent compiler client: ([0-9]+) calls,", log, re.M)
     downstream = re.findall(r"^Incremental phase verified downstream replay: ([0-9]+) calls,", log, re.M)
+    reuse = re.findall(r"^Incremental phase verified downstream reuse: ([0-9]+) calls,", log, re.M)
+    if reuse != ([str(expected_reuse)] if expected_reuse else []):
+        raise ValueError("Unexpected number of verified downstream reference matches")
+    expected_downstream -= expected_reuse
     if downstream != ([str(expected_downstream)] if expected_downstream else []):
         raise ValueError("Unexpected number of verified downstream compiler replays")
     classified = re.findall(
@@ -482,7 +486,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
                 if scoped and spec.get("require_captured_snapshot"):
                     result["persistent_compilations"] = verify_snapshot_route(
-                        log, spec.get("expected_downstream_replays", 0))
+                        log, spec.get("expected_downstream_replays", 0),
+                        spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"])

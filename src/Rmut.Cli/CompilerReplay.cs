@@ -160,6 +160,12 @@ internal sealed class CompilerReplay : IDisposable
     internal sealed record DownstreamCompilation(string Directory, string ProductionReference, string Assembly,
         string Reference, byte[] BaselineReference, string[] Arguments)
     {
+        // Linked sources or additional files could expose the edit directly to tests.
+        internal bool CanReuseFor(HashSet<string> productionSources) =>
+            !Arguments.Any(arg => arg.StartsWith("/additionalfile:", StringComparison.OrdinalIgnoreCase) ||
+                arg.StartsWith('-') || (arg.Trim('"').EndsWith(".cs", StringComparison.OrdinalIgnoreCase) &&
+                    productionSources.Contains(Path.GetFullPath(arg.Trim('"'), Directory))));
+
         public async Task<bool> VerifyAsync(CompilerServer server, byte[] changedReference,
             TimeSpan timeout, CancellationToken cancellation)
         {
@@ -183,17 +189,26 @@ internal sealed class CompilerReplay : IDisposable
     internal sealed record FreshCompilation(string Directory, string Assembly, string Reference, byte[] BaselineReference,
         string[] Arguments, HashSet<string> Sources, DownstreamCompilation? Downstream)
     {
-        public async Task<(RunResult? Result, bool RecompiledTests)> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
+        // A plan belongs to one restored snapshot. Keep only the last successful
+        // downstream input, after the caller has revalidated the dependencies.
+        private byte[]? verifiedReference;
+
+        internal bool MatchesVerifiedReference(byte[] current) =>
+            verifiedReference is not null && verifiedReference.AsSpan().SequenceEqual(current);
+
+        internal void RememberVerifiedReference(byte[] reference) => verifiedReference = reference;
+
+        public async Task<(RunResult? Result, byte[]? VerifiedReference, bool ReusedReference)> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
             CancellationToken cancellation, bool rejectFrameworkTypeConflicts, bool checkDownstream)
         {
             if (!Sources.Contains(source))
-                return (null, false);
+                return (null, null, false);
 
             File.Delete(Reference);
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
                 rejectFrameworkTypeConflicts);
             if (build.TimedOut)
-                return (null, false);
+                return (null, null, false);
 
             var emittedAssembly = File.Exists(Assembly);
             var emittedReference = File.Exists(Reference);
@@ -201,19 +216,23 @@ internal sealed class CompilerReplay : IDisposable
             {
                 var current = File.ReadAllBytes(Reference);
                 if (BaselineReference.AsSpan().SequenceEqual(current))
-                    return (new RunResult(Outcome.Passed), false);
-                if (checkDownstream && Downstream is not null &&
-                    await Downstream.VerifyAsync(server, current, timeout, cancellation))
-                    return (new RunResult(Outcome.Passed), true);
+                    return (new RunResult(Outcome.Passed), null, false);
+                if (checkDownstream && Downstream is not null)
+                {
+                    if (server.LocalHost && MatchesVerifiedReference(current) && Downstream.CanReuseFor(Sources))
+                        return (new RunResult(Outcome.Passed), null, true);
+                    if (await Downstream.VerifyAsync(server, current, timeout, cancellation))
+                        return (new RunResult(Outcome.Passed), current, false);
+                }
             }
 
             // A source error in the production compile prevents the test project from building.
             // Missing inputs, tool failures, and unfamiliar diagnostics need the full build.
             if (build.ExitCode == 1 && !emittedAssembly && !emittedReference &&
                 ReportsSourceErrors(build.Diagnostics, source))
-                return (new RunResult(Outcome.BuildFailed, build.Diagnostics), false);
+                return (new RunResult(Outcome.BuildFailed, build.Diagnostics), null, false);
 
-            return (null, false);
+            return (null, null, false);
         }
 
         private bool ReportsSourceErrors(string diagnostics, string source)

@@ -6,6 +6,32 @@ namespace Rmut.Cli.Tests;
 public sealed class CompileResetTests
 {
     [Fact]
+    public void DirectTestInputsPreventReferenceOnlyReuse()
+    {
+        var root = Path.GetTempPath();
+        HashSet<string> sources = [Path.Combine(root, "Production.cs")];
+        var plan = new CompilerReplay.DownstreamCompilation(root, "", "", "", [], ["Tests.cs"]);
+        Assert.True(plan.CanReuseFor(sources));
+        Assert.False((plan with { Arguments = ["./Production.cs"] }).CanReuseFor(sources));
+        Assert.False((plan with { Arguments = ["/additionalfile:Input.txt"] }).CanReuseFor(sources));
+    }
+
+    [Fact]
+    public void ChangedReferencesRequireExactBytesInTheSameCompilationPlan()
+    {
+        static CompilerReplay.FreshCompilation Plan() => new("", "", "", [], [], [], null);
+        var plan = Plan();
+        Assert.False(plan.MatchesVerifiedReference([1, 2]));
+        plan.RememberVerifiedReference([1, 2]);
+        Assert.True(plan.MatchesVerifiedReference([1, 2]));
+        Assert.False(plan.MatchesVerifiedReference([1, 3]));
+        Assert.False(plan.MatchesVerifiedReference([1]));
+        Assert.False(Plan().MatchesVerifiedReference([1, 2]));
+        plan.RememberVerifiedReference([1, 3]);
+        Assert.False(plan.MatchesVerifiedReference([1, 2]));
+    }
+
+    [Fact]
     public void SwitchedTemplateSurvivesRestoringTheOriginalCompilerWorkspace()
     {
         if (!OperatingSystem.IsLinux()) return;

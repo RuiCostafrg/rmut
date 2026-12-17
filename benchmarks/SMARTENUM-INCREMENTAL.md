@@ -21,6 +21,29 @@ seconds and 260 snapshot resets consumed 5.70 seconds. Eliminating both costs
 entirely would still leave roughly 26.59 seconds against a 16.04 second budget.
 Compiler work, builds and test startup all need attention.
 
+## Disposable SDK host
+
+The [profiled host trial](https://github.com/RuiCostafrg/rmut/actions/runs/49917561510)
+on `277a1d2` had elapsed, CPU and peak memory ratios of 2.677, 3.381 and
+1.229. That version could reuse stale compiler metadata when different
+production references shared a timestamp.
+
+The [unprofiled rerun](https://github.com/RuiCostafrg/rmut/actions/runs/49918707068)
+on `62392bf` guarded replacement timestamps. It took 90.24 versus 31.36
+seconds, 162.40 versus 49.29 CPU seconds and 453,877,760 versus 391,467,008
+bytes peak memory. All three ratios (2.878, 3.295, 1.159) failed. These
+single pairs ran on different machines. They cannot isolate the cost of the
+timestamp guard. Set `local_compiler=true` and `compact_build=true` for the
+second configuration.
+
+The corrected run spent 55.58 seconds on 271 compiler requests. The 11
+downstream checks accounted for 10.71 seconds including their production
+compilations. These timings overlap. A separate SDK replay found nine
+distinct changed reference assemblies across those 11 checks. The local
+host experiment now requires nine downstream compilations and two exact
+reference matches in the same snapshot. Each production edit still compiles
+independently. The installed result for that change is pending.
+
 ## What matched
 
 All 396 reported identities and statuses matched. Eight edits in the changed

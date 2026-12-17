@@ -189,6 +189,7 @@
     "minimum_full_run_switches": 223,
     "require_captured_snapshot": true,
     "expected_downstream_replays": 11,
+    "expected_local_reference_matches": 2,
     "verify_warning_analyzer": true,
     "require_warm_compiler": true,
     "repository": "https://github.com/ardalis/SmartEnum.git",

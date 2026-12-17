@@ -647,7 +647,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 var replayStarted = Stopwatch.GetTimestamp();
                 var responses = compiler.ClientResponses;
-                var (classification, recompiledTests) = await compilation.ClassifyAsync(
+                var (classification, verifiedReference, reusedReference) = await compilation.ClassifyAsync(
                     compiler, source, timeout, cancellation, forProbe, checkDownstream);
                 if (compiler.ClientResponses > responses)
                     RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
@@ -661,8 +661,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     }
                     var passed = classification.Outcome == Outcome.Passed;
                     RecordPhase(passed ? "verified compiler replay" : "compiler replay rejection", replayStarted);
-                    if (recompiledTests)
+                    if (reusedReference)
                     {
+                        RecordPhase("verified downstream reuse", replayStarted);
+                        FreshBuildDiagnostic = "Fresh compile-only classification matched a previously verified changed reference.";
+                        return classification;
+                    }
+                    if (verifiedReference is not null)
+                    {
+                        if (compiler.LocalHost)
+                            compilation.RememberVerifiedReference(verifiedReference);
                         RecordPhase("verified downstream replay", replayStarted);
                         FreshBuildDiagnostic = "Fresh compile-only classification recompiled tests against the changed reference.";
                         return classification;
