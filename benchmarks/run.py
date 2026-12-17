@@ -420,11 +420,19 @@ def verify_memory_edits(log, production, downstream):
             raise ValueError(f"Expected a single {phase} count")
         return int(counts[0])
 
-    # The first probe, the first normal edit and each return from a
-    # downstream repair must get a freshly verified workspace.
+    # Strict probes can resume after the last normal classification. Derive
+    # boundaries from observed work rather than assuming a single probe batch.
+    phases = []
+    for line in log.splitlines():
+        if re.match(r"^(Block probe|Mixed block probe|Isolated pattern probe|Mixed binary probe) .*\]:", line):
+            phases.append("probe")
+        elif line.startswith("Fresh compile-only classification "):
+            phases.append("disk" if "changed reference" in line else "ordinary")
+    expected = sum(a == b and a != "disk" for a, b in zip(phases, phases[1:]))
     edits = calls("in-memory classification")
     retained = calls("retained memory plan")
-    if (edits != production - downstream or retained != edits - downstream - 2
+    if (len(phases) != production or phases.count("disk") != downstream
+            or edits != production - downstream or retained != expected
             or calls("snapshot reset") != production
             or calls("verified compile reset") + retained + 1 != production):
         raise ValueError("Incomplete in-memory production classifications or workspace checks")

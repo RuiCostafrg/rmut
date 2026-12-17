@@ -140,7 +140,8 @@ applied. The SDK must never compile the unchanged disk file as a fallback.
 Of 260 production requests, 249 should use this route. The eleven repairs
 that can change closure metadata still use the disk workspace. The first
 probe and first ordinary edit initialize separate plans. Returning from each
-repair requires verification of the private tree. That leaves 236 consecutive
-read-only requests, 23 verified disk resets and one initial workspace copy.
+repair and resuming strict mode for the last two mixed binary probes both
+require verification. That leaves 235 consecutive read-only requests,
+24 verified disk resets and one initial workspace copy.
 Every request still checks the original input fingerprint, restore graph
 and package files. These counts apply to the pinned SmartEnum edit only.

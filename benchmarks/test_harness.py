@@ -128,16 +128,22 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
                         self.assertIn("warning-only analyzer", result["error"])
 
     def test_memory_edits_require_eligible_cases_and_resets_at_boundaries(self):
-        log = """Incremental phase in-memory classification: 249 calls, 10 elapsed seconds.
-Incremental phase retained memory plan: 236 calls, 1 elapsed seconds.
-Incremental phase snapshot reset: 260 calls, 2 elapsed seconds.
-Incremental phase verified compile reset: 23 calls, 1 elapsed seconds.
-"""
-        self.assertEqual(verify_memory_edits(log, 260, 11), {"edits": 249, "retained": 236})
-        for bad in (log + log, "", log.replace("249", "248"), log.replace("260", "261"),
-                    log.replace("236", "237").replace("23 calls", "22 calls"), log.replace("23 calls", "22 calls")):
+        ordinary = "Fresh compile-only classification reused the verified test reference.\n"
+        disk = "Fresh compile-only classification recompiled tests against the changed reference.\n"
+        probe = "Mixed binary probe src/Example.cs [123]: Passed\n"
+        log = (probe + ordinary * 2 + disk + ordinary + probe * 2 +
+               """Incremental phase in-memory classification: 6 calls, 10 elapsed seconds.
+Incremental phase retained memory plan: 2 calls, 1 elapsed seconds.
+Incremental phase snapshot reset: 7 calls, 2 elapsed seconds.
+Incremental phase verified compile reset: 4 calls, 1 elapsed seconds.
+""")
+        self.assertEqual(verify_memory_edits(log, 7, 1), {"edits": 6, "retained": 2})
+        for bad in (log + log, "", log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),
+                    log.replace("2 calls", "3 calls").replace("4 calls", "3 calls"),
+                    log.replace("4 calls", "3 calls"), log.replace(disk, ordinary),
+                    log.replace(probe, "", 1), log.replace(ordinary + probe, probe + ordinary)):
             with self.subTest(log=bad), self.assertRaises(ValueError):
-                verify_memory_edits(bad, 260, 11)
+                verify_memory_edits(bad, 7, 1)
 
     def test_requires_capture_and_complete_replay_counts(self):
         log = """Fresh snapshot used output paths captured during compilation.
