@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -30,6 +30,30 @@ class SnapshotRouteTests(unittest.TestCase):
         for rows in ([baseline], [switched, dict(switched, processes=[console, server])]):
             with self.assertRaises(ValueError):
                 verify_compiler_shutdown(log, {"intervals": rows})
+
+    def test_direct_xunit_control_requires_a_single_verified_run_before_compilation(self):
+        marker = "Switched xUnit control verified against original project inputs.\n"
+        timing = "Incremental phase xunit control tests: 1 calls, 0.321 elapsed seconds.\n"
+        log = ("Private build compiler stopped before switched control.\n"
+               "Isolated xUnit control matched 118 project tests.\n"
+               "Incremental phase pre-control compiler shutdown: 1 calls, 0.111 elapsed seconds.\n"
+               + marker + timing)
+        self.assertTrue(verify_direct_xunit_control(log))
+        for bad in (timing, log + marker, log + timing, log.replace("tests: 1", "tests: 2"),
+                    log + "Incremental phase switched control: 1 calls, 1.000 elapsed seconds.\n"):
+            with self.assertRaises(ValueError):
+                verify_direct_xunit_control(bad)
+
+        def sample(*names):
+            return {"processes": [{"command": ["dotnet", "exec", name]} for name in names],
+                    "sampled_peak_bytes": 100, "approx_cpu_seconds": .2}
+        control = sample("--depsfile")
+        mutant = sample("--depsfile", "Rmut.Cli.dll")
+        result = verify_compiler_shutdown(log, {"intervals": [control, mutant]}, direct_xunit=True)
+        self.assertEqual(result["approx_control_cpu_seconds"], .2)
+        for rows in ([mutant], [sample("vstest.console.dll"), control], [sample("VBCSCompiler.dll", "--depsfile")]):
+            with self.assertRaises(ValueError):
+                verify_compiler_shutdown(log, {"intervals": rows}, direct_xunit=True)
 
     def test_profile_intervals_keep_peak_processes_and_account_for_cpu_tail(self):
         def sample(cpu, memory, *pids):

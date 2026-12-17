@@ -11,6 +11,31 @@ internal sealed class Xunit29Launcher
     private readonly Dictionary<string, string> expected = new(StringComparer.Ordinal);
     public int Count => expected.Count;
 
+    // Compare test inputs across the original and switched builds. Production
+    // assemblies intentionally change and are checked by the selector guard.
+    internal static async Task<string?> TestFingerprintAsync(string assembly, CancellationToken cancellation)
+    {
+        try
+        {
+            var directory = Path.GetDirectoryName(assembly)!;
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (var path in new[] { assembly, Path.ChangeExtension(assembly, ".deps.json"),
+                Path.ChangeExtension(assembly, ".runtimeconfig.json"),
+                Path.Combine(directory, "xunit.core.dll"), Path.Combine(directory, "xunit.execution.dotnet.dll"),
+                Path.Combine(directory, "xunit.runner.visualstudio.testadapter.dll") })
+            {
+                cancellation.ThrowIfCancellationRequested();
+                await using var stream = File.OpenRead(path);
+                hash.AppendData(await SHA256.HashDataAsync(stream, cancellation));
+            }
+            return Convert.ToHexString(hash.GetHashAndReset());
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
     // VSTest can use one definition for many theory rows.
     public static Xunit29Launcher? Read(XElement root)
     {

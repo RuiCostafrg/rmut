@@ -490,3 +490,35 @@ diagnostic-code sets, exit codes and successful reference hashes.
 The difference in cumulative managed allocations was 164571416 bytes.
 This single compiler-only comparison does not establish an end-to-end
 improvement or a reduction of that size in peak memory.
+
+[Unprofiled installed comparison on 262d526](https://github.com/RuiCostafrg/rmut/actions/runs/50134867942)
+matched all 396 reported edits and the prior raw Rmut results. The eight
+selected edits matched both fresh controls and Stryker with three kills
+and five survivors across 118 tests per edit. Neither tool reused outcomes.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 29.471 | 18.122 | 1.626 | 0.50 |
+| CPU seconds | 48.814 | 24.860 | 1.964 | 0.80 |
+| Peak bytes | 455962624 | 453840896 | 1.005 | 0.80 |
+
+This single pair missed all three targets. The baseline and preparation
+requests took 7.471 and 2.286 seconds against a 9.061 second total budget.
+The 269 compiler requests took 15.632 seconds, including 11.046 seconds
+of production emission and 3.038 seconds of downstream compiler work.
+
+### Original project inventory as the xUnit control
+
+The memory-edits trial keeps the original project baseline and its TRX
+inventory. With the opt-in default-settings xUnit 2.9.3 launcher and no
+speculative mutant, compare the pre-test and switched test assembly,
+dependency manifest, runtime configuration, core, execution library and
+adapter by SHA-256. Require the selector in the production assembly and
+an isolated unselected xUnit run matching every baseline method, display
+name and passing outcome. This avoids starting a second VSTest console
+before the same xUnit control. Missing or changed inputs and unsuccessful
+controls retain the VSTest path in a separate workspace.
+
+The pinned benchmark requires exactly one direct xUnit control and no
+switched VSTest retry. In profiled runs it also checks the xUnit process
+before local classification and excludes later mutant batches.

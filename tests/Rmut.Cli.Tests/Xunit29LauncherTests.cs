@@ -19,6 +19,39 @@ public sealed class Xunit29LauncherTests
         """;
 
     [Fact]
+    public async Task ChangedOrMissingTestInputsInvalidateTheOriginalControl()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-xunit-control-");
+        try
+        {
+            var assembly = Path.Combine(root.FullName, "Tests.dll");
+            string[] files = ["Tests.dll", "Tests.runtimeconfig.json", "Tests.deps.json",
+                "xunit.core.dll", "xunit.execution.dotnet.dll", "xunit.runner.visualstudio.testadapter.dll"];
+            foreach (var name in files)
+                File.WriteAllText(Path.Combine(root.FullName, name), name);
+            Task<string?> Fingerprint() => Xunit29Launcher.TestFingerprintAsync(assembly, default);
+            var baseline = await Fingerprint();
+            Assert.NotNull(baseline);
+            foreach (var name in files)
+            {
+                var path = Path.Combine(root.FullName, name);
+                File.AppendAllText(path, "changed");
+                Assert.NotEqual(baseline, await Fingerprint());
+                File.Delete(path);
+                Assert.Null(await Fingerprint());
+                File.WriteAllText(path, name);
+            }
+            Assert.Equal(baseline, await Fingerprint());
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                Xunit29Launcher.TestFingerprintAsync(assembly, new CancellationToken(true)));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public void TheoryRowsMustMatchMethodAndUniqueDisplayName()
     {
         var suite = Assert.IsType<Xunit29Launcher>(Xunit29Launcher.Read(XElement.Parse(Trx)));

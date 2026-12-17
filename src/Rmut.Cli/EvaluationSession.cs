@@ -835,6 +835,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         CancellationToken cancellation, bool skipRestore)
     {
         var phase = skipRestore ? "Incremental" : "Clean";
+        var originalTests = skipRestore && useXunit29 && baselineSuite is not null && firstMutant is null &&
+            vstestConsole is not null && switchedTestAssembly is not null && baselineSeed is not null &&
+            Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1"
+            ? await Xunit29Launcher.TestFingerprintAsync(template.Map(switchedTestAssembly), cancellation) : null;
         foreach (var file in files)
             await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
 
@@ -902,6 +906,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             SwitchedPreparationDiagnostics.Add("Private build compiler stopped before switched control.");
         }
 
+        // For unchanged tests use the same isolated runner as the mutants.
+        // On any mismatch the ordinary VSTest control gets a pristine copy.
+        if (originalTests is not null && baselineSuite is { } original && switchedTestAssembly is not null &&
+            originalTests == await Xunit29Launcher.TestFingerprintAsync(template.Map(switchedTestAssembly), cancellation) &&
+            await TryXunitControlAsync(template, original, switchedTestAssembly, cancellation))
+        {
+            SwitchedPreparationDiagnostics.Add("Switched xUnit control verified against original project inputs.");
+            return (true, null);
+        }
+
         // Only publish the speculative mutant result if the unselected control passes.
         var controlStarted = Stopwatch.GetTimestamp();
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
@@ -918,24 +932,30 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (skipRestore && vstestConsole is not null && switchedTestAssembly is not null &&
                 observed is not null && baselineSuite?.Matches(observed) == true)
             {
-                var independentStarted = Stopwatch.GetTimestamp();
-                using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-                var assembly = independent.Map(template.Map(switchedTestAssembly));
-                RecordPhase("xunit control copy", independentStarted);
-                var hostStarted = Stopwatch.GetTimestamp();
-                var xunitControl = await observed.TryRunAsync(assembly, null, timeout, cancellation);
-                RecordPhase("xunit control tests", hostStarted);
-                if (xunitControl is { Outcome: Outcome.Passed })
-                {
-                    switchedSuite = observed;
-                    SwitchedPreparationDiagnostics.Add($"Isolated xUnit control matched {observed.Count} project tests.");
-                }
+                await TryXunitControlAsync(template, observed, switchedTestAssembly, cancellation);
             }
             return (true, await firstRun);
         }
 
         SwitchedPreparationDiagnostics.Add($"{phase} switched control: {result.Outcome}{Environment.NewLine}{result.Details}");
         return (false, null);
+    }
+
+    private async Task<bool> TryXunitControlAsync(Workspace template, Xunit29Launcher suite,
+        string testAssembly, CancellationToken cancellation)
+    {
+        var copyStarted = Stopwatch.GetTimestamp();
+        using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+        var assembly = independent.Map(template.Map(testAssembly));
+        RecordPhase("xunit control copy", copyStarted);
+        var hostStarted = Stopwatch.GetTimestamp();
+        var result = await suite.TryRunAsync(assembly, null, timeout, cancellation);
+        RecordPhase("xunit control tests", hostStarted);
+        if (result is not { Outcome: Outcome.Passed })
+            return false;
+        switchedSuite = suite;
+        SwitchedPreparationDiagnostics.Add($"Isolated xUnit control matched {suite.Count} project tests.");
+        return true;
     }
 
     public Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation) =>
