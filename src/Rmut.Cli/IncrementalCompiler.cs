@@ -22,7 +22,21 @@ internal sealed class IncrementalCompiler
     private GeneratorDriver driver;
     private readonly (string Path, string Text)[] configFiles;
 
-    public IncrementalCompiler(string directory, string[] arguments)
+    // Owned by one disposable compiler client. Only the emission allowlist
+    // admits inputs here, never a project output or a downstream reference.
+    internal sealed class SdkReferences
+    {
+        private readonly Dictionary<(string, MetadataReferenceProperties), PortableExecutableReference> files = new();
+
+        public PortableExecutableReference Resolve(string path, MetadataReferenceProperties properties)
+        {
+            if (!files.TryGetValue((path, properties), out var reference))
+                files.Add((path, properties), reference = MetadataReference.CreateFromFile(path, properties));
+            return reference;
+        }
+    }
+
+    public IncrementalCompiler(string directory, string[] arguments, SdkReferences? sdk = null)
     {
         this.arguments = arguments;
         command = CSharpCommandLineParser.Default.Parse(arguments, directory, null, null);
@@ -56,7 +70,10 @@ internal sealed class IncrementalCompiler
         driver = CSharpGeneratorDriver.Create(generators, parseOptions: command.ParseOptions, optionsProvider: provider);
         var trees = command.SourceFiles.Select(f => CSharpSyntaxTree.ParseText(Read(f.Path), command.ParseOptions, f.Path));
         var metadata = command.MetadataReferences.Select(r =>
-            MetadataReference.CreateFromFile(Path.GetFullPath(r.Reference, directory), r.Properties));
+        {
+            var path = Path.GetFullPath(r.Reference, directory);
+            return sdk?.Resolve(path, r.Properties) ?? MetadataReference.CreateFromFile(path, r.Properties);
+        });
         compilation = CSharpCompilation.Create(command.CompilationName, trees, metadata,
             command.CompilationOptions.WithSyntaxTreeOptionsProvider(new TreeOptions(configs)));
     }

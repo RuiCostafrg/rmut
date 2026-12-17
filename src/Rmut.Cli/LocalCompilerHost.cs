@@ -38,6 +38,7 @@ internal sealed class LocalCompilerHost
         output = completed.GetField("Output", Members)!;
     }
 
+    private readonly IncrementalCompiler.SdkReferences sdkReferences = new();
     private readonly Dictionary<(string Directory, bool Strict, bool InMemory), IncrementalCompiler> compilations = new();
 
     public ProcessResult Compile(string directory, string[] arguments, bool audit = false, bool emit = false, CompilerClient.Edit? edit = null)
@@ -46,7 +47,7 @@ internal sealed class LocalCompilerHost
         if (emit && !audit && IncrementalCompiler.SupportsEmission(directory, arguments, compilerDirectory))
         {
             if (!compilations.TryGetValue(key, out var emitter))
-                compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments));
+                compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments, sdkReferences));
             if (emitter.TryEmit(arguments, edit) is { } emitted)
                 return emitted;
         }

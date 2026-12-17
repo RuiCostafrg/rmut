@@ -115,6 +115,17 @@ public sealed class CompilerClientTests
             Assert.Equal(originalApi, File.ReadAllBytes(api));
             Assert.Equal(originalSource, File.ReadAllText(source));
             Assert.Equal("class Other {}", File.ReadAllText(other));
+            // Other plans share SDK references but must bind their own source and options.
+            var strict = await client.CompileAsync(directory.FullName, [.. inputs, "/warnaserror+:0436"],
+                deadline.Token, emit: true, edit: new CompilerClient.Edit(other,
+                    "namespace System { public class Object {} } class Other { System.Object value; }"));
+            Assert.True(strict.IncrementalEmission);
+            Assert.Contains("CS0436", strict.Diagnostics);
+            var relaxed = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: new CompilerClient.Edit(other,
+                    "namespace System { public class Object {} } class Other { System.Object value; }"));
+            Assert.True(relaxed.IncrementalEmission);
+            Assert.Equal(0, relaxed.ExitCode);
             var unknown = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
                 edit: new CompilerClient.Edit(Path.Combine(directory.FullName, "Unknown.cs"), "broken"));
             Assert.Equal(-1, unknown.ExitCode);
