@@ -482,6 +482,18 @@ def verify_baseline_mode(log, mode):
     return True
 
 
+def verify_private_heaps(log, scoped, env):
+    overrides = any(prefix + "GCHeapHardLimit" + heap + unit in env
+                    for prefix in ("DOTNET_", "COMPlus_")
+                    for heap in ("", "SOH", "LOH", "POH") for unit in ("", "Percent"))
+    expected = ([("baseline", "128"), ("switched", "64")]
+                if scoped and env.get("RMUT_MEMORY_EDITS") == "1" and not overrides else [])
+    requests = re.findall(r"^Private (\w+) build requested (\d+) MiB managed heap per process\.$", log, re.M)
+    if requests != expected:
+        raise ValueError(f"Unexpected private build heap requests {requests}")
+    return {phase: int(size) for phase, size in requests}
+
+
 def verify_build_pgo(log, scoped, env):
     expected = 2 if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
                      and "DOTNET_TieredPGO" not in env and "COMPlus_TieredPGO" not in env) else 0
@@ -694,6 +706,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     if log.splitlines().count(marker) != int(scoped):
                         raise ValueError("Expected compact private builds only for incremental classification")
                     result["compact_build"] = scoped
+                    result["private_heap_mib"] = verify_private_heaps(log, scoped, ENV)
                     result["builds_without_tiered_pgo"] = verify_build_pgo(log, scoped, ENV)
                 if spec.get("verify_warning_analyzer"):
                     marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp."

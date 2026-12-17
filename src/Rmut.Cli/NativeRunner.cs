@@ -232,6 +232,8 @@ internal static class NativeRunner
                             log($"Local SDK compiler responses: {session.LocalCompilerResponses}");
                         if (session.BuildsWithoutTieredPgo > 0)
                             log($"Private incremental builds requesting TieredPGO=0: {session.BuildsWithoutTieredPgo}");
+                        foreach (var requestLimit in session.PrivateHeapRequests)
+                            log(requestLimit);
                         if (session.UsedCompactBuild)
                             log("Private incremental build requested GCConserveMemory=9.");
                         if (session.OmittedWarningAnalyzer)

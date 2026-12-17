@@ -152,7 +152,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         RecordPhase("baseline setup", setupStarted);
         var buildStarted = Stopwatch.GetTimestamp();
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
-            rejectFrameworkTypeConflicts: seedCapture is not null,
+            rejectFrameworkTypeConflicts: seedCapture is not null, compactPhase: "baseline",
             mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay ?? seedCapture);
         RecordPhase("baseline build", buildStarted);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
@@ -853,7 +853,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))
                 File.Delete(template.Map(assembly));
             var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true,
-                skipRestore: skipRestore, server: skipRestore ? compilerServer : null);
+                skipRestore: skipRestore, server: skipRestore ? compilerServer : null, compactPhase: "switched");
             if (build.Outcome != Outcome.Passed)
             {
                 SwitchedPreparationDiagnostics.Add($"{phase} switched build: {build.Outcome}{Environment.NewLine}{build.Details}");
@@ -1132,12 +1132,28 @@ internal sealed class EvaluationSession : IAsyncDisposable
         read("RMUT_COMPACT_INCREMENTAL_BUILD") == "1" &&
         read("DOTNET_GCConserveMemory") is null && read("COMPlus_GCConserveMemory") is null;
 
+    internal static int? PrivateHeapMiB(string? phase, Func<string, string?> read)
+    {
+        if (read("RMUT_MEMORY_EDITS") != "1" || !ConserveBuildMemory(read))
+            return null;
+        foreach (var prefix in new[] { "DOTNET_", "COMPlus_" })
+            foreach (var suffix in new[] { "", "SOH", "LOH", "POH" })
+            {
+                var key = prefix + "GCHeapHardLimit" + suffix;
+                if (read(key) is not null || read(key + "Percent") is not null)
+                    return null;
+            }
+        // The switched MSBuild process reuses the baseline compiler and skips restore.
+        return phase switch { "baseline" => 128, "switched" => 64, _ => null };
+    }
+
+    internal List<string> PrivateHeapRequests { get; } = [];
     internal int BuildsWithoutTieredPgo { get; private set; }
     internal bool UsedCompactBuild { get; private set; }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
         bool rejectFrameworkTypeConflicts = false, bool skipRestore = false, CompilerServer? server = null,
-        BaselineBuildMode mode = BaselineBuildMode.Default, CompilerReplay? capture = null)
+        BaselineBuildMode mode = BaselineBuildMode.Default, CompilerReplay? capture = null, string? compactPhase = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -1157,6 +1173,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 environment["DOTNET_GCConserveMemory"] = "9";
                 UsedCompactBuild = true;
+                if (PrivateHeapMiB(compactPhase, Environment.GetEnvironmentVariable) is { } limit)
+                {
+                    environment["DOTNET_GCHeapHardLimit"] = $"0x{limit << 20:X}";
+                    PrivateHeapRequests.Add($"Private {compactPhase} build requested {limit} MiB managed heap per process.");
+                }
                 // This dictionary is private to restore/build. Do not change
                 // the test host, standalone fallback or caller environment.
                 if (CompilerClient.DisableTieredPgo(Environment.GetEnvironmentVariable))

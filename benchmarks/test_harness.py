@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -67,6 +67,21 @@ class SnapshotRouteTests(unittest.TestCase):
         self.assertEqual(first["sampled_peak_bytes"], 6)
         self.assertEqual([first["approx_cpu_seconds"], last["approx_cpu_seconds"]], [.0007, .0002])
         self.assertEqual(profile_intervals([], 1)["before_first_sample_cpu_seconds"], 1)
+
+    def test_heap_requests_are_scoped_and_ordered(self):
+        baseline = "Private baseline build requested 128 MiB managed heap per process.\n"
+        switched = "Private switched build requested 64 MiB managed heap per process.\n"
+        env = {"RMUT_MEMORY_EDITS": "1"}
+        log = baseline + switched
+        self.assertEqual(verify_private_heaps(log, True, env), {"baseline": 128, "switched": 64})
+        for bad in ("", switched, baseline, log * 2, switched + baseline, log.replace("64", "128")):
+            with self.assertRaises(ValueError):
+                verify_private_heaps(bad, True, env)
+        for scoped, settings in [(False, env), (True, {}), (True, dict(env, DOTNET_GCHeapHardLimit="0x1")),
+                                 (True, dict(env, COMPlus_GCHeapHardLimitPOHPercent="10"))]:
+            self.assertEqual(verify_private_heaps("", scoped, settings), {})
+            with self.assertRaises(ValueError):
+                verify_private_heaps(log, scoped, settings)
 
     def test_private_build_pgo_requires_both_builds_and_respects_overrides(self):
         marker = "Private incremental builds requesting TieredPGO=0: 2\n"

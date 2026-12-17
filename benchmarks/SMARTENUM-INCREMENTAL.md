@@ -624,3 +624,21 @@ entire client time leaves 19.631 s. The 195 successful production calls,
 client CPU seconds respectively. The 16.02 s of JIT work overlaps those
 measurements. The next probe isolates method code generation by emitting
 each edit as an independent delta from a single debug build.
+
+### Bound the private build heaps
+
+The [earlier process samples](https://github.com/RuiCostafrg/rmut/actions/runs/50124656743)
+showed the shared compiler at 244 MiB proportional set size while the
+baseline suite ran and 282 MiB during the switched build. With both
+`memory_edits` and `compact_build` enabled, try the same managed heap
+budgets as the private NUnit experiment. The baseline uses 128 MiB per
+process, including the compiler it starts. The no-restore switched MSBuild
+client uses 64 MiB while the retained compiler keeps its original budget.
+These limits exclude native allocations. They do not cap process-tree
+memory. The trial leaves project tests, the separate classification
+client, and standalone clean retries on their inherited settings.
+
+The harness requires the two requests in order on the incremental run
+and neither on the seed or fresh run. Any inherited global or per-heap
+hard limit, including percentage forms, suppresses both requests. Only
+the cgroup results establish whether peak usage fell within budget.

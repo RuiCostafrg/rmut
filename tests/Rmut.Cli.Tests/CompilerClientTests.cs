@@ -287,6 +287,31 @@ public sealed class CompilerClientTests
     }
 
     [Fact]
+    public void PrivateHeapLimitsRequireBothExperimentsAndRespectEveryHeapOverride()
+    {
+        var settings = new Dictionary<string, string>();
+        int? Limit(string? phase) => EvaluationSession.PrivateHeapMiB(phase, key => settings.GetValueOrDefault(key));
+        settings["RMUT_MEMORY_EDITS"] = "1";
+        Assert.Null(Limit("baseline"));
+        settings["RMUT_COMPACT_INCREMENTAL_BUILD"] = "1";
+        Assert.Equal(128, Limit("baseline"));
+        Assert.Equal(64, Limit("switched"));
+        Assert.Null(Limit(null));
+        foreach (var prefix in new[] { "DOTNET_", "COMPlus_" })
+            foreach (var heap in new[] { "", "SOH", "LOH", "POH" })
+                foreach (var unit in new[] { "", "Percent" })
+                {
+                    var key = prefix + "GCHeapHardLimit" + heap + unit;
+                    settings[key] = "1";
+                    Assert.Null(Limit("baseline"));
+                    Assert.Null(Limit("switched"));
+                    settings.Remove(key);
+                }
+        settings.Remove("RMUT_MEMORY_EDITS");
+        Assert.Null(Limit("switched"));
+    }
+
+    [Fact]
     public void ProbeHandoffRequiresTheSameSdkAndOriginalInputs()
     {
         var root = Directory.CreateTempSubdirectory("rmut-handoff-");
