@@ -5,11 +5,14 @@ namespace Rmut.Cli;
 
 internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached);
 
+internal sealed record CompilerCounters(double JitMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2, string Pgo);
+
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {
     public byte[]? InMemoryReference { get; init; }
     public bool IncrementalEmission { get; init; }
     public EmissionTiming? Timing { get; init; }
+    public CompilerCounters? Counters { get; init; }
     public double? AuditSeconds { get; init; }
     public string Diagnostics => string.Join(Environment.NewLine,
         new[] { Output.Trim(), Error.Trim() }.Where(value => value.Length != 0));

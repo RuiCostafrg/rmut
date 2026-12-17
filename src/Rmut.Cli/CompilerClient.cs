@@ -23,8 +23,17 @@ internal sealed class CompilerClient : IDisposable
         };
         foreach (var arg in new[] { "exec", typeof(CompilerClient).Assembly.Location, localHost ? "local-compiler-client" : "compiler-client", compiler, pipe })
             start.ArgumentList.Add(arg);
+        if (localHost)
+            ConfigureRuntime(start.Environment);
         process = Process.Start(start) ?? throw new IOException("Cannot start the SDK compiler client.");
         standardError = DrainErrorAsync(process.StandardError);
+    }
+
+    internal static void ConfigureRuntime(IDictionary<string, string?> environment)
+    {
+        if (environment.TryGetValue("RMUT_MEMORY_EDITS", out var enabled) && enabled == "1" &&
+            !environment.ContainsKey("DOTNET_TieredPGO") && !environment.ContainsKey("COMPlus_TieredPGO"))
+            environment["DOTNET_TieredPGO"] = "0";
     }
 
     // Drain continuously to avoid blocking the child, but retain only the
@@ -105,6 +114,16 @@ internal sealed class CompilerClient : IDisposable
                 string[] arguments = [$"/shared:{pipe}", "/noconfig", .. request.Arguments];
                 var exit = (int)main!.Invoke(null, [arguments])!;
                 result = new ProcessResult(exit, output.ToString(), error.ToString());
+            }
+            if (local is not null && request.Edit is not null)
+            {
+                // Latest process totals also include startup and any prior downstream requests.
+                var pgo = Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ??
+                    Environment.GetEnvironmentVariable("COMPlus_TieredPGO");
+                result = result with { Counters = new CompilerCounters(
+                    System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds, GC.GetTotalAllocatedBytes(),
+                    GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
+                    pgo == "0" ? "disabled" : "inherited") };
             }
             Directory.SetCurrentDirectory(home);
             responses.WriteLine(JsonSerializer.Serialize(result));

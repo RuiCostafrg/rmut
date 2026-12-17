@@ -96,6 +96,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public int IncrementalEmissions { get; private set; }
     private readonly List<EmissionTiming> timings = [];
 
+    private CompilerCounters? counters;
     private readonly List<double> downstreamMs = [];
 
     public IEnumerable<string> EmissionMetrics()
@@ -108,6 +109,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var p95 = values[(int)Math.Ceiling(values.Length * .95) - 1];
             return FormattableString.Invariant($"Roslyn {phase}: {values.Length} calls, {values.Sum():F2} ms total, {median:F2} ms p50, {p95:F2} ms p95.");
         }
+        if (counters is { } c)
+            yield return FormattableString.Invariant($"Compiler client through last edit: PGO {c.Pgo}, JIT {c.JitMs:F2} ms, allocated {c.AllocatedBytes} bytes, collections {c.Gen0}/{c.Gen1}/{c.Gen2}.");
         if (downstreamMs.Count > 0)
             yield return Summary("downstream client", downstreamMs);
         var attached = timings.Count(t => t.Attached);
@@ -174,6 +177,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
+            counters = result.Counters ?? counters;
             if (!production)
                 downstreamMs.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             if (result.IncrementalEmission)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, compiler_counters, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -32,6 +32,15 @@ class SnapshotRouteTests(unittest.TestCase):
                 result, _ = run_tool("rmut", args, {"cache_inputs": {}, "incremental_patch": "edit.patch"}, root / "run")
             self.assertEqual(result["error"], "Unexpected incremental production emission count")
             self.assertNotIn("fresh", result)
+
+    def test_compiler_counters_are_one_cumulative_sample(self):
+        line = "Compiler client through last edit: PGO disabled, JIT 12.30 ms, allocated 789 bytes, collections 8/2/0.\n"
+        self.assertEqual(compiler_counters(line), {"tiered_pgo": "disabled", "jit_ms": 12.3,
+                         "allocated_bytes": 789, "collections_by_generation": [8, 2, 0]})
+        self.assertEqual(compiler_counters(line.replace("disabled", "inherited"))["tiered_pgo"], "inherited")
+        for bad in ("", line + line, line.replace("789", "0"), line.replace("/0", "")):
+            with self.assertRaises(ValueError):
+                compiler_counters(bad)
 
     def test_emission_timings_include_each_success_and_rejection(self):
         log = "".join(f"Roslyn {phase}: 260 calls, 123.00 ms total, 0.30 ms p50, 0.90 ms p95.\n"

@@ -297,3 +297,47 @@ expose the edited source before downstream validation. The benchmark
 checks these counts separately and records total, median and p95 time
 inside the downstream client requests. This timer excludes production
 emission and is nested in the existing replay timer.
+
+[Installed diagnostic pair on 6444a3e](https://github.com/RuiCostafrg/rmut/actions/runs/50075176023)
+matched 396 reported edits and the prior raw Rmut results. The eight
+selected edits again matched the fresh and Stryker controls with three
+kills and five survivors. Each ran 118 tests. All 260 production
+requests used the attached analyzer driver, including 11 materialized
+edits. Nine downstream requests consumed 8.052 seconds (741 ms p50,
+2019 ms p95) within 43.600 seconds of compiler requests. Production
+emission including concurrent analyzer work consumed 31.966 seconds.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 72.050 | 32.059 | 2.247 | 0.50 |
+| CPU seconds | 129.562 | 50.303 | 2.576 | 0.80 |
+| Peak bytes | 443461632 | 410382336 | 1.081 | 0.80 |
+
+All three targets were missed. Different runners and a single pair per
+revision prevent attributing changes in the ratios to compiler reuse.
+
+### Disposable compiler runtime trial
+
+The memory-edits experiment disables tiered profile-guided optimization
+in the local compiler child when neither runtime environment variable is
+set. This leaves MSBuild, tests and Stryker unchanged. The final edit
+response carries cumulative JIT time, managed bytes allocated and
+generation 0/1/2 collection counts for that compiler process. These
+include startup and earlier downstream requests. Allocations measure
+churn and can exceed peak live memory. JIT time can overlap compilation.
+The benchmark still uses process-tree metrics for all three gates.
+
+Local Linux ARM64 compiler-only check on SDK 10.0.404 with two logical
+processors, using the same client binary from 6444a3e and varying only
+`DOTNET_TieredPGO`. Two alternating pairs on every fourth edit took
+20.22/16.40 and 21.14/17.45 seconds (enabled/disabled). A full pass
+with the setting disabled followed by one enabled matched all 241 SDK
+diagnostic-code sets, exit codes and successful reference SHA-256 values.
+
+| Full compiler replay | Elapsed seconds | Child CPU seconds | Child max RSS KiB |
+| --- | ---: | ---: | ---: |
+| Disabled | 43.76 | 76.02 | 216656 |
+| Enabled | 50.89 | 101.72 | 245796 |
+
+This single full pair excludes baseline builds, downstream compilation
+and test execution. It cannot establish an installed-tool improvement.

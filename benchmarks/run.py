@@ -455,6 +455,17 @@ def emission_costs(log, expected, downstream=0):
     return metrics
 
 
+def compiler_counters(log):
+    rows = re.findall(
+        r"^Compiler client through last edit: PGO (disabled|inherited), JIT (\d+\.\d+) ms, "
+        r"allocated (\d+) bytes, collections (\d+)/(\d+)/(\d+)\.$", log, re.M)
+    if len(rows) != 1 or not int(rows[0][2]):
+        raise ValueError("Missing or invalid compiler runtime counters")
+    pgo, jit, allocated, *collections = rows[0]
+    return {"tiered_pgo": pgo, "jit_ms": float(jit), "allocated_bytes": int(allocated),
+            "collections_by_generation": list(map(int, collections))}
+
+
 def verify_memory_edits(log, production, downstream):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
@@ -589,6 +600,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
+                            result["compiler_through_last_edit"] = compiler_counters(log)
                             result["memory_edits"] = verify_memory_edits(
                                 log, spec["expected_production_compiles"], spec["expected_downstream_replays"])
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":

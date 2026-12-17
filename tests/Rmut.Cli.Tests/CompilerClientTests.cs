@@ -5,6 +5,22 @@ namespace Rmut.Cli.Tests;
 
 public sealed class CompilerClientTests
 {
+    [Theory]
+    [InlineData(null)]
+    [InlineData("DOTNET_TieredPGO")]
+    [InlineData("COMPlus_TieredPGO")]
+    public void MemoryTrialHonorsRuntimeOverrides(string? existing)
+    {
+        var environment = new Dictionary<string, string?>();
+        CompilerClient.ConfigureRuntime(environment);
+        Assert.Empty(environment);
+        if (existing is not null) environment[existing] = "1";
+        environment["RMUT_MEMORY_EDITS"] = "1";
+        CompilerClient.ConfigureRuntime(environment);
+        Assert.Equal(2, environment.Count);
+        Assert.Equal(existing is null ? "0" : "1", environment[existing ?? "DOTNET_TieredPGO"]);
+    }
+
     [Fact]
     public async Task AuditedClientReplacesEditedTreesAcrossSuccessAndRejection()
     {
@@ -109,6 +125,7 @@ public sealed class CompilerClientTests
             var good = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
                 edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }"));
             Assert.True(good.IncrementalEmission);
+            Assert.True(good.Counters is { AllocatedBytes: > 0, JitMs: >= 0 });
             Assert.True(good.Timing is { EmitMs: > 0, AnalyzerMs: >= 0, InputMs: >= 0, GeneratorMs: >= 0 });
             Assert.Equal(0, good.ExitCode);
             Assert.NotEmpty(good.InMemoryReference!);
