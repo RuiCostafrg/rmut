@@ -9,7 +9,7 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_baseline_seed, verify_local_compiler, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
+                 summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
@@ -45,6 +45,13 @@ class SnapshotRouteTests(unittest.TestCase):
                     transfer + replies + f"Fresh compiler pipe: {pipe}\n"):
             with self.assertRaises(ValueError):
                 verify_local_compiler(log, 271)
+
+    def test_emission_audit_requires_all_production_requests(self):
+        line = "SDK emission comparisons: 260 in 24.503 seconds.\n"
+        self.assertEqual(verify_compiler_audit(line, 260), {"count": 260, "elapsed_seconds": 24.503})
+        for log in ("", line * 2, line.replace("260", "259"), line.replace("24.503", "0.000")):
+            with self.subTest(log=log), self.assertRaises(ValueError):
+                verify_compiler_audit(log, 260)
 
     def test_warm_compiler_requires_matching_unique_pipes(self):
         pipe = "rmut-" + "a" * 32

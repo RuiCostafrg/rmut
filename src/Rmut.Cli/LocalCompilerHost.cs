@@ -36,7 +36,9 @@ internal sealed class LocalCompilerHost
         output = completed.GetField("Output", Members)!;
     }
 
-    public ProcessResult Compile(string directory, string[] arguments)
+    private readonly Dictionary<(string Directory, bool Strict), CompilationAudit> audits = new();
+
+    public ProcessResult Compile(string directory, string[] arguments, bool audit = false)
     {
         string[] command = ["/noconfig", .. arguments];
         var input = request.Invoke([Guid.NewGuid().ToString(), "C#", directory, Path.GetTempPath(),
@@ -47,6 +49,15 @@ internal sealed class LocalCompilerHost
         if (!completed.IsInstanceOfType(response) || exitCode.GetValue(response) is not int code ||
             code is not (0 or 1) || output.GetValue(response) is not string text)
             throw new InvalidDataException("SDK compiler host did not complete the request.");
-        return new ProcessResult(code, text, "");
+        var result = new ProcessResult(code, text, "");
+        if (!audit)
+            return result;
+
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        var key = (directory, arguments.Contains("/warnaserror+:0436"));
+        if (!audits.TryGetValue(key, out var comparison))
+            audits.Add(key, comparison = new CompilationAudit(directory, arguments));
+        comparison.Verify(arguments, result);
+        return result with { AuditSeconds = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds };
     }
 }

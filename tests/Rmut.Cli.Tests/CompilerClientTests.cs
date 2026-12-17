@@ -5,6 +5,38 @@ namespace Rmut.Cli.Tests;
 
 public sealed class CompilerClientTests
 {
+    [Fact]
+    public async Task AuditedClientReplacesEditedTreesAcrossSuccessAndRejection()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-emission-audit-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var sdk = await DotnetProcess.RunAsync(directory.FullName, timeout, default, "--list-sdks");
+            var install = sdk.Output.Split('\n').FirstOrDefault(line => line.StartsWith("10.0.404 [", StringComparison.Ordinal));
+            if (install is null) return;
+            var compiler = Path.Combine(install.Trim()["10.0.404 [".Length..^1], "10.0.404", "Roslyn", "bincore", "csc.dll");
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            string[] arguments = ["/nologo", "/target:library", "/nostdlib", "/deterministic+",
+                "/reference:" + typeof(object).Assembly.Location, "/out:Example.dll", "/refout:Api.dll", "Example.cs"];
+            foreach (var member in new[] { "int Value => 1;", "int Value() {}", "long Value => 2;" })
+            {
+                File.WriteAllText(Path.Combine(directory.FullName, "Example.cs"), "public class Example { public " + member + " }");
+                File.Delete(Path.Combine(directory.FullName, "Api.dll"));
+                var result = await client.CompileAsync(directory.FullName, arguments, deadline.Token, audit: true);
+                Assert.True(result.AuditSeconds > 0);
+                Assert.Equal(member.Contains("{}") ? 1 : 0, result.ExitCode);
+                if (result.ExitCode == 1) Assert.Contains("CS0161", result.Diagnostics);
+            }
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Theory]
     [InlineData(null, null, null, false)]
     [InlineData("0", null, null, false)]

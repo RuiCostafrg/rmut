@@ -190,6 +190,7 @@
     "require_captured_snapshot": true,
     "expected_downstream_replays": 11,
     "expected_local_reference_matches": 2,
+    "expected_production_compiles": 260,
     "verify_warning_analyzer": true,
     "require_warm_compiler": true,
     "repository": "https://github.com/ardalis/SmartEnum.git",

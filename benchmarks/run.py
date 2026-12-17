@@ -364,6 +364,13 @@ def switched_count(log, mutants, minimum):
     return len(switches)
 
 
+def verify_compiler_audit(log, expected):
+    counts = re.findall(r"^SDK emission comparisons: (\d+) in (\d+\.\d+) seconds\.$", log, re.M)
+    if len(counts) != 1 or expected <= 0 or int(counts[0][0]) != expected or float(counts[0][1]) <= 0:
+        raise ValueError("Expected one SDK emission comparison per production compile")
+    return {"count": expected, "elapsed_seconds": float(counts[0][1])}
+
+
 def verify_local_compiler(log, expected):
     counts = re.findall(r"^Local SDK compiler responses: (\d+)$", log, re.M)
     transfers = re.findall(r"^Transferred baseline compiler pipe: rmut-[0-9a-f]{32}$", log, re.M)
@@ -491,6 +498,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         result["local_compilations"] = verify_local_compiler(log, result["persistent_compilations"])
+                        if ENV.get("RMUT_COMPILER_AUDIT") == "1":
+                            result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:
                         result["baseline_compiler_pipe"] = verify_warm_compiler(log)
                 if not result["required_classification_builds"]:
@@ -624,6 +633,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    if ENV.get("RMUT_COMPILER_AUDIT") == "1" and (
+            args.measure or args.pair_index is not None or args.scenario != "incremental"
+            or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
+        parser.error("Compiler auditing requires a standalone SmartEnum incremental local host comparison")
     if args.memory_profile and (args.measure or args.pair_index is not None or args.cgroup is None):
         parser.error("Memory sampling requires a standalone comparison with cgroup accounting")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
@@ -685,6 +698,7 @@ def main():
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "memory_profile": args.memory_profile,
+        "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
         "tool_payload_sha256": {
             "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),

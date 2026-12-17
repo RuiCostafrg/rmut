@@ -44,6 +44,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private CompilerServer? freshCompilerServer;
     public string? CompilerClientFailure => freshCompilerServer?.ClientFailure;
     public string? FreshCompilerPipe => freshCompilerServer is { LocalHost: false } server ? server.PipeName : null;
+    public int CompilerAudits => freshCompilerServer?.AuditedResponses ?? 0;
+    public double CompilerAuditSeconds => freshCompilerServer?.AuditSeconds ?? 0;
     public int LocalCompilerResponses => freshCompilerServer is { LocalHost: true } server ? server.ClientResponses : 0;
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);

@@ -14,6 +14,8 @@
     <NativeBinaryName Condition="'$(OS)' == 'Windows_NT'">rmut-native.exe</NativeBinaryName>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Loaded only by the disposable SDK host, from that SDK's compiler directory. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" PrivateAssets="all" IncludeAssets="compile" />
     <ProjectReference Include="../Rmut.Xunit29Host/Rmut.Xunit29Host.csproj" PrivateAssets="all" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
     <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkRuntimeIdentifier)" />

@@ -206,7 +206,7 @@ internal sealed class CompilerReplay : IDisposable
 
             File.Delete(Reference);
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
-                rejectFrameworkTypeConflicts);
+                rejectFrameworkTypeConflicts, production: true);
             if (build.TimedOut)
                 return (null, null, false);
 

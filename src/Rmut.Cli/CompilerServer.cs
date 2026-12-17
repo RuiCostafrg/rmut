@@ -88,6 +88,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
     public bool LocalHost { get; private set; }
+    public int AuditedResponses { get; private set; }
+    public double AuditSeconds { get; private set; }
 
     internal async Task<bool> TryUseLocalHostAsync()
     {
@@ -125,7 +127,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     // Fresh classifications run serially and never share this stream with switched builds.
     public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
-        string[] arguments, bool rejectFrameworkTypeConflicts)
+        string[] arguments, bool rejectFrameworkTypeConflicts, bool production = false)
     {
         if (!OperatingSystem.IsLinux() || disableClient)
             return await ReplayAsync(directory, timeout, cancellation, arguments, rejectFrameworkTypeConflicts);
@@ -135,8 +137,14 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         try
         {
             client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe, LocalHost);
+            var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var result = await client.CompileAsync(directory,
-                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token);
+                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit);
+            if (audit)
+            {
+                AuditSeconds += result.AuditSeconds ?? throw new InvalidDataException("Missing SDK audit response.");
+                AuditedResponses++;
+            }
             ClientResponses++;
             return result;
         }

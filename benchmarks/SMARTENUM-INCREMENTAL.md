@@ -81,3 +81,22 @@ Its edit loop took 7.58 seconds with method predictions versus 22.00 seconds
 with full emission. It excludes process startup, controls, block probes,
 downstream test compilation and test execution. Those measurements cannot
 be substituted into the installed-tool comparison.
+
+## Installed compiler comparison
+
+Dispatch the incremental workflow with `compiler_audit=true` and
+`compact_build=true` for one diagnostic pair. This enables the local SDK
+host. Each production request runs through the SDK and then through an
+incremental Roslyn compilation in the same disposable process. The latter
+replaces changed source trees, reruns generators and analyzers with captured
+configuration, and emits the assembly to a discard stream and the reference
+to memory. It checks distinct error IDs and successful reference bytes.
+The SDK provides the actual build outputs and diagnostics. The comparison
+does not check diagnostic locations, PDBs or implementation assembly bytes.
+
+The harness requires 260 comparisons (241 isolated edits and repairs plus
+19 compatibility probes). The nine downstream compilations use the normal
+SDK host. A failed comparison disables the client and disqualifies the run.
+The recorded comparison time includes initialization and reference checks
+and overlaps the compiler-client phase. Running both compilers changes the
+process memory and timing, so this mode is excluded from release measurements.
