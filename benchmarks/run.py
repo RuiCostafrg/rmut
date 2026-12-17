@@ -441,15 +441,16 @@ def request_costs(log, elapsed):
             "requests": rows, "other_seconds": round(max(0, other), 4)}
 
 
-def emission_costs(log, expected):
+def emission_costs(log, expected, downstream=0):
     metrics = {}
     for phase, calls, total, p50, p95 in re.findall(
-            r"^Roslyn (inputs|generators|analyzers|emission): (\d+) calls, (\d+\.\d+) ms total, "
+            r"^Roslyn (inputs|generators|analyzers|emission|downstream client): (\d+) calls, (\d+\.\d+) ms total, "
             r"(\d+\.\d+) ms p50, (\d+\.\d+) ms p95\.$", log, re.M):
-        if phase in metrics or int(calls) != expected or not float(p50) <= float(p95) <= float(total):
+        count = downstream if phase == "downstream client" else expected
+        if not count or phase in metrics or int(calls) != count or not float(p50) <= float(p95) <= float(total):
             raise ValueError(f"Inconsistent Roslyn timings for {phase}")
         metrics[phase] = {"calls": int(calls), "total_ms": float(total), "p50_ms": float(p50), "p95_ms": float(p95)}
-    if len(metrics) != 4:
+    if len(metrics) != 4 + bool(downstream):
         raise ValueError("Missing Roslyn phase timings")
     return metrics
 
@@ -472,15 +473,18 @@ def verify_memory_edits(log, production, downstream):
     expected = sum(a == b and a != "disk" for a, b in zip(phases, phases[1:]))
     edits = calls("in-memory classification")
     attached = re.findall(r"^Roslyn attached analyzer requests: (\d+)$", log, re.M)
-    if attached != [str(edits)]:
+    if attached != [str(production)]:
         raise ValueError("Expected attached analyzers for every in-memory edit")
+    materialized = calls("materialized classification")
+    if materialized != downstream:
+        raise ValueError("Expected materialized production outputs for every downstream check")
     retained = calls("retained memory plan")
     if (len(phases) != production or phases.count("disk") != downstream
             or edits != production - downstream or retained != expected
             or calls("snapshot reset") != production
             or calls("verified compile reset") + retained + 1 != production):
         raise ValueError("Incomplete in-memory production classifications or workspace checks")
-    return {"edits": edits, "retained": retained}
+    return {"edits": edits, "materialized": materialized, "retained": retained}
 
 
 def verify_snapshot_route(log, expected_downstream=0, expected_reuse=0):
@@ -580,7 +584,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
                         if emissions:
-                            result["roslyn_costs"] = emission_costs(log, emissions + rejections)
+                            result["roslyn_costs"] = emission_costs(
+                                log, emissions + rejections, result["persistent_compilations"] - emissions - rejections)
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":

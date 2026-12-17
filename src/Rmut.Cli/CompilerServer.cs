@@ -96,22 +96,26 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public int IncrementalEmissions { get; private set; }
     private readonly List<EmissionTiming> timings = [];
 
+    private readonly List<double> downstreamMs = [];
+
     public IEnumerable<string> EmissionMetrics()
     {
         if (timings.Count == 0) yield break;
-        string Summary(string phase, Func<EmissionTiming, double> read)
+        static string Summary(string phase, IEnumerable<double> samples)
         {
-            var values = timings.Select(read).Order().ToArray();
+            var values = samples.Order().ToArray();
             var median = values[(values.Length - 1) / 2];
             var p95 = values[(int)Math.Ceiling(values.Length * .95) - 1];
             return FormattableString.Invariant($"Roslyn {phase}: {values.Length} calls, {values.Sum():F2} ms total, {median:F2} ms p50, {p95:F2} ms p95.");
         }
+        if (downstreamMs.Count > 0)
+            yield return Summary("downstream client", downstreamMs);
         var attached = timings.Count(t => t.Attached);
         if (attached > 0) yield return $"Roslyn attached analyzer requests: {attached}";
-        yield return Summary("inputs", t => t.InputMs);
-        yield return Summary("generators", t => t.GeneratorMs);
-        yield return Summary("analyzers", t => t.AnalyzerMs);
-        yield return Summary("emission", t => t.EmitMs);
+        yield return Summary("inputs", timings.Select(t => t.InputMs));
+        yield return Summary("generators", timings.Select(t => t.GeneratorMs));
+        yield return Summary("analyzers", timings.Select(t => t.AnalyzerMs));
+        yield return Summary("emission", timings.Select(t => t.EmitMs));
     }
 
     public int AuditedResponses { get; private set; }
@@ -167,8 +171,11 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), pipe, LocalHost);
             var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
+            if (!production)
+                downstreamMs.Add(System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds);
             if (result.IncrementalEmission)
             {
                 if (result.Timing is { } timing) timings.Add(timing);

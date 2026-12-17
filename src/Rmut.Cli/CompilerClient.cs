@@ -62,7 +62,7 @@ internal sealed class CompilerClient : IDisposable
         }
     }
 
-    internal sealed record Edit(string Path, string Content);
+    internal sealed record Edit(string Path, string Content, bool WriteOutputs = false);
     private sealed record Request(string Directory, string[] Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null);
 
     internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false, Edit? edit = null)

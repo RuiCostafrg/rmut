@@ -214,7 +214,7 @@ internal sealed class IncrementalCompiler
         }
         if (!success || errors.Length != 0 || assembly.Length == 0 || reference.Length == 0)
             return null;
-        if (edit is not null)
+        if (edit is { WriteOutputs: false })
             return new ProcessResult(0, "", "") { Timing = timing, IncrementalEmission = true, InMemoryReference = reference };
         File.WriteAllBytes(output, assembly.ToArray());
         File.WriteAllBytes(command.OutputRefFilePath!, reference);

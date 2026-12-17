@@ -661,7 +661,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
             var source = workspace.Map(originals[index]);
-            if (memoryPlan is null)
+            // Downstream verification writes files and always requires a disk reset.
+            var materialize = compileOnly && checkDownstream && compiler?.SupportsMemoryEdits == true &&
+                snapshot.Compilation?.Downstream is not null;
+            var submitEdit = memoryPlan.HasValue || materialize;
+            if (!submitEdit)
                 await File.WriteAllTextAsync(source, mutatedSource, cancellation);
             // A closure-removing repair needs the downstream project if its reference changes.
             if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
@@ -671,7 +675,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 var responses = compiler.ClientResponses;
                 var (classification, verifiedReference, reusedReference) = await compilation.ClassifyAsync(
                     compiler, source, timeout, cancellation, forProbe, checkDownstream,
-                    memoryPlan.HasValue ? mutatedSource : null);
+                    submitEdit ? mutatedSource : null);
                 if (compiler.ClientResponses > responses)
                     RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
@@ -679,6 +683,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     snapshot.MarkCompilerComplete(memoryPlan);
                     if (memoryPlan.HasValue)
                         RecordPhase("in-memory classification", replayStarted);
+                    else if (materialize)
+                        RecordPhase("materialized classification", replayStarted);
                     if (forProbe)
                     {
                         RecordPhase("verified block probe replay", replayStarted);
@@ -718,7 +724,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     return null;
                 await File.WriteAllTextAsync(source, mutatedSource, cancellation);
             }
-            else if (memoryPlan.HasValue)
+            else if (submitEdit)
             {
                 // A failed guard must never build the unedited disk source.
                 return null;

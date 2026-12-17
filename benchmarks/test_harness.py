@@ -37,6 +37,11 @@ class SnapshotRouteTests(unittest.TestCase):
         log = "".join(f"Roslyn {phase}: 260 calls, 123.00 ms total, 0.30 ms p50, 0.90 ms p95.\n"
                       for phase in ("inputs", "generators", "analyzers", "emission"))
         self.assertEqual(emission_costs(log, 260)["emission"]["p95_ms"], .9)
+        downstream = "Roslyn downstream client: 9 calls, 123.00 ms total, 0.30 ms p50, 0.90 ms p95.\n"
+        self.assertEqual(emission_costs(log + downstream, 260, 9)["downstream client"]["calls"], 9)
+        for bad in (log, log + downstream * 2, log + downstream.replace("9 calls", "11 calls")):
+            with self.assertRaises(ValueError):
+                emission_costs(bad, 260, 9)
         for bad in (log * 2, log.replace("inputs", "unknown"), log.replace("260", "195", 1),
                     log.replace("0.90", "0.12"), log.replace("123.00", "0.10")):
             with self.assertRaises(ValueError):
@@ -179,16 +184,17 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
         disk = "Fresh compile-only classification recompiled tests against the changed reference.\n"
         probe = "Mixed binary probe src/Example.cs [123]: Passed\n"
         log = (probe + ordinary * 2 + disk + ordinary + probe * 2 +
-               """Roslyn attached analyzer requests: 6
+               """Roslyn attached analyzer requests: 7
+Incremental phase materialized classification: 1 calls, 3 elapsed seconds.
 Incremental phase in-memory classification: 6 calls, 10 elapsed seconds.
 Incremental phase retained memory plan: 2 calls, 1 elapsed seconds.
 Incremental phase snapshot reset: 7 calls, 2 elapsed seconds.
 Incremental phase verified compile reset: 4 calls, 1 elapsed seconds.
 """)
-        self.assertEqual(verify_memory_edits(log, 7, 1), {"edits": 6, "retained": 2})
-        for bad in (log + log, "", log.replace("requests: 6", "requests: 5"),
-                    log.replace("requests: 6", "requests: 6\nRoslyn attached analyzer requests: 6"),
-                    log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),
+        self.assertEqual(verify_memory_edits(log, 7, 1), {"edits": 6, "materialized": 1, "retained": 2})
+        for bad in (log + log, "", log.replace("requests: 7", "requests: 5"),
+                    log.replace("requests: 7", "requests: 7\nRoslyn attached analyzer requests: 7"),
+                    log.replace("1 calls", "2 calls"), log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),
                     log.replace("2 calls", "3 calls").replace("4 calls", "3 calls"),
                     log.replace("4 calls", "3 calls"), log.replace(disk, ordinary),
                     log.replace(probe, "", 1), log.replace(ordinary + probe, probe + ordinary)):

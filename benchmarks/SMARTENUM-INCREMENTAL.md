@@ -265,3 +265,35 @@ For these requests the emission timer includes concurrent analyzer work.
 The analyzer timer measures setup and remaining wait, so compare the sum
 of the two timers with earlier runs. A lower analyzer timer alone cannot
 establish a performance improvement.
+
+### Attached analyzer measurement
+
+[Installed diagnostic pair on 14d288f](https://github.com/RuiCostafrg/rmut/actions/runs/50065878610)
+matched all 396 reported edits. The eight selected edits matched the
+fresh control and Stryker with three kills and five survivors. Each ran
+118 tests. The entire raw Rmut result matched the earlier incremental
+Rmut control. This comparison does not establish raw Stryker parity for
+unselected edits.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 48.545 | 20.692 | 2.346 | 0.50 |
+| CPU seconds | 85.480 | 31.274 | 2.733 | 0.80 |
+| Peak bytes | 429314048 | 375324672 | 1.144 | 0.80 |
+
+This single pair missed all three targets. The 269 compiler requests
+took 30.334 seconds inside the classification and probe timers. Of those,
+249 in-memory requests took 24.662 seconds. The 11 remaining production
+edits included nine downstream compilations and two verified reference
+matches. Even eliminating the entire compiler request time would leave
+18.211 seconds against a 10.346 second budget on this run.
+
+### Reusing the production plan for changed references
+
+The next memory-edits trial submits all 260 edits through the immutable
+production plans. The 11 repairs needing downstream checks still cross a
+verified workspace reset boundary. They emit both assemblies to disk and
+expose the edited source before downstream validation. The benchmark
+checks these counts separately and records total, median and p95 time
+inside the downstream client requests. This timer excludes production
+emission and is nested in the existing replay timer.

@@ -204,9 +204,8 @@ internal sealed class CompilerReplay : IDisposable
             if (!Sources.Contains(source))
                 return (null, null, false);
 
-            if (content is not null)
+            if (content is not null && !checkDownstream)
             {
-                if (checkDownstream) return (null, null, false);
                 var memory = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
                     rejectFrameworkTypeConflicts, production: true, edit: new CompilerClient.Edit(source, content));
                 if (!memory.TimedOut && memory.IncrementalEmission)
@@ -220,15 +219,20 @@ internal sealed class CompilerReplay : IDisposable
                 return (null, null, false);
             }
             File.Delete(Reference);
+            var edit = content is null ? null : new CompilerClient.Edit(source, content, WriteOutputs: true);
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
-                rejectFrameworkTypeConflicts, production: true);
-            if (build.TimedOut)
+                rejectFrameworkTypeConflicts, production: true, edit: edit);
+            if (build.TimedOut || (edit is not null && !build.IncrementalEmission))
                 return (null, null, false);
 
             var emittedAssembly = File.Exists(Assembly);
             var emittedReference = File.Exists(Reference);
             if (build.ExitCode == 0 && emittedAssembly && emittedReference)
             {
+                // Seed the immutable compiler with pristine files, then expose the
+                // exact edit to downstream linked sources and generators.
+                if (content is not null)
+                    await File.WriteAllTextAsync(source, content, cancellation);
                 var current = File.ReadAllBytes(Reference);
                 if (BaselineReference.AsSpan().SequenceEqual(current))
                     return (new RunResult(Outcome.Passed), null, false);

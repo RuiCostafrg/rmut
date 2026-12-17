@@ -132,6 +132,17 @@ public sealed class CompilerClientTests
             Assert.Equal(-1, unknown.ExitCode);
             Assert.False(unknown.IncrementalEmission);
             Assert.Equal(originalApi, File.ReadAllBytes(api));
+            File.Delete(implementation);
+            File.Delete(api);
+            var materialized = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }",
+                    WriteOutputs: true));
+            Assert.True(materialized.IncrementalEmission);
+            Assert.Equal(0, materialized.ExitCode);
+            Assert.Null(materialized.InMemoryReference);
+            Assert.NotEmpty(File.ReadAllBytes(implementation));
+            Assert.Equal(good.InMemoryReference, File.ReadAllBytes(api));
+            Assert.Equal("class Other {}", File.ReadAllText(other));
             var changed = await client.CompileAsync(directory.FullName, [.. arguments, "/warnaserror+"], deadline.Token, emit: true);
             Assert.False(changed.IncrementalEmission);
             Assert.Equal(0, changed.ExitCode);
