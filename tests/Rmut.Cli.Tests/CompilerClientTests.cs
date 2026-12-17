@@ -93,6 +93,33 @@ public sealed class CompilerClientTests
                 Assert.Equal(0, control.ExitCode);
                 Assert.Equal(reference, File.ReadAllBytes(api));
             }
+            // Switch files after a rejection. The second edit depends on the
+            // original Example.Value and must never see the previous edit.
+            var other = Path.Combine(directory.FullName, "Other.cs");
+            File.WriteAllText(other, "class Other {}");
+            string[] inputs = [.. arguments, "Other.cs"];
+            var originalApi = File.ReadAllBytes(api);
+            var originalSource = File.ReadAllText(source);
+            var bad = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: new CompilerClient.Edit(source, "public class Example { public int Get() {} }"));
+            Assert.True(bad.IncrementalEmission);
+            Assert.Equal(1, bad.ExitCode);
+            Assert.Contains("CS0161", bad.Diagnostics);
+            Assert.Null(bad.InMemoryReference);
+            var good = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }"));
+            Assert.True(good.IncrementalEmission);
+            Assert.Equal(0, good.ExitCode);
+            Assert.NotEmpty(good.InMemoryReference!);
+            Assert.NotEqual(originalApi, good.InMemoryReference);
+            Assert.Equal(originalApi, File.ReadAllBytes(api));
+            Assert.Equal(originalSource, File.ReadAllText(source));
+            Assert.Equal("class Other {}", File.ReadAllText(other));
+            var unknown = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: new CompilerClient.Edit(Path.Combine(directory.FullName, "Unknown.cs"), "broken"));
+            Assert.Equal(-1, unknown.ExitCode);
+            Assert.False(unknown.IncrementalEmission);
+            Assert.Equal(originalApi, File.ReadAllBytes(api));
             var changed = await client.CompileAsync(directory.FullName, [.. arguments, "/warnaserror+"], deadline.Token, emit: true);
             Assert.False(changed.IncrementalEmission);
             Assert.Equal(0, changed.ExitCode);

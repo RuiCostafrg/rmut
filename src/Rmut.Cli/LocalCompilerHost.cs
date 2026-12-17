@@ -38,18 +38,22 @@ internal sealed class LocalCompilerHost
         output = completed.GetField("Output", Members)!;
     }
 
-    private readonly Dictionary<(string Directory, bool Strict), IncrementalCompiler> compilations = new();
+    private readonly Dictionary<(string Directory, bool Strict, bool InMemory), IncrementalCompiler> compilations = new();
 
-    public ProcessResult Compile(string directory, string[] arguments, bool audit = false, bool emit = false)
+    public ProcessResult Compile(string directory, string[] arguments, bool audit = false, bool emit = false, CompilerClient.Edit? edit = null)
     {
-        var key = (directory, arguments.Contains("/warnaserror+:0436"));
+        var key = (directory, arguments.Contains("/warnaserror+:0436"), edit is not null);
         if (emit && !audit && IncrementalCompiler.SupportsEmission(directory, arguments, compilerDirectory))
         {
             if (!compilations.TryGetValue(key, out var emitter))
                 compilations.Add(key, emitter = new IncrementalCompiler(directory, arguments));
-            if (emitter.TryEmit(arguments) is { } emitted)
+            if (emitter.TryEmit(arguments, edit) is { } emitted)
                 return emitted;
         }
+        // The disk tree deliberately has no edit. Only the parent can retry
+        // after restoring the workspace and materializing the mutated source.
+        if (edit is not null)
+            return new ProcessResult(-1, "", "Cannot compile an in-memory edit with this plan.");
         string[] command = ["/noconfig", .. arguments];
         var input = request.Invoke([Guid.NewGuid().ToString(), "C#", directory, Path.GetTempPath(),
             Environment.GetEnvironmentVariable("LIB"), command]);

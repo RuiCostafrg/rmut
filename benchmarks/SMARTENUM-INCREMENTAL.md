@@ -126,3 +126,21 @@ individual compilations and ten probes), 65 source rejections (56 individual
 edits and nine rejected probes) and nine conventional downstream builds.
 Two more downstream references must match previously verified bytes. A
 missing or unexpected count disqualifies the benchmark.
+
+## In-memory source edits
+
+Use `memory_edits=true` with `compact_build=true` to enable incremental
+emission and send isolated edits to the compiler client as source text.
+Each request replaces one tree in the unedited compilation. The client
+emits to memory and returns the reference bytes or source diagnostics.
+The parent validates each successful reference against the baseline. An
+unsupported edit or unexpected reference requires a disk retry with the edit
+applied. The SDK must never compile the unchanged disk file as a fallback.
+
+Of 260 production requests, 249 should use this route. The eleven repairs
+that can change closure metadata still use the disk workspace. The first
+probe and first ordinary edit initialize separate plans. Returning from each
+repair requires verification of the private tree. That leaves 236 consecutive
+read-only requests, 23 verified disk resets and one initial workspace copy.
+Every request still checks the original input fingerprint, restore graph
+and package files. These counts apply to the pinned SmartEnum edit only.

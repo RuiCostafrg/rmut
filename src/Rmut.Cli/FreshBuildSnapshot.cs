@@ -91,20 +91,38 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
 
     private CompileReset? compileReset;
     private bool previousWasCompiler;
+    internal enum MemoryPlan { Classification, Probe }
+    private MemoryPlan? previousMemoryPlan;
     private bool resetUnsupported;
 
     public bool UsedVerifiedReset { get; private set; }
 
-    public void MarkCompilerComplete() => previousWasCompiler = true;
+    public bool UsedMemoryPlan { get; private set; }
 
-    public bool Reset(string root, CancellationToken cancellation, bool compileOnly = false)
+    public void MarkCompilerComplete(MemoryPlan? memoryPlan = null)
+    {
+        previousWasCompiler = true;
+        previousMemoryPlan = memoryPlan;
+    }
+
+    // Only the same immutable Roslyn plan may bypass restoring files. Any
+    // request that could write to the workspace still verifies the whole tree.
+    public bool Reset(string root, CancellationToken cancellation, bool compileOnly = false, MemoryPlan? memoryPlan = null)
     {
         UsedVerifiedReset = false;
+        UsedMemoryPlan = false;
+        var retain = compileOnly && memoryPlan.HasValue && memoryPlan == previousMemoryPlan;
+        previousMemoryPlan = null;
         if (!inputHash.AsSpan().SequenceEqual(Fingerprint(root, cancellation)))
             return false;
 
         var eligible = previousWasCompiler && compileOnly && OperatingSystem.IsLinux() && !resetUnsupported;
         previousWasCompiler = false;
+        if (eligible && retain)
+        {
+            UsedMemoryPlan = true;
+            return true;
+        }
         if (eligible)
         {
             try

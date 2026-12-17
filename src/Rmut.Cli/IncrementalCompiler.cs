@@ -120,17 +120,29 @@ internal sealed class IncrementalCompiler
         return true;
     }
 
-    private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated) Emit(string[] current, Stream assembly)
+    private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated) Emit(string[] current, Stream assembly, CompilerClient.Edit? edit = null)
     {
         if (!arguments.SequenceEqual(current))
             throw new InvalidDataException("Compiler audit arguments changed.");
-        foreach (var tree in compilation.SyntaxTrees)
+        var input = compilation;
+        if (edit is not null)
         {
-            var text = Read(tree.FilePath);
-            if (!tree.GetText().ContentEquals(text))
-                compilation = compilation.ReplaceSyntaxTree(tree, tree.WithChangedText(text));
+            // Always branch from the untouched project. A prior edit must not
+            // affect another method or file in this request.
+            var tree = input.SyntaxTrees.Single(t => t.FilePath == edit.Path);
+            input = input.ReplaceSyntaxTree(tree, tree.WithChangedText(SourceText.From(edit.Content, Encoding.UTF8)));
         }
-        driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var updated, out var messages);
+        else
+        {
+            foreach (var tree in compilation.SyntaxTrees)
+            {
+                var text = Read(tree.FilePath);
+                if (!tree.GetText().ContentEquals(text))
+                    input = input.ReplaceSyntaxTree(tree, tree.WithChangedText(text));
+            }
+            compilation = input;
+        }
+        driver = driver.RunGeneratorsAndUpdateCompilation(input, out var updated, out var messages);
         var reports = analyzers.IsEmpty ? ImmutableArray<Diagnostic>.Empty :
             updated.WithAnalyzers(analyzers, options).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
         using var reference = new MemoryStream();
@@ -143,15 +155,17 @@ internal sealed class IncrementalCompiler
         return (errors, reference.ToArray(), emitted.Success, updated.SyntaxTrees.Count() != compilation.SyntaxTrees.Length);
     }
 
-    public ProcessResult? TryEmit(string[] current)
+    public ProcessResult? TryEmit(string[] current, CompilerClient.Edit? edit = null)
     {
         if (!arguments.SequenceEqual(current) ||
             configFiles.Any(file => File.ReadAllText(file.Path) != file.Text)) return null;
         using var assembly = new MemoryStream();
-        var (errors, reference, success, generated) = Emit(current, assembly);
+        if (edit is not null && !compilation.SyntaxTrees.Any(t => t.FilePath == edit.Path))
+            return null;
+        var (errors, reference, success, generated) = Emit(current, assembly, edit);
         if (generated) return null;
         var output = Path.Combine(command.OutputDirectory!, command.OutputFileName!);
-        if (!success && errors.Length > 0 && !File.Exists(output) && !File.Exists(command.OutputRefFilePath) &&
+        if (!success && errors.Length > 0 && (edit is not null || (!File.Exists(output) && !File.Exists(command.OutputRefFilePath))) &&
             errors.All(d => d.Severity == DiagnosticSeverity.Error && d.Location.IsInSource &&
                 d.Id.StartsWith("CS", StringComparison.Ordinal) && d.Id is not ("CS8784" or "CS8785")))
         {
@@ -162,6 +176,8 @@ internal sealed class IncrementalCompiler
         }
         if (!success || errors.Length != 0 || assembly.Length == 0 || reference.Length == 0)
             return null;
+        if (edit is not null)
+            return new ProcessResult(0, "", "") { IncrementalEmission = true, InMemoryReference = reference };
         File.WriteAllBytes(output, assembly.ToArray());
         File.WriteAllBytes(command.OutputRefFilePath!, reference);
         return new ProcessResult(0, "", "") { IncrementalEmission = true };

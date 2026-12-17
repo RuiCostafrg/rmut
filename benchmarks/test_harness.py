@@ -9,7 +9,7 @@ from unittest.mock import patch
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, invoke, outcome_agreement, raw_control_differential, since_projection,
-                 summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
+                 summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
@@ -126,6 +126,18 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
                         self.assertNotIn("error", result)
                     else:
                         self.assertIn("warning-only analyzer", result["error"])
+
+    def test_memory_edits_require_eligible_cases_and_resets_at_boundaries(self):
+        log = """Incremental phase in-memory classification: 249 calls, 10 elapsed seconds.
+Incremental phase retained memory plan: 236 calls, 1 elapsed seconds.
+Incremental phase snapshot reset: 260 calls, 2 elapsed seconds.
+Incremental phase verified compile reset: 23 calls, 1 elapsed seconds.
+"""
+        self.assertEqual(verify_memory_edits(log, 260, 11), {"edits": 249, "retained": 236})
+        for bad in (log + log, "", log.replace("249", "248"), log.replace("260", "261"),
+                    log.replace("236", "237").replace("23 calls", "22 calls"), log.replace("23 calls", "22 calls")):
+            with self.subTest(log=bad), self.assertRaises(ValueError):
+                verify_memory_edits(bad, 260, 11)
 
     def test_requires_capture_and_complete_replay_counts(self):
         log = """Fresh snapshot used output paths captured during compilation.

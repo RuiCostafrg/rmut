@@ -6,6 +6,35 @@ namespace Rmut.Cli.Tests;
 public sealed class CompileResetTests
 {
     [Fact]
+    public void ReadOnlyRequestsRetainOnlyTheSamePlanAndRestoreBeforeWrites()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        using var tree = new Fixture();
+        var original = tree.Original.FullName;
+        using var snapshot = new FreshBuildSnapshot(tree.Copy, new Workspace(original, default, true),
+            FreshBuildSnapshot.Fingerprint(original, default), tree.Output, tree.Output, [], []);
+        const FreshBuildSnapshot.MemoryPlan plan = FreshBuildSnapshot.MemoryPlan.Classification;
+        Assert.True(snapshot.Reset(original, default, true, plan));
+        Assert.False(snapshot.UsedMemoryPlan);
+        snapshot.MarkCompilerComplete(plan);
+        Assert.True(snapshot.Reset(original, default, true, plan));
+        Assert.True(snapshot.UsedMemoryPlan);
+        snapshot.MarkCompilerComplete(plan);
+        Assert.True(snapshot.Reset(original, default, true, FreshBuildSnapshot.MemoryPlan.Probe));
+        Assert.False(snapshot.UsedMemoryPlan);
+        Assert.True(snapshot.UsedVerifiedReset);
+        snapshot.MarkCompilerComplete(FreshBuildSnapshot.MemoryPlan.Probe);
+        File.WriteAllText(tree.Source, "mutant");
+        Assert.True(snapshot.Reset(original, default, true));
+        Assert.False(snapshot.UsedMemoryPlan);
+        Assert.Equal("source", File.ReadAllText(tree.Source));
+        snapshot.MarkCompilerComplete(plan);
+        File.WriteAllText(Path.Combine(original, "Code.cs"), "edited");
+        Assert.False(snapshot.Reset(original, default, true, plan));
+        Assert.False(snapshot.UsedMemoryPlan);
+    }
+
+    [Fact]
     public void DirectTestInputsPreventReferenceOnlyReuse()
     {
         var root = Path.GetTempPath();

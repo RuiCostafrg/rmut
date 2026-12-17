@@ -88,6 +88,10 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
     public bool LocalHost { get; private set; }
+    public bool SupportsMemoryEdits => LocalHost && !disableClient &&
+        Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1" &&
+        Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1" &&
+        Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") != "1";
     public int IncrementalRejections { get; private set; }
     public int IncrementalEmissions { get; private set; }
     public int AuditedResponses { get; private set; }
@@ -129,8 +133,10 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     // Fresh classifications run serially and never share this stream with switched builds.
     public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
-        string[] arguments, bool rejectFrameworkTypeConflicts, bool production = false)
+        string[] arguments, bool rejectFrameworkTypeConflicts, bool production = false, CompilerClient.Edit? edit = null)
     {
+        if (edit is not null && (!production || !SupportsMemoryEdits))
+            return new ProcessResult(-1, "", "In-memory compilation is unavailable.");
         if (!OperatingSystem.IsLinux() || disableClient)
             return await ReplayAsync(directory, timeout, cancellation, arguments, rejectFrameworkTypeConflicts);
 
@@ -142,7 +148,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
             var result = await client.CompileAsync(directory,
-                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit);
+                rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
             if (result.IncrementalEmission)
             {
                 if (result.ExitCode == 0) IncrementalEmissions++;

@@ -5,6 +5,7 @@ namespace Rmut.Cli;
 
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {
+    public byte[]? InMemoryReference { get; init; }
     public bool IncrementalEmission { get; init; }
     public double? AuditSeconds { get; init; }
     public string Diagnostics => string.Join(Environment.NewLine,

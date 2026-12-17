@@ -616,7 +616,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var privateTest = workspace.Map(testProject);
             var compiler = freshCompilerServer;
             var resetStarted = Stopwatch.GetTimestamp();
-            var reset = snapshot.Reset(root, cancellation, compileOnly);
+            FreshBuildSnapshot.MemoryPlan? memoryPlan = compileOnly && !checkDownstream && compiler?.SupportsMemoryEdits == true &&
+                snapshot.Compilation is not null
+                ? forProbe ? FreshBuildSnapshot.MemoryPlan.Probe : FreshBuildSnapshot.MemoryPlan.Classification
+                : null;
+            var reset = snapshot.Reset(root, cancellation, compileOnly, memoryPlan);
+            if (snapshot.UsedMemoryPlan)
+                RecordPhase("retained memory plan", resetStarted);
             RecordPhase("snapshot reset", resetStarted);
             if (snapshot.UsedVerifiedReset)
                 RecordPhase("verified compile reset", resetStarted);
@@ -644,7 +650,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
             var source = workspace.Map(originals[index]);
-            await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            if (memoryPlan is null)
+                await File.WriteAllTextAsync(source, mutatedSource, cancellation);
             // A closure-removing repair needs the downstream project if its reference changes.
             if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
                 (!checkDownstream || compilation.Downstream is not null) && snapshot.DependenciesMatch())
@@ -652,12 +659,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 var replayStarted = Stopwatch.GetTimestamp();
                 var responses = compiler.ClientResponses;
                 var (classification, verifiedReference, reusedReference) = await compilation.ClassifyAsync(
-                    compiler, source, timeout, cancellation, forProbe, checkDownstream);
+                    compiler, source, timeout, cancellation, forProbe, checkDownstream,
+                    memoryPlan.HasValue ? mutatedSource : null);
                 if (compiler.ClientResponses > responses)
                     RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
-                    snapshot.MarkCompilerComplete();
+                    snapshot.MarkCompilerComplete(memoryPlan);
+                    if (memoryPlan.HasValue)
+                        RecordPhase("in-memory classification", replayStarted);
                     if (forProbe)
                     {
                         RecordPhase("verified block probe replay", replayStarted);
@@ -696,6 +706,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (!reset)
                     return null;
                 await File.WriteAllTextAsync(source, mutatedSource, cancellation);
+            }
+            else if (memoryPlan.HasValue)
+            {
+                // A failed guard must never build the unedited disk source.
+                return null;
             }
 
             // Ambiguous probes use the original strict build in a pristine workspace.

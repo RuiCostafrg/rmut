@@ -62,11 +62,12 @@ internal sealed class CompilerClient : IDisposable
         }
     }
 
-    private sealed record Request(string Directory, string[] Arguments, bool Audit = false, bool Emit = false);
+    internal sealed record Edit(string Path, string Content);
+    private sealed record Request(string Directory, string[] Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null);
 
-    internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false)
+    internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false, Edit? edit = null)
     {
-        var request = JsonSerializer.Serialize(new Request(directory, arguments, audit, emit));
+        var request = JsonSerializer.Serialize(new Request(directory, arguments, audit, emit, edit));
         await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
         var response = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException();
         return JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
@@ -96,7 +97,9 @@ internal sealed class CompilerClient : IDisposable
             Directory.SetCurrentDirectory(request.Directory);
             ProcessResult result;
             if (local is not null)
-                result = local.Compile(request.Directory, request.Arguments, request.Audit, request.Emit);
+                result = local.Compile(request.Directory, request.Arguments, request.Audit, request.Emit, request.Edit);
+            else if (request.Edit is not null)
+                throw new InvalidDataException("A source edit requires an incremental compiler.");
             else
             {
                 string[] arguments = [$"/shared:{pipe}", "/noconfig", .. request.Arguments];

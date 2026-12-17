@@ -199,11 +199,26 @@ internal sealed class CompilerReplay : IDisposable
         internal void RememberVerifiedReference(byte[] reference) => verifiedReference = reference;
 
         public async Task<(RunResult? Result, byte[]? VerifiedReference, bool ReusedReference)> ClassifyAsync(CompilerServer server, string source, TimeSpan timeout,
-            CancellationToken cancellation, bool rejectFrameworkTypeConflicts, bool checkDownstream)
+            CancellationToken cancellation, bool rejectFrameworkTypeConflicts, bool checkDownstream, string? content = null)
         {
             if (!Sources.Contains(source))
                 return (null, null, false);
 
+            if (content is not null)
+            {
+                if (checkDownstream) return (null, null, false);
+                var memory = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
+                    rejectFrameworkTypeConflicts, production: true, edit: new CompilerClient.Edit(source, content));
+                if (!memory.TimedOut && memory.IncrementalEmission)
+                {
+                    if (memory.ExitCode == 0 && memory.InMemoryReference is { Length: > 0 } bytes &&
+                        BaselineReference.AsSpan().SequenceEqual(bytes))
+                        return (new RunResult(Outcome.Passed), null, false);
+                    if (memory.ExitCode == 1 && memory.InMemoryReference is null && ReportsSourceErrors(memory.Diagnostics, source))
+                        return (new RunResult(Outcome.BuildFailed, memory.Diagnostics), null, false);
+                }
+                return (null, null, false);
+            }
             File.Delete(Reference);
             var build = await server.ClassifyAsync(Directory, timeout, cancellation, Arguments,
                 rejectFrameworkTypeConflicts, production: true);

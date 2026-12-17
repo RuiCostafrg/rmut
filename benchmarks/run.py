@@ -413,6 +413,24 @@ def verify_baseline_seed(log, scoped):
     return scoped
 
 
+def verify_memory_edits(log, production, downstream):
+    def calls(phase):
+        counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
+        if len(counts) != 1:
+            raise ValueError(f"Expected a single {phase} count")
+        return int(counts[0])
+
+    # The first probe, the first normal edit and each return from a
+    # downstream repair must get a freshly verified workspace.
+    edits = calls("in-memory classification")
+    retained = calls("retained memory plan")
+    if (edits != production - downstream or retained != edits - downstream - 2
+            or calls("snapshot reset") != production
+            or calls("verified compile reset") + retained + 1 != production):
+        raise ValueError("Incomplete in-memory production classifications or workspace checks")
+    return {"edits": edits, "retained": retained}
+
+
 def verify_snapshot_route(log, expected_downstream=0, expected_reuse=0):
     if log.splitlines().count("Fresh snapshot used output paths captured during compilation.") != 1:
         raise ValueError("Expected output paths from a single snapshot build")
@@ -510,6 +528,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             log, result["persistent_compilations"], emissions, rejections)
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
+                        if ENV.get("RMUT_MEMORY_EDITS") == "1":
+                            result["memory_edits"] = verify_memory_edits(
+                                log, spec["expected_production_compiles"], spec["expected_downstream_replays"])
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:
@@ -649,6 +670,8 @@ def main():
             args.measure or args.pair_index is not None or args.scenario != "incremental"
             or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
         parser.error("Compiler auditing requires a standalone SmartEnum incremental local host comparison")
+    if ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_INCREMENTAL_EMIT") != "1":
+        parser.error("In-memory edits require incremental emission")
     if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" and (
             ENV.get("RMUT_COMPILER_AUDIT") == "1" or args.scenario != "incremental"
             or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
@@ -716,6 +739,7 @@ def main():
         "memory_profile": args.memory_profile,
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
+        "memory_edits": ENV.get("RMUT_MEMORY_EDITS") == "1",
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
         "tool_payload_sha256": {
             "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
