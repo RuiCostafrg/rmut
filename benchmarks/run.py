@@ -466,6 +466,15 @@ def verify_compiler_shutdown(log, profile=None, *, direct_xunit=False):
     return result
 
 
+def verify_prefix_rejection(log):
+    lines = log.splitlines()
+    if (lines.count("Changed input prefix rejected cached outcomes before dependency hashing.") != 1
+            or [line for line in lines if line.startswith("Outcome cache:")] != ["Outcome cache: invalidated."]
+            or "Outcome cache hit." in lines):
+        raise ValueError("Expected early invalidation without outcome reuse")
+    return True
+
+
 def verify_baseline_mode(log, mode):
     if (re.findall(r"^Baseline build mode: (.+)$", log, re.M) != [mode]
             or (mode == "Default" and "Incremental phase separate restore:" in log)):
@@ -720,6 +729,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
                             profile = (json.loads((directory / "process-intervals.json").read_text())
                                        if getattr(args, "memory_profile", False) else None)
+                            result["prefix_rejection"] = verify_prefix_rejection(log)
                             result["direct_xunit_control"] = verify_direct_xunit_control(log)
                             result["compiler_shutdown"] = verify_compiler_shutdown(log, profile, direct_xunit=True)
                             result["classifications_before_batches"] = selected_batch_positions(

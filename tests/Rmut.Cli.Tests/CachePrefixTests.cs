@@ -1,0 +1,73 @@
+using Rmut.Cli;
+using Xunit;
+
+namespace Rmut.Cli.Tests;
+
+public sealed class CachePrefixTests
+{
+    [Fact]
+    public async Task ChangedWorkspaceRejectsWithoutPublishingAndMatchingPrefixStillChecksSdk()
+    {
+        var temp = Directory.CreateTempSubdirectory("rmut-prefix-");
+        try
+        {
+            string FileAt(string relative, string data = "")
+            {
+                var path = Path.Combine(temp.FullName, relative);
+                Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+                File.WriteAllText(path, data);
+                return path;
+            }
+            var root = temp.CreateSubdirectory("input").FullName;
+            var project = FileAt("input/Subject.csproj");
+            var tests = FileAt("input/Tests.csproj");
+            var source = FileAt("input/Subject.cs", "original");
+            var manifest = FileAt("manifest.json", """{"complete":true,"externalInputs":[]}""");
+            var cachePath = Path.Combine(temp.FullName, "cache");
+            var dotnet = FileAt(OperatingSystem.IsWindows() ? "sdk/dotnet.exe" : "sdk/dotnet");
+            foreach (var name in new[] { "host", "shared", "packs" }) temp.CreateSubdirectory("sdk/" + name);
+            var sdk = temp.CreateSubdirectory("sdk/sdk/10/Sdks").FullName;
+            var assets = FileAt("input/obj/assets.json", """
+                {"project":{"restore":{"projectPath":"Tests.csproj"}},"packageFolders":{},
+                 "libraries":{"Subject":{"type":"project","path":"Subject.csproj"}},
+                 "targets":{"net10.0":{"Subject":{"compile":{"a":{}},"runtime":{"a":{}}}}}}
+                """.Replace("\"Tests.csproj\"", System.Text.Json.JsonSerializer.Serialize(tests)));
+            var target = FileAt("input/bin/Tests.dll");
+            var production = FileAt("input/bin/Subject.dll");
+            var evaluation = new CompilerReplay.Evaluation(new("", "", "", "", []), sdk, assets, target, production);
+            async Task<OutcomeCache> Load()
+            {
+                var cache = OutcomeCache.Open(new(cachePath, manifest), root, project, tests, "trial")!;
+                using var snapshot = new Workspace(root, default);
+                await cache.LoadAsync(snapshot.Root, root, tests, project, target, TimeSpan.FromSeconds(5),
+                    default, evaluation, rejectChangedInputs: true);
+                return cache;
+            }
+
+            var seed = await Load();
+            var report = new RunReport(new(Outcome.Passed), []);
+            seed.Remember("edit", new(Outcome.Passed));
+            seed.Save(report, default);
+            var bytes = File.ReadAllBytes(cachePath);
+            Assert.Equal(Outcome.Passed, (await Load()).Find("edit")?.Outcome);
+            File.WriteAllText(dotnet, "changed SDK");
+            var dependency = await Load();
+            Assert.True(dependency.SnapshotInvalidated);
+            Assert.False(dependency.RejectedBeforeDependencies);
+            Assert.Null(dependency.Find("edit"));
+            File.Delete(dotnet);
+            File.WriteAllText(source, "changed");
+            var changed = await Load();
+            Assert.True(changed.RejectedBeforeDependencies);
+            Assert.False(changed.InputsVerified);
+            Assert.Null(changed.Find("edit"));
+            changed.Remember("edit", new(Outcome.TestFailed));
+            changed.Save(report, default);
+            Assert.Equal(bytes, File.ReadAllBytes(cachePath));
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
+    }
+}

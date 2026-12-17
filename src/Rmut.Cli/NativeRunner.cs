@@ -103,7 +103,12 @@ internal static class NativeRunner
                         session.RecordPhase("baseline request", baselineStarted);
                         if (session.UsedBaselineBuildMode is { } buildMode)
                             log($"Baseline build mode: {buildMode}");
-                        if (session.OutcomeCache is { InputsVerified: true } cache)
+                        if (session.OutcomeCache is { RejectedBeforeDependencies: true })
+                        {
+                            log("Outcome cache: invalidated.");
+                            log("Changed input prefix rejected cached outcomes before dependency hashing.");
+                        }
+                        else if (session.OutcomeCache is { InputsVerified: true } cache)
                             log(cache.SnapshotMatched ? "Outcome cache: matched." :
                                 cache.SnapshotInvalidated ? "Outcome cache: invalidated." :
                                 cache.SnapshotPresent ? "Outcome cache: unreadable." : "Outcome cache: empty.");

@@ -9,7 +9,7 @@ namespace Rmut.Cli;
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -25,6 +25,8 @@ internal sealed class OutcomeCache
     private Entry? previous;
     private bool reused;
     private string? fingerprint;
+    private string? inputPrefix;
+    public bool RejectedBeforeDependencies { get; private set; }
     private string[] dependencies = [];
     private string restoreGraph = "";
 
@@ -51,7 +53,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation, CompilerReplay.Evaluation? captured = null)
+        CancellationToken cancellation, CompilerReplay.Evaluation? captured = null, bool rejectChangedInputs = false)
     {
         try
         {
@@ -112,34 +114,48 @@ internal sealed class OutcomeCache
                 Path.Combine(install.FullName, "packs"), Directory.GetParent(sdkPath)!.FullName,
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
-            var current = Fingerprint(snapshot, cancellation);
+            var entry = ReadEntry();
+            var expected = rejectChangedInputs && entry?.InputPrefix is { Length: 64 } prefix ? prefix : null;
+            var current = Fingerprint(snapshot, cancellation, out inputPrefix, expected);
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
+            if (current is null)
+            {
+                // A prefix mismatch can only reject. Leave the cache read-only:
+                // no dependency fingerprint means no hits and no publication.
+                SnapshotInvalidated = RejectedBeforeDependencies = true;
+                return;
+            }
             fingerprint = current;
+            if (entry is not null)
+            {
+                if (entry.Fingerprint == fingerprint)
+                    previous = entry;
+                else
+                    SnapshotInvalidated = true;
+            }
         }
         catch (Exception ex) when (Unavailable(ex))
         {
             return;
         }
+    }
 
+    private Entry? ReadEntry()
+    {
         try
         {
             SnapshotPresent = File.Exists(path);
             var data = File.ReadAllBytes(path);
             if (data.Length <= 32 || !SHA256.HashData(data.AsSpan(32)).AsSpan().SequenceEqual(data.AsSpan(0, 32)))
-                return;
+                return null;
             var entry = JsonSerializer.Deserialize<Entry>(data.AsSpan(32));
-            if (entry is not { Fingerprint.Length: 64, Outcomes.Count: > 0 } ||
-                !entry.Outcomes.Values.All(IsReusable))
-                return;
-            if (entry.Fingerprint == fingerprint)
-                previous = entry;
-            else
-                SnapshotInvalidated = true;
+            return entry is { Fingerprint.Length: 64, Outcomes.Count: > 0 } &&
+                entry.Outcomes.Values.All(IsReusable) ? entry : null;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            // An incomplete or unreadable entry is a cache miss.
+            return null;
         }
     }
 
@@ -184,7 +200,7 @@ internal sealed class OutcomeCache
             if (!AuthoredInputsStillMatch(cancellation))
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -212,10 +228,10 @@ internal sealed class OutcomeCache
     private bool AuthoredInputsStillMatch(CancellationToken cancellation)
     {
         using var current = new Workspace(root, cancellation);
-        return Fingerprint(current.Root, cancellation) == fingerprint;
+        return Fingerprint(current.Root, cancellation, out _) == fingerprint;
     }
 
-    private string Fingerprint(string snapshot, CancellationToken cancellation)
+    private string? Fingerprint(string snapshot, CancellationToken cancellation, out string prefix, string? expected = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
@@ -255,6 +271,9 @@ internal sealed class OutcomeCache
         Add(RuntimeInformation.OSDescription);
         Add(RuntimeInformation.RuntimeIdentifier);
         AddTree("workspace", snapshot);
+        prefix = Convert.ToHexString(hash.GetCurrentHash());
+        if (expected is not null && prefix != expected)
+            return null;
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
                      .OrderBy(entry => (string)entry.Key, StringComparer.Ordinal))
         {

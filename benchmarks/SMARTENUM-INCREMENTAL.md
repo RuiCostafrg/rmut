@@ -582,3 +582,24 @@ Prebinding the original Roslyn assembly before branching each compiler
 plan matched all 241 SDK cases in a local ARM64 replay. It took 59.33 s
 and 92.01 CPU seconds against 58.10 s and 88.75 CPU seconds for the
 unchanged client. Discarded after this single pair.
+
+[Combined restore pair 50160843765](https://github.com/RuiCostafrg/rmut/actions/runs/50160843765)
+on `d08a8ac` confirmed the default build mode in all three invocations.
+All 396 reported edits matched and all eight selected edits matched
+fresh controls (three killed and five survived). The cache was invalidated
+with zero hits. Rmut took 41.465 s against 24.187 s (1.714×), used
+72.865 CPU seconds against 36.507 (1.996×), and peaked at 413,921,280
+bytes against 371,216,384 (1.115×). All targets were missed. Different
+runner speeds prevent attribution to restore mode from these single pairs.
+
+### Early rejection of stale outcomes
+
+Baseline setup took 9.224 s of the 12.093 s elapsed budget, including
+1.289 s for cache validation. The memory experiment now saves the
+intermediate SHA-256 digest after hashing execution options, paths,
+platform and workspace. On a changed-source run with captured build
+inputs, a different digest rules out reuse before hashing SDK and package
+contents. This path leaves the old cache untouched even if a switched
+test falls back to fresh execution. An identical prefix or an older
+entry without this field still requires the complete fingerprint before
+reuse. The trial requires exactly one early rejection and zero hits.

@@ -197,7 +197,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 seedEvaluation = await ReadSeedEvaluationAsync(seedCapture, compilerServer, cancellation);
             await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
                 baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
-                timeout, cancellation, seedEvaluation);
+                timeout, cancellation, seedEvaluation,
+                rejectChangedInputs: seedEvaluation is not null && changedSources is not null &&
+                    Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1");
         }
         RecordPhase("baseline cache", cacheStarted);
         return baseline;
