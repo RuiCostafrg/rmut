@@ -12,13 +12,11 @@ public sealed class CompilerClientTests
     public void MemoryTrialHonorsRuntimeOverrides(string? existing)
     {
         var environment = new Dictionary<string, string?>();
-        CompilerClient.ConfigureRuntime(environment);
-        Assert.Empty(environment);
-        if (existing is not null) environment[existing] = "1";
+        string? Read(string key) => environment.GetValueOrDefault(key);
+        Assert.False(CompilerClient.DisableTieredPgo(Read));
         environment["RMUT_MEMORY_EDITS"] = "1";
-        CompilerClient.ConfigureRuntime(environment);
-        Assert.Equal(2, environment.Count);
-        Assert.Equal(existing is null ? "0" : "1", environment[existing ?? "DOTNET_TieredPGO"]);
+        if (existing is not null) environment[existing] = "1";
+        Assert.Equal(existing is null, CompilerClient.DisableTieredPgo(Read));
     }
 
     [Fact]

@@ -146,6 +146,7 @@ jobs:
             ${{ runner.temp }}/matched/pair-*/pair.json
             ${{ runner.temp }}/matched/pair-*/*/tool.log
             ${{ runner.temp }}/matched/pair-*/*/memory.jsonl
+            ${{ runner.temp }}/matched/pair-*/*/process-intervals.json
             ${{ runner.temp }}/matched/pair-*/*/result.json
             ${{ runner.temp }}/matched/pair-*/*/changed-sources.json
             ${{ runner.temp }}/matched/pair-*/*/cache-inputs.json

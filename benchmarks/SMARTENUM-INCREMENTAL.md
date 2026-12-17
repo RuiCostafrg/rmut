@@ -377,3 +377,38 @@ moved the first batch from after 204 classifications to after two with an
 identical report. The installed harness requires the four two-worker
 batches after 2, 4, 6 and 8 ordinary classifications respectively. A
 profiled run is diagnostic only.
+
+[Profiled installed comparison on 62af411](https://github.com/RuiCostafrg/rmut/actions/runs/50106978202)
+matched all 396 reported edits and the prior raw Rmut results. The eight
+selected edits matched the fresh controls and Stryker with three kills and
+five survivors. The four pairs ran after 2, 4, 6 and 8 classifications.
+Each edit ran 118 tests. No cached outcomes were reused.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 30.448 | 18.425 | 1.653 | 0.50 |
+| CPU seconds | 50.177 | 25.355 | 1.979 | 0.80 |
+| Peak bytes | 456855552 | 436346880 | 1.047 | 0.80 |
+
+This diagnostic exceeded every target. Sampling showed a 431 MiB peak
+during the switched build with both MSBuild and VBCSCompiler active.
+Switched control reached 425 MiB and the four test batches stayed below
+328 MiB. The later compiler-only interval reached 373 MiB. These are
+sampled cgroup charges and can miss the exact peak. The earlier unprofiled
+pair ran on another runner, so these results cannot quantify the savings
+from scheduling alone.
+
+### Private build runtime trial
+
+With compact builds and memory edits enabled, request disabled tiered PGO
+for both private builds and the separate restore. Leave runtime overrides,
+test hosts and standalone retries unchanged. The harness verifies that
+both builds requested the setting when no override exists.
+
+Profiled comparisons record cumulative user plus system CPU microseconds
+with each memory sample. Both tools produce `process-intervals.json`
+grouped by the set of live process IDs. Each interval shows the processes
+at its highest sampled cgroup charge and approximate CPU seconds from the
+first sample until the next process change or exit. Short-lived processes
+can fall between samples. Time before the first sample is tracked separately.
+Only the final cgroup counters determine the benchmark ratios.

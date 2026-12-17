@@ -23,18 +23,15 @@ internal sealed class CompilerClient : IDisposable
         };
         foreach (var arg in new[] { "exec", typeof(CompilerClient).Assembly.Location, localHost ? "local-compiler-client" : "compiler-client", compiler, pipe })
             start.ArgumentList.Add(arg);
-        if (localHost)
-            ConfigureRuntime(start.Environment);
+        if (localHost && DisableTieredPgo(key => start.Environment.TryGetValue(key, out var value) ? value : null))
+            start.Environment["DOTNET_TieredPGO"] = "0";
         process = Process.Start(start) ?? throw new IOException("Cannot start the SDK compiler client.");
         standardError = DrainErrorAsync(process.StandardError);
     }
 
-    internal static void ConfigureRuntime(IDictionary<string, string?> environment)
-    {
-        if (environment.TryGetValue("RMUT_MEMORY_EDITS", out var enabled) && enabled == "1" &&
-            !environment.ContainsKey("DOTNET_TieredPGO") && !environment.ContainsKey("COMPlus_TieredPGO"))
-            environment["DOTNET_TieredPGO"] = "0";
-    }
+    internal static bool DisableTieredPgo(Func<string, string?> read) =>
+        read("RMUT_MEMORY_EDITS") == "1" &&
+        read("DOTNET_TieredPGO") is null && read("COMPlus_TieredPGO") is null;
 
     // Drain continuously to avoid blocking the child, but retain only the
     // beginning of the diagnostic (exception type and message).

@@ -8,11 +8,36 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, profile_intervals, verify_build_pgo, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_profile_intervals_keep_peak_processes_and_account_for_cpu_tail(self):
+        def sample(cpu, memory, *pids):
+            return {"cpu_usec": cpu, "memory_current_bytes": memory,
+                    "processes": [{"pid": pid, "pss_kib": memory} for pid in pids]}
+        rows = [sample(100, 4, 1, 2), sample(400, 6, 2, 1), sample(600, 5, 1, 2), sample(800, 3, 1)]
+        result = profile_intervals(rows, .001)
+        self.assertEqual(result["before_first_sample_cpu_seconds"], .0001)
+        first, last = result["intervals"]
+        self.assertEqual(first["processes"], rows[1]["processes"])
+        self.assertEqual(first["sampled_peak_bytes"], 6)
+        self.assertEqual([first["approx_cpu_seconds"], last["approx_cpu_seconds"]], [.0007, .0002])
+        self.assertEqual(profile_intervals([], 1)["before_first_sample_cpu_seconds"], 1)
+
+    def test_private_build_pgo_requires_both_builds_and_respects_overrides(self):
+        marker = "Private incremental builds requesting TieredPGO=0: 2\n"
+        env = {"RMUT_MEMORY_EDITS": "1"}
+        self.assertEqual(verify_build_pgo(marker, True, env), 2)
+        for bad in ("", marker * 2, marker.replace(": 2", ": 1")):
+            with self.assertRaises(ValueError):
+                verify_build_pgo(bad, True, env)
+        for settings in ({}, dict(env, DOTNET_TieredPGO="1"), dict(env, COMPlus_TieredPGO="0")):
+            self.assertEqual(verify_build_pgo("", True, settings), 0)
+        with self.assertRaises(ValueError):
+            verify_build_pgo(marker, False, env)
+
     def test_preserves_route_failure_before_reading_incomplete_results(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

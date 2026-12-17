@@ -88,6 +88,7 @@ def sample_memory(group, stream):
     current = int((group.path / "memory.current").read_text())
     peak = int((group.path / "memory.peak").read_text())
     charge = counters(group.path, "memory.stat")
+    cpu = counters(group.path, "cpu.stat")
     processes = []
     for pid in (group.path / "cgroup.procs").read_text().split():
         proc = Path("/proc") / pid
@@ -99,9 +100,31 @@ def sample_memory(group, stream):
             continue
         processes.append({"pid": int(pid), "command": [Path(arg).name for arg in command[:3]], "pss_kib": pss})
     print(json.dumps({"time": started, "sample_finished": time.time(),
+                      "cpu_usec": int(cpu["user_usec"]) + int(cpu["system_usec"]),
                       "memory_current_bytes": current, "memory_peak_bytes": peak,
                       "charge": {key: int(charge[key]) for key in ("anon", "file", "kernel", "shmem")},
                       "processes": processes}), file=stream)
+
+
+def profile_intervals(samples, total_cpu_seconds):
+    # Attribute each interval to the processes observed at its start. Short
+    # processes can escape sampling. Only cgroup totals determine acceptance.
+    intervals = []
+    previous = None
+    for sample in samples:
+        pids = sorted(p["pid"] for p in sample["processes"])
+        if not intervals or pids != previous:
+            intervals.append({"start_cpu_usec": sample["cpu_usec"], "processes": sample["processes"],
+                              "sampled_peak_bytes": sample["memory_current_bytes"]})
+            previous = pids
+        elif sample["memory_current_bytes"] > intervals[-1]["sampled_peak_bytes"]:
+            intervals[-1].update(processes=sample["processes"], sampled_peak_bytes=sample["memory_current_bytes"])
+    end = round(total_cpu_seconds * 1_000_000)
+    for row in reversed(intervals):
+        start = row.pop("start_cpu_usec")
+        row["approx_cpu_seconds"] = (end - start) / 1_000_000
+        end = start
+    return {"before_first_sample_cpu_seconds": end / 1_000_000, "intervals": intervals}
 
 
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
@@ -145,7 +168,12 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
                 raise
-        return {"exit_code": code, **group.measure(time.monotonic() - start)}
+        result = {"exit_code": code, **group.measure(time.monotonic() - start)}
+        if profile:
+            with log.with_name("memory.jsonl").open() as samples:
+                write_json(log.with_name("process-intervals.json"),
+                           profile_intervals(map(json.loads, samples), result["cpu_seconds"]))
+        return result
 
 
 def preflight(parent, output):
@@ -398,6 +426,15 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def verify_build_pgo(log, scoped, env):
+    expected = 2 if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
+                     and "DOTNET_TieredPGO" not in env and "COMPlus_TieredPGO" not in env) else 0
+    counts = re.findall(r"^Private incremental builds requesting TieredPGO=0: (\d+)$", log, re.M)
+    if counts != ([str(expected)] if expected else []):
+        raise ValueError("Unexpected private build TieredPGO settings")
+    return expected
+
+
 def selected_batch_positions(log, expected_edits):
     # The pinned SmartEnum selection needs one isolated compile per edit.
     # Strict block probes are separate from these ordinary classifications.
@@ -583,6 +620,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     if log.splitlines().count(marker) != int(scoped):
                         raise ValueError("Expected compact private builds only for incremental classification")
                     result["compact_build"] = scoped
+                    result["builds_without_tiered_pgo"] = verify_build_pgo(log, scoped, ENV)
                 if spec.get("verify_warning_analyzer"):
                     marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp."
                     if log.splitlines().count(marker) != int(scoped):

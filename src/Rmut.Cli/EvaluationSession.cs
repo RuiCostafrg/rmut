@@ -1097,6 +1097,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         read("RMUT_COMPACT_INCREMENTAL_BUILD") == "1" &&
         read("DOTNET_GCConserveMemory") is null && read("COMPlus_GCConserveMemory") is null;
 
+    internal int BuildsWithoutTieredPgo { get; private set; }
     internal bool UsedCompactBuild { get; private set; }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
@@ -1121,6 +1122,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 environment["DOTNET_GCConserveMemory"] = "9";
                 UsedCompactBuild = true;
+                // This dictionary is private to restore/build. Do not change
+                // the test host, standalone fallback or caller environment.
+                if (CompilerClient.DisableTieredPgo(Environment.GetEnvironmentVariable))
+                {
+                    environment["DOTNET_TieredPGO"] = "0";
+                    BuildsWithoutTieredPgo++;
+                }
             }
             if (Environment.GetEnvironmentVariable("DOTNET_GCHeapCount") is null &&
                 Environment.GetEnvironmentVariable("COMPlus_GCHeapCount") is null)
