@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text;
@@ -139,10 +140,11 @@ internal sealed class IncrementalCompiler
         return true;
     }
 
-    private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated) Emit(string[] current, Stream assembly, CompilerClient.Edit? edit = null)
+    private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated, EmissionTiming Timing) Emit(string[] current, Stream assembly, CompilerClient.Edit? edit = null)
     {
         if (!arguments.SequenceEqual(current))
             throw new InvalidDataException("Compiler audit arguments changed.");
+        var started = Stopwatch.GetTimestamp();
         var input = compilation;
         if (edit is not null)
         {
@@ -161,17 +163,25 @@ internal sealed class IncrementalCompiler
             }
             compilation = input;
         }
+        var generatorsStarted = Stopwatch.GetTimestamp();
         driver = driver.RunGeneratorsAndUpdateCompilation(input, out var updated, out var messages);
+        var analyzersStarted = Stopwatch.GetTimestamp();
         var reports = analyzers.IsEmpty ? ImmutableArray<Diagnostic>.Empty :
             updated.WithAnalyzers(analyzers, options).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
+        var emitStarted = Stopwatch.GetTimestamp();
         using var reference = new MemoryStream();
         using var resources = updated.CreateDefaultWin32Resources(true, false, null, null);
         var emitted = updated.Emit(assembly, pdbStream: command.EmitPdb ? Stream.Null : null, win32Resources: resources, metadataPEStream: reference,
             options: command.EmitOptions.WithIncludePrivateMembers(false));
+        var timing = new EmissionTiming(
+            Stopwatch.GetElapsedTime(started, generatorsStarted).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(generatorsStarted, analyzersStarted).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(analyzersStarted, emitStarted).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(emitStarted).TotalMilliseconds);
         var errors = emitted.Diagnostics.Concat(reports).Concat(messages)
             .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id is "AD0001" or "CS8784" or "CS8785")
             .ToArray();
-        return (errors, reference.ToArray(), emitted.Success, updated.SyntaxTrees.Count() != compilation.SyntaxTrees.Length);
+        return (errors, reference.ToArray(), emitted.Success, updated.SyntaxTrees.Count() != compilation.SyntaxTrees.Length, timing);
     }
 
     public ProcessResult? TryEmit(string[] current, CompilerClient.Edit? edit = null)
@@ -181,7 +191,7 @@ internal sealed class IncrementalCompiler
         using var assembly = new MemoryStream();
         if (edit is not null && !compilation.SyntaxTrees.Any(t => t.FilePath == edit.Path))
             return null;
-        var (errors, reference, success, generated) = Emit(current, assembly, edit);
+        var (errors, reference, success, generated, timing) = Emit(current, assembly, edit);
         if (generated) return null;
         var output = Path.Combine(command.OutputDirectory!, command.OutputFileName!);
         if (!success && errors.Length > 0 && (edit is not null || (!File.Exists(output) && !File.Exists(command.OutputRefFilePath))) &&
@@ -191,20 +201,20 @@ internal sealed class IncrementalCompiler
             // Keep every diagnostic. Rust distinguishes a missing return alone
             // from one accompanied by e.g. an unassigned out parameter.
             var diagnostics = string.Join(Environment.NewLine, errors.Select(d => d.ToString()));
-            return new ProcessResult(1, diagnostics, "") { IncrementalEmission = true };
+            return new ProcessResult(1, diagnostics, "") { Timing = timing, IncrementalEmission = true };
         }
         if (!success || errors.Length != 0 || assembly.Length == 0 || reference.Length == 0)
             return null;
         if (edit is not null)
-            return new ProcessResult(0, "", "") { IncrementalEmission = true, InMemoryReference = reference };
+            return new ProcessResult(0, "", "") { Timing = timing, IncrementalEmission = true, InMemoryReference = reference };
         File.WriteAllBytes(output, assembly.ToArray());
         File.WriteAllBytes(command.OutputRefFilePath!, reference);
-        return new ProcessResult(0, "", "") { IncrementalEmission = true };
+        return new ProcessResult(0, "", "") { Timing = timing, IncrementalEmission = true };
     }
 
     public void Verify(string[] current, ProcessResult sdk)
     {
-        var (errors, reference, success, _) = Emit(current, Stream.Null);
+        var (errors, reference, success, _, _) = Emit(current, Stream.Null);
         var ids = errors.Select(d => d.Id).Distinct().Order().ToArray();
         var expected = Regex.Matches(sdk.Diagnostics, @"\berror ([A-Z]+[0-9]+):")
             .Select(m => m.Groups[1].Value).Distinct().Order().ToArray();

@@ -94,6 +94,24 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") != "1";
     public int IncrementalRejections { get; private set; }
     public int IncrementalEmissions { get; private set; }
+    private readonly List<EmissionTiming> timings = [];
+
+    public IEnumerable<string> EmissionMetrics()
+    {
+        if (timings.Count == 0) yield break;
+        string Summary(string phase, Func<EmissionTiming, double> read)
+        {
+            var values = timings.Select(read).Order().ToArray();
+            var median = values[(values.Length - 1) / 2];
+            var p95 = values[(int)Math.Ceiling(values.Length * .95) - 1];
+            return FormattableString.Invariant($"Roslyn {phase}: {values.Length} calls, {values.Sum():F2} ms total, {median:F2} ms p50, {p95:F2} ms p95.");
+        }
+        yield return Summary("inputs", t => t.InputMs);
+        yield return Summary("generators", t => t.GeneratorMs);
+        yield return Summary("analyzers", t => t.AnalyzerMs);
+        yield return Summary("emission", t => t.EmitMs);
+    }
+
     public int AuditedResponses { get; private set; }
     public double AuditSeconds { get; private set; }
 
@@ -151,6 +169,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
             if (result.IncrementalEmission)
             {
+                if (result.Timing is { } timing) timings.Add(timing);
                 if (result.ExitCode == 0) IncrementalEmissions++;
                 else IncrementalRejections++;
             }

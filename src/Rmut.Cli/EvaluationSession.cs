@@ -62,7 +62,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     public IEnumerable<string> PhaseTimings => phaseTimings.Select(entry =>
-        FormattableString.Invariant($"Incremental phase {entry.Key}: {entry.Value.Count} calls, {entry.Value.Elapsed.TotalSeconds:F3} elapsed seconds."));
+        FormattableString.Invariant($"Incremental phase {entry.Key}: {entry.Value.Count} calls, {entry.Value.Elapsed.TotalSeconds:F3} elapsed seconds."))
+        .Concat(freshCompilerServer?.EmissionMetrics() ?? []);
 
     private readonly List<string> originals = [];
     private readonly string? selector;
@@ -135,6 +136,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
     {
+        var setupStarted = Stopwatch.GetTimestamp();
         var privateProject = baselineWorkspace.Map(testProject);
         if (OutcomeCache is not null)
             outcomeInputs = new Workspace(baselineWorkspace.Root, cancellation);
@@ -147,9 +149,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (replayCompiler && compilerServer is null)
             replaySetupRejection = "The private compiler server is unavailable for this workspace.";
         using var seedCapture = TryCaptureBaseline(privateProject);
+        RecordPhase("baseline setup", setupStarted);
+        var buildStarted = Stopwatch.GetTimestamp();
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
             rejectFrameworkTypeConflicts: seedCapture is not null,
             mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay ?? seedCapture);
+        RecordPhase("baseline build", buildStarted);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
             UsedBaselineBuildMode = baselineBuild;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
@@ -162,6 +167,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (build.Outcome != Outcome.Passed)
             return build;
 
+        var snapshotStarted = Stopwatch.GetTimestamp();
         if (reuseBaselineBuild)
         {
             try
@@ -179,8 +185,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         else if (seedCapture is not null && compilerServer is not null)
             await SaveBaselineSeedAsync(seedCapture, compilerServer, cancellation);
 
+        RecordPhase("baseline snapshot", snapshotStarted);
+        var testStarted = Stopwatch.GetTimestamp();
         var baseline = await TestAsync(privateProject, cancellation,
             inventory: useXunit29 ? suite => baselineSuite = suite : null);
+        RecordPhase("baseline tests", testStarted);
+        var cacheStarted = Stopwatch.GetTimestamp();
         if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
         {
             if (seedCapture is not null && baselineSeed is not null && compilerServer is not null)
@@ -189,6 +199,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
                 timeout, cancellation, seedEvaluation);
         }
+        RecordPhase("baseline cache", cacheStarted);
         return baseline;
     }
 
@@ -821,6 +832,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         foreach (var file in files)
             await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
 
+        var compileStarted = Stopwatch.GetTimestamp();
         var replayed = skipRestore && compilerServer is { } server && compilerReplay is { } replay
             ? await replay.TryBuildAsync(server, timeout, cancellation)
             : null;
@@ -836,6 +848,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (false, null);
             }
         }
+        RecordPhase("switched compilation", compileStarted);
         if (skipRestore && replayed != false && compilerServer is not null &&
             changedSources is not null && outcomeInputs is not null && initializeBlockProbeCompiler &&
             useFreshCompilerServer && initializeFreshBuild)
@@ -871,6 +884,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         // Only publish the speculative mutant result if the unselected control passes.
+        var controlStarted = Stopwatch.GetTimestamp();
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
         Xunit29Launcher? observed = null;
         var controlRun = TestSwitchedAsync(template, control, cancellation,
@@ -879,14 +893,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
             : EvaluateSwitchedInTemplateAsync(template, firstMutant, cancellation);
         await Task.WhenAll((Task)controlRun, firstRun);
         var result = await controlRun;
+        RecordPhase("switched control", controlStarted);
         if (result.Outcome == Outcome.Passed)
         {
             if (skipRestore && vstestConsole is not null && switchedTestAssembly is not null &&
                 observed is not null && baselineSuite?.Matches(observed) == true)
             {
+                var independentStarted = Stopwatch.GetTimestamp();
                 using var independent = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
                 var assembly = independent.Map(template.Map(switchedTestAssembly));
-                if (await observed.TryRunAsync(assembly, null, timeout, cancellation) is { Outcome: Outcome.Passed })
+                RecordPhase("xunit control copy", independentStarted);
+                var hostStarted = Stopwatch.GetTimestamp();
+                var xunitControl = await observed.TryRunAsync(assembly, null, timeout, cancellation);
+                RecordPhase("xunit control tests", hostStarted);
+                if (xunitControl is { Outcome: Outcome.Passed })
                 {
                     switchedSuite = observed;
                     SwitchedPreparationDiagnostics.Add($"Isolated xUnit control matched {observed.Count} project tests.");
@@ -1103,8 +1123,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var directory = Path.GetDirectoryName(testProject)!;
         if (mode == BaselineBuildMode.SeparateRestore && server is not null)
         {
+            var restoreStarted = Stopwatch.GetTimestamp();
             var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
                 ["restore", testProject, "--nologo", .. server.BuildArguments]);
+            RecordPhase("separate restore", restoreStarted);
             if (restore.TimedOut)
                 return new RunResult(Outcome.TimedOut, "Restore timed out.");
             if (restore.ExitCode != 0)

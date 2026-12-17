@@ -405,6 +405,10 @@ def verify_xunit_inventory(log, expected_tests, expected_edits):
     if (controls != [str(expected_tests)] or len(isolated) != expected_edits or len(set(isolated)) != len(isolated)
             or sorted(executed) != sorted(isolated)):
         raise ValueError("Expected one matching xUnit control and a full suite for every switched edit")
+    batches = log.splitlines().count("Switched batch completed with 2 workers.")
+    requests = re.findall(r"^Incremental phase batch request: (\d+) calls,", log, re.M)
+    if batches != expected_edits // 2 or requests != [str((expected_edits + 1) // 2)]:
+        raise ValueError("Selected xUnit edits did not fill the two-worker batches")
     return len(isolated)
 
 
@@ -435,6 +439,19 @@ def request_costs(log, elapsed):
         raise ValueError("Request timers exceed measured wall time")
     return {"by_elapsed": sorted(rows, key=lambda key: -rows[key]["elapsed_seconds"]),
             "requests": rows, "other_seconds": round(max(0, other), 4)}
+
+
+def emission_costs(log, expected):
+    metrics = {}
+    for phase, calls, total, p50, p95 in re.findall(
+            r"^Roslyn (inputs|generators|analyzers|emission): (\d+) calls, (\d+\.\d+) ms total, "
+            r"(\d+\.\d+) ms p50, (\d+\.\d+) ms p95\.$", log, re.M):
+        if phase in metrics or int(calls) != expected or not float(p50) <= float(p95) <= float(total):
+            raise ValueError(f"Inconsistent Roslyn timings for {phase}")
+        metrics[phase] = {"calls": int(calls), "total_ms": float(total), "p50_ms": float(p50), "p95_ms": float(p95)}
+    if len(metrics) != 4:
+        raise ValueError("Missing Roslyn phase timings")
+    return metrics
 
 
 def verify_memory_edits(log, production, downstream):
@@ -559,6 +576,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         rejections = spec["expected_incremental_rejections"] if emissions else 0
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
+                        if emissions:
+                            result["roslyn_costs"] = emission_costs(log, emissions + rejections)
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":

@@ -186,3 +186,35 @@ Replaying shared MSBuild arguments reproduced the issue. The shared build
 included `/noconfig`, which the original probe's standalone invocation omitted.
 The parser already works without a default response file. The emission
 allowlist accepts this exact switch and still rejects response files.
+
+## Corrected in-memory comparison
+
+[Run 50046749558](https://github.com/RuiCostafrg/rmut/actions/runs/50046749558)
+on `3e1454c` completed all 249 in-memory requests without fallback. It
+retained 235 plans, verified 24 resets and performed one full workspace copy.
+The 269 client responses comprised 195 successful emissions, 65 compiler
+rejections and nine downstream compilations. All 396 reported outcomes
+matched Stryker. The eight selected edits matched both fresh controls
+(three killed and five survived). The other edits produced 368 ignored and
+20 build-failed outcomes. All raw Rmut outcomes matched the earlier
+independent Rmut comparison.
+
+| One installed comparison | Rmut | Stryker.NET | Ratio | Required maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 85.189 | 32.004 | 2.662 | 0.500 |
+| Process-tree CPU seconds | 154.904 | 48.781 | 3.176 | 0.800 |
+| Peak process-tree bytes | 438,501,376 | 404,426,752 | 1.084 | 0.800 |
+
+Every metric exceeded the gate. This was a single pair. Compiler requests
+accounted for 56.17 seconds, including 47.32 seconds on in-memory edits.
+Baseline and switched preparation together used 19.60 seconds, already
+above the 16.00 second elapsed budget. The five test batches took 4.02 seconds.
+
+Replaying the Rust protocol with the same 396 inputs showed that pairing
+an unselected edit with a selected one split eight test executions into
+groups of 1, 2, 2, 2 and 1. Respecting selection boundaries produced four
+pairs with identical IDs. The harness now verifies those four pairs and the
+118-test inventory. Baseline timings include a nested restore within the build.
+Roslyn timings cover input updates, generators, analyzers and emission within
+each incremental compiler request. Neither set should be added to the parent
+request timings.

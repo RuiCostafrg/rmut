@@ -541,7 +541,17 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         let next_is_first = mutants
             .peek()
             .is_some_and(|(_, _, mutant)| first_mutant.as_deref() == Some(mutant.id.as_str()));
-        let second = if switched && sources.switched_workers == 2 && !is_first && !next_is_first {
+        // An unselected edit only needs classification. Pairing it with the
+        // first selected edit would consume a test worker slot without a test.
+        let same_selection = mutants
+            .peek()
+            .is_some_and(|(_, source, _)| source.selected == first.1.selected);
+        let second = if switched
+            && sources.switched_workers == 2
+            && !is_first
+            && !next_is_first
+            && same_selection
+        {
             mutants.next()
         } else {
             None

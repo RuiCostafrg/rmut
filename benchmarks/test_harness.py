@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -32,6 +32,15 @@ class SnapshotRouteTests(unittest.TestCase):
                 result, _ = run_tool("rmut", args, {"cache_inputs": {}, "incremental_patch": "edit.patch"}, root / "run")
             self.assertEqual(result["error"], "Unexpected incremental production emission count")
             self.assertNotIn("fresh", result)
+
+    def test_emission_timings_include_each_success_and_rejection(self):
+        log = "".join(f"Roslyn {phase}: 260 calls, 123.00 ms total, 0.30 ms p50, 0.90 ms p95.\n"
+                      for phase in ("inputs", "generators", "analyzers", "emission"))
+        self.assertEqual(emission_costs(log, 260)["emission"]["p95_ms"], .9)
+        for bad in (log * 2, log.replace("inputs", "unknown"), log.replace("260", "195", 1),
+                    log.replace("0.90", "0.12"), log.replace("123.00", "0.10")):
+            with self.assertRaises(ValueError):
+                emission_costs(bad, 260)
 
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.
@@ -63,8 +72,13 @@ Incremental phase persistent compiler client: 3 calls, 2.500 elapsed seconds.
         control = "Isolated xUnit control matched 118 project tests.\n"
         execution = "".join(f"Switched execution {char * 64}\n" for char in "ABCDEF01")
         host = "".join(f"Isolated xUnit execution {char * 64}\n" for char in "ABCDEF01")
+        batch = "Switched batch completed with 2 workers.\n"
+        timing = "Incremental phase batch request: 4 calls, 3.000 elapsed seconds.\n"
+        execution += batch * 4 + timing
         self.assertEqual(verify_xunit_inventory(control + execution + host, 118, 8), 8)
         for log in (execution + host, control * 2 + execution + host, control + execution,
+                    control + execution.replace(batch, "", 1) + host,
+                    control + execution.replace("4 calls", "5 calls") + host,
                     control + execution + host.replace("A", "B"), control + (execution + host) * 2):
             with self.assertRaises(ValueError):
                 verify_xunit_inventory(log, 118, 8)

@@ -109,6 +109,7 @@ public sealed class CompilerClientTests
             var good = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
                 edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }"));
             Assert.True(good.IncrementalEmission);
+            Assert.True(good.Timing is { EmitMs: > 0, AnalyzerMs: >= 0, InputMs: >= 0, GeneratorMs: >= 0 });
             Assert.Equal(0, good.ExitCode);
             Assert.NotEmpty(good.InMemoryReference!);
             Assert.NotEqual(originalApi, good.InMemoryReference);
