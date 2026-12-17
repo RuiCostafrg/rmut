@@ -550,3 +550,35 @@ each compilation independently. Keep analyzer drivers and managers local
 to each request. Reusing the manager matched all 241 local SDK reference
 digests and error sets but raised sampled compiler high-water RSS from
 212,520 to 327,300 KiB on ARM64, so that experiment was discarded.
+
+[Installed pair 50152535889](https://github.com/RuiCostafrg/rmut/actions/runs/50152535889)
+on `507cd3d` reused 257 argument lists. All 396 reported outcomes matched,
+the eight selected edits matched fresh controls (three killed and five
+survived), and the invalidated cache provided no outcomes. All raw Rmut
+outcomes also matched the earlier incremental Rmut reference. The pair
+missed every gate.
+
+| Measurement | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 31.727 | 20.068 | 1.581 |
+| CPU seconds | 54.697 | 29.389 | 1.861 |
+| Peak bytes | 408006656 | 379691008 | 1.075 |
+
+| Compiler result | Calls | CPU seconds | CPU ms per call | Allocated MB |
+| --- | ---: | ---: | ---: | ---: |
+| Emitted | 195 | 20.555 | 105.4 | 1652 |
+| Rejected | 65 | 5.685 | 87.5 | 421 |
+| Downstream | 9 | 5.329 | 592.1 | 467 |
+
+The compiler consumed 16.983 elapsed seconds. Even subtracting that
+entire interval leaves 14.744 seconds against a 10.034 second budget.
+The baseline alone took 6.974 seconds, including 0.715 seconds for a
+separate restore process. The next comparison runs restore inside the
+existing baseline build for the seed, measured invocation and fresh
+control. Each must confirm the successful private build mode. Keep the
+original project test suite and the pre-test build snapshot.
+
+Prebinding the original Roslyn assembly before branching each compiler
+plan matched all 241 SDK cases in a local ARM64 replay. It took 59.33 s
+and 92.01 CPU seconds against 58.10 s and 88.75 CPU seconds for the
+unchanged client. Discarded after this single pair.

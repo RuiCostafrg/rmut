@@ -466,6 +466,13 @@ def verify_compiler_shutdown(log, profile=None, *, direct_xunit=False):
     return result
 
 
+def verify_baseline_mode(log, mode):
+    if (re.findall(r"^Baseline build mode: (.+)$", log, re.M) != [mode]
+            or (mode == "Default" and "Incremental phase separate restore:" in log)):
+        raise ValueError("Rmut did not use the requested baseline build mode")
+    return True
+
+
 def verify_build_pgo(log, scoped, env):
     expected = 2 if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
                      and "DOTNET_TieredPGO" not in env and "COMPlus_TieredPGO" not in env) else 0
@@ -656,6 +663,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 result["block_filter"] = stryker_block_filter_audit(data)
         else:
             data = json.loads(report.read_text())
+            if baseline_mode := spec.get("require_baseline_build"):
+                result["baseline_build"] = verify_baseline_mode(log, baseline_mode)
             reported = spec.get("reported_outcomes", False)
             records = rmut_records(data, workspace, raw=not reported)
             if reported:
@@ -745,10 +754,6 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["parallel_control"] = "Switched control completed with a speculative mutant." in log.splitlines()
                     if not result["parallel_control"]:
                         raise ValueError("Rmut did not complete the switched control alongside a mutant")
-                if baseline_mode := spec.get("require_baseline_build"):
-                    result["baseline_build"] = f"Baseline build mode: {baseline_mode}" in log.splitlines()
-                    if not result["baseline_build"]:
-                        raise ValueError("Rmut did not use the requested baseline build mode")
                 if spec.get("require_compiler_replay"):
                     result["compiler_replay"] = "Incremental compiler replay ready." in log.splitlines()
                     if not result["compiler_replay"]:

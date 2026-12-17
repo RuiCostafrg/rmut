@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -99,6 +99,16 @@ class SnapshotRouteTests(unittest.TestCase):
                 result, _ = run_tool("rmut", args, {"cache_inputs": {}, "incremental_patch": "edit.patch"}, root / "run")
             self.assertEqual(result["error"], "Unexpected incremental production emission count")
             self.assertNotIn("fresh", result)
+
+    def test_combined_restore_requires_a_successful_private_build(self):
+        marker = "Baseline build mode: Default\n"
+        separate = "Baseline build mode: SeparateRestore\n"
+        self.assertTrue(verify_baseline_mode(marker, "Default"))
+        self.assertTrue(verify_baseline_mode(separate, "SeparateRestore"))
+        for bad in ("", separate, marker + marker, marker + separate,
+                    marker + "Incremental phase separate restore: 1 calls, 0.715 elapsed seconds."):
+            with self.assertRaises(ValueError):
+                verify_baseline_mode(bad, "Default")
 
     def test_compiler_costs_reconcile_each_route(self):
         rows = [f"Compiler cost {route}: {count} calls, CPU 36.00 ms, JIT 12.30 ms, allocated 789 bytes.\n"

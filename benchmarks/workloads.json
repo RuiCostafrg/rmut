@@ -186,6 +186,7 @@
     "comparison_only": "Rmut does not support mutant exclusions"
   },
   "smart-enum-matched-incremental": {
+    "require_baseline_build": "Default",
     "minimum_full_run_switches": 223,
     "require_captured_snapshot": true,
     "expected_downstream_replays": 11,
@@ -222,7 +223,7 @@
       "--switched-compiler",
       "private-server-replay",
       "--switched-baseline-build",
-      "separate-restore",
+      "default",
       "--fresh-build",
       "incremental-private-server",
       "--outcome-cache",
@@ -269,7 +270,7 @@
       "--switched-compiler",
       "private-server-replay",
       "--switched-baseline-build",
-      "separate-restore",
+      "default",
       "--fresh-build",
       "incremental-private-server"
     ],
@@ -289,7 +290,7 @@
       "--switched-compiler",
       "private-server-replay",
       "--switched-baseline-build",
-      "separate-restore",
+      "default",
       "--fresh-build",
       "incremental-private-server",
       "--outcome-cache",

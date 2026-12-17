@@ -91,7 +91,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public bool UsedCompilerReplay { get; private set; }
     public bool UsedCapturedDiscovery { get; private set; }
     public string? CapturedDiscoveryRejection { get; private set; }
-    public BaselineBuildMode UsedBaselineBuildMode { get; private set; }
+    public BaselineBuildMode? UsedBaselineBuildMode { get; private set; }
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
     {

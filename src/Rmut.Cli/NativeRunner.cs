@@ -101,8 +101,8 @@ internal static class NativeRunner
                         var baselineStarted = Stopwatch.GetTimestamp();
                         var baseline = await session.BaselineAsync(cancellation);
                         session.RecordPhase("baseline request", baselineStarted);
-                        if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
-                            log($"Baseline build mode: {session.UsedBaselineBuildMode}");
+                        if (session.UsedBaselineBuildMode is { } buildMode)
+                            log($"Baseline build mode: {buildMode}");
                         if (session.OutcomeCache is { InputsVerified: true } cache)
                             log(cache.SnapshotMatched ? "Outcome cache: matched." :
                                 cache.SnapshotInvalidated ? "Outcome cache: invalidated." :
