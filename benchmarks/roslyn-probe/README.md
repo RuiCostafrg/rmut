@@ -52,3 +52,25 @@ On that runner full emission took 22.62 seconds and 62.88 CPU seconds.
 Method diagnostics with 29 full compilations took 7.70 seconds and 15.58
 CPU seconds. Both matched all 241 SDK cases. These are isolated compiler
 measurements, excluding the before-and-after SDK comparison itself.
+
+## Independent method deltas
+
+The fourth pass (`--delta`) uses the Hot Reload compiler API to generate
+IL for one changed method at a time. Every request starts from generation
+zero. No patch is applied. The probe includes baseline creation in elapsed
+time and CPU and records method analyzer time separately from delta emission.
+It checks each prediction against the independent SDK result and fails if
+the set of routes changes size.
+
+On local ARM64 the probe attempted 237 of 241 edits, emitted 182 nonempty
+patches and rejected 55 edits. Four edits were ineligible and 25 successful
+patches still needed full emission for reference validation. The 212
+remaining predictions and 29 full compilations matched the recorded SDK
+error sets and successful reference hashes. Counts overlap because the
+closure check follows delta generation.
+
+This measures code generation only. Debug information and local signature
+callbacks return defaults, so the patches must never be applied to a live
+process. A delta produces no independent reference assembly. A method-local
+analyzer pass can miss project-wide failures. The probe neither supplies
+classification results to the runner nor writes cache entries.

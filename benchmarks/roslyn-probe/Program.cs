@@ -118,12 +118,15 @@ if (!StableClosures(stable.Compilation, stable.Method, same.Compilation, same.Me
 Console.WriteLine("Baseline and compiler, analyzer, generator, reference and closure controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
 bool lanes = args is ["--lanes"];
-bool scoped = lanes || args is ["--method"];
-Console.WriteLine(lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
+bool delta = args is ["--delta"];
+bool scoped = delta || lanes || args is ["--method"];
+Console.WriteLine(delta ? "Independent IL deltas with reference predictions" : lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
 using var process = Process.GetCurrentProcess();
 metrics.Reset();
 var startCpu = process.TotalProcessorTime;
 var timer = Stopwatch.StartNew();
+using var patches = delta ? new DeltaProbe(updated) : null;
+if (delta) Console.WriteLine($"Delta setup {timer.Elapsed.TotalSeconds:F2}s");
 bool Stable(BaseMethodDeclarationSyntax before, Compilation compiled, BaseMethodDeclarationSyntax after) =>
     StableClosures(updated, before, compiled, after) && !HasMethodGroup(updated, before) && !HasMethodGroup(compiled, after);
 
@@ -166,11 +169,15 @@ foreach (var item in cases.RootElement.EnumerateArray())
             {
                 var model = compiled.GetSemanticModel(edit);
                 var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
-                localErrors = model.GetDiagnostics(body.Span).Concat(reports)
+                if (delta) metrics.Mark("method analyzers");
+                var compilerErrors = patches is null ? model.GetDiagnostics(body.Span)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001").Select(d => d.Id).ToArray()
+                    : patches.Check(compiled, method, body);
+                localErrors = compilerErrors?.Concat(reports
                     .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
-                    .Select(d => d.Id).Distinct().Order().ToArray();
-                metrics.Mark("method diagnostics");
-                if (localErrors.Length == 0 && !Stable(method, compiled, body))
+                    .Select(d => d.Id)).Distinct().Order().ToArray();
+                metrics.Mark(delta ? "delta emission" : "method diagnostics");
+                if (localErrors?.Length == 0 && !Stable(method, compiled, body))
                     localErrors = null;
                 metrics.Mark("eligibility");
             }
@@ -204,6 +211,7 @@ if ((count, rejected, changed) != (241, 56, 11))
     throw new InvalidDataException("Unexpected case inventory.");
 
 metrics.Print();
+patches?.VerifyInventory();
 
 static bool HasMethodGroup(Compilation compilation, BaseMethodDeclarationSyntax method)
 {

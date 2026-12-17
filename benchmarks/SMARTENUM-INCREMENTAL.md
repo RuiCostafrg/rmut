@@ -603,3 +603,24 @@ contents. This path leaves the old cache untouched even if a switched
 test falls back to fresh execution. An identical prefix or an older
 entry without this field still requires the complete fingerprint before
 reuse. The trial requires exactly one early rejection and zero hits.
+
+[Installed pair on 27a4588](https://github.com/RuiCostafrg/rmut/actions/runs/50169506825)
+matched all 396 reported outcomes and the previous Rmut raw inventory.
+The eight selected edits matched fresh controls, with three kills and
+five survivors. No cached results were reused. The cache phase took
+0.077 s and the baseline request took 8.614 s including validation.
+All three limits failed in this single unprofiled pair.
+
+| Process tree | Rmut | Stryker.NET | Rmut budget |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 43.975 | 26.600 | 13.300 |
+| CPU seconds | 76.656 | 39.556 | 31.645 |
+| Peak bytes | 410,607,616 | 399,368,192 | 319,494,553 |
+
+Compiler requests consumed 24.344 s including 17.900 s of production
+emission and 4.306 s in the downstream compiler. Even subtracting the
+entire client time leaves 19.631 s. The 195 successful production calls,
+65 rejected calls and nine downstream calls used 29.60, 9.09 and 7.44
+client CPU seconds respectively. The 16.02 s of JIT work overlaps those
+measurements. The next probe isolates method code generation by emitting
+each edit as an independent delta from a single debug build.
