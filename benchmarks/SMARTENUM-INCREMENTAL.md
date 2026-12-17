@@ -145,3 +145,44 @@ require verification. That leaves 235 consecutive read-only requests,
 24 verified disk resets and one initial workspace copy.
 Every request still checks the original input fingerprint, restore graph
 and package files. These counts apply to the pinned SmartEnum edit only.
+
+## Compiler costs and method batching
+
+The [hosted compiler probe](https://github.com/RuiCostafrg/rmut/actions/runs/50001345183)
+checked 241 edits individually against the SDK, including 56 rejected edits
+and 11 successful compilations with changed reference bytes. All three
+strategies matched the error ID sets and successful SHA-256 reference digests.
+
+| Strategy | Elapsed seconds | CPU seconds | Process peak bytes |
+| --- | ---: | ---: | ---: |
+| Full emission | 18.98 | 52.28 | 223,297,536 |
+| Individual method diagnostics | 5.16 | 9.64 | 201,498,624 |
+| Batched method diagnostics | 3.76 | 9.83 | 200,638,464 |
+
+Full emission spent 9.98 seconds emitting assemblies and 8.17 running
+analyzers. The probe reports total time, median and p95 latency and allocated
+bytes per phase. It groups at most one edit per method into each of 14
+compilations, maps diagnostics back to edited bodies, and releases the
+compilation after checking eligibility. There were 212 predictions and 29
+isolated emissions. Those emissions and their analyzers still took 2.68
+seconds. Cross-method analyzer dependencies and emit-only errors can
+invalidate a prediction. Only the diagnostic probe uses predictions.
+
+These are one-run, single-process measurements after initialization. They
+exclude builds, tests and downstream checks. Use the paired installed-tool
+measurements for the performance gates.
+
+## Shared compiler arguments
+
+The [dual compiler audit](https://github.com/RuiCostafrg/rmut/actions/runs/49996535016)
+matched 260 production requests. The [installed in-memory trial](https://github.com/RuiCostafrg/rmut/actions/runs/50001836934)
+also matched the 396 reported outcomes, but all 249 in-memory requests fell
+back. Of 363.03 seconds, fresh requests used 288.95, block probes 56.22,
+baseline 9.91, switched preparation 5.01 and switched batches 2.30.
+The 265.42 seconds spent on 230 classification builds are included in fresh
+requests. The benchmark rejects this run.
+
+Replaying shared MSBuild arguments reproduced the issue. The shared build
+included `/noconfig`, which the original probe's standalone invocation omitted.
+The parser already works without a default response file. The emission
+allowlist accepts this exact switch and still rejects response files.

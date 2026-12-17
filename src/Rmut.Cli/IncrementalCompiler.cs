@@ -108,7 +108,9 @@ internal sealed class IncrementalCompiler
         var analyzers = Path.Combine(sdk.FullName, "Sdks", "Microsoft.NET.Sdk", "analyzers");
         foreach (var arg in arguments)
         {
-            if (arg is "/unsafe-" or "/checked-" or "/fullpaths" or "/nostdlib+" or "/errorreport:prompt"
+            // The shared MSBuild compiler includes /noconfig. This parser
+            // already receives the complete arguments without a default rsp.
+            if (arg is "/noconfig" or "/unsafe-" or "/checked-" or "/fullpaths" or "/nostdlib+" or "/errorreport:prompt"
                 or "/warn:10" or "/highentropyva+" or "/debug+" or "/debug:portable" or "/filealign:512"
                 or "/optimize-" or "/target:library" or "/warnaserror-" or "/utf8output" or "/deterministic+"
                 or "/langversion:11" or "/features:strict" or "/warnaserror+:NU1605,SYSLIB0011"

@@ -258,6 +258,10 @@ def run_tool(tool, args, spec, run_dir):
                 write_json(run_dir / "changed-sources.json", changed)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
+        if sample.get("error"):
+            # Route verification can fail after reading the raw report.
+            # Do not replace its cause with a missing field in a later check.
+            raise ValueError(sample["error"])
         if spec.get("reported_outcomes") and not matches_authored_inputs(workspace, authored):
             raise ValueError("Workload altered authored inputs.")
         if spec.get("reported_outcomes"):

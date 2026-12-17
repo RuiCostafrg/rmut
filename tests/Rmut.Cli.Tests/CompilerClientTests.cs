@@ -97,7 +97,7 @@ public sealed class CompilerClientTests
             // original Example.Value and must never see the previous edit.
             var other = Path.Combine(directory.FullName, "Other.cs");
             File.WriteAllText(other, "class Other {}");
-            string[] inputs = [.. arguments, "Other.cs"];
+            string[] inputs = ["/noconfig", .. arguments, "Other.cs"];
             var originalApi = File.ReadAllBytes(api);
             var originalSource = File.ReadAllText(source);
             var bad = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,

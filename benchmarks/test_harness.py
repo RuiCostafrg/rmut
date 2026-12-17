@@ -8,11 +8,31 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, invoke, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_preserves_route_failure_before_reading_incomplete_results(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "input").mkdir()
+            args = SimpleNamespace(scenario="incremental", output=root, manifest=root / "manifest.json")
+            seed = {"cache_state": "empty", "reused_outcomes": 0}
+            rows = {("Example.cs", 1): {"outcome": "killed"}}
+
+            def execute(tool, options, spec, workspace, directory, **flags):
+                if flags.get("seed"):
+                    (directory.parent / "outcomes.bin").touch()
+                    return seed, rows
+                return {"error": "Unexpected incremental production emission count"}, rows
+
+            with patch("run.subprocess.run"), patch("run.subprocess.check_output", return_value="Example.cs\0"), \
+                    patch("run.invoke", side_effect=execute):
+                result, _ = run_tool("rmut", args, {"cache_inputs": {}, "incremental_patch": "edit.patch"}, root / "run")
+            self.assertEqual(result["error"], "Unexpected incremental production emission count")
+            self.assertNotIn("fresh", result)
+
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.
 Incremental phase block probe: 3 calls, 3.000 elapsed seconds.
