@@ -444,3 +444,49 @@ A shared compiler retry requests the pipe again and re-enables cleanup.
 The harness checks the shutdown timing and marker order. Profiled
 comparisons also require a direct VSTest sample and reject an overlapping
 build compiler. Samples cannot exclude overlap between observations.
+
+[Profiled installed comparison on 7c1c35f](https://github.com/RuiCostafrg/rmut/actions/runs/50124656743)
+confirmed shutdown in 0.108 seconds with no sampled build compiler during
+direct switched VSTest. Its sampled control peak was 159338496 bytes.
+Baseline project tests produced the highest sample at 410734592 bytes.
+All 396 reported edits matched Stryker and all raw outcomes matched the
+prior incremental Rmut control. The eight selected edits matched the
+fresh controls with three kills and five survivors, 118 tests per edit.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 48.042 | 29.007 | 1.656 | 0.50 |
+| CPU seconds | 75.299 | 38.861 | 1.938 | 0.80 |
+| Peak bytes | 412024832 | 396959744 | 1.038 | 0.80 |
+
+All three targets were missed. The late compiler interval consumed about
+39.2 CPU seconds. Emission including concurrent analyzer work consumed
+18.192 elapsed seconds across 260 requests. The compiler reported 2.71 GB
+allocated through the last edit.
+
+On ARM64, disabling tiered compilation for a local replay with tiered PGO
+already off reduced cumulative JIT time from 13.01 to 3.08 seconds. It
+increased elapsed time from 47.20 to 71.75 seconds and child CPU time
+from 73.11 to 131.23 seconds. Both matched all 241 SDK diagnostic sets,
+exit codes and successful reference hashes. Keep tiered compilation enabled.
+
+### Reuse per-path options and emission buffers
+
+The disposable compiler resolves analyzer settings once per source path
+for each captured plan. It still checks configuration file contents before
+each edit and falls back on a change. Unknown paths use normal resolution.
+Each serial request truncates the implementation and metadata streams,
+replacing buffers over 1 MiB. Returned reference bytes remain independent.
+
+One ARM64 replay ran the candidate first, then the unchanged 7c1c35f client
+with tiered compilation on and tiered PGO off. Both matched all 241 SDK
+diagnostic-code sets, exit codes and successful reference hashes.
+
+| Compiler replay | Elapsed seconds | Child CPU seconds | Allocated bytes | Child max RSS KiB |
+| --- | ---: | ---: | ---: | ---: |
+| Reused options and buffers | 43.50 | 72.71 | 1981693440 | 212636 |
+| Original | 44.95 | 76.48 | 2146264856 | 215512 |
+
+The difference in cumulative managed allocations was 164571416 bytes.
+This single compiler-only comparison does not establish an end-to-end
+improvement or a reduction of that size in peak memory.

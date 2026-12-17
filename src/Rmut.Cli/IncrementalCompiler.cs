@@ -21,6 +21,21 @@ internal sealed class IncrementalCompiler
     private readonly AnalyzerOptions options;
     private CSharpCompilation compilation;
     private GeneratorDriver driver;
+    // The disposable compiler handles requests serially. Only copied reference
+    // bytes escape a request. Discard oversized buffers before the next edit.
+    private MemoryStream implementation = new();
+    private MemoryStream metadata = new();
+
+    private static MemoryStream ResetBuffer(ref MemoryStream buffer)
+    {
+        if (buffer.Capacity > 1024 * 1024)
+        {
+            buffer.Dispose();
+            buffer = new MemoryStream();
+        }
+        buffer.SetLength(0);
+        return buffer;
+    }
     private readonly (string Path, string Text)[] configFiles;
 
     // Owned by one disposable compiler client. Only the emission allowlist
@@ -51,7 +66,7 @@ internal sealed class IncrementalCompiler
             AnalyzerConfig.Parse(file.Text, file.Path)).ToArray(), out var diagnostics);
         if (!diagnostics.IsEmpty)
             throw new InvalidDataException("Cannot resolve analyzer configuration.");
-        var provider = new OptionsProvider(configs);
+        var provider = new OptionsProvider(configs, command.SourceFiles.Select(file => file.Path));
         options = new AnalyzerOptions([], provider);
         var paths = command.AnalyzerReferences.Select(a => Path.GetFullPath(a.FilePath, directory)).ToArray();
         AssemblyLoadContext.Default.Resolving += (context, name) =>
@@ -76,7 +91,7 @@ internal sealed class IncrementalCompiler
             return sdk?.Resolve(path, r.Properties) ?? MetadataReference.CreateFromFile(path, r.Properties);
         });
         compilation = CSharpCompilation.Create(command.CompilationName, trees, metadata,
-            command.CompilationOptions.WithSyntaxTreeOptionsProvider(new TreeOptions(configs)));
+            command.CompilationOptions.WithSyntaxTreeOptionsProvider(new TreeOptions(provider)));
     }
 
     private static bool MayReportError(DiagnosticAnalyzer analyzer, CSharpCompilationOptions options)
@@ -173,7 +188,7 @@ internal sealed class IncrementalCompiler
         var reports = analyzers.IsEmpty || attached is not null ? ImmutableArray<Diagnostic>.Empty :
             updated.WithAnalyzers(analyzers, options).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
         var emitStarted = Stopwatch.GetTimestamp();
-        using var reference = new MemoryStream();
+        var reference = ResetBuffer(ref metadata);
         using var resources = updated.CreateDefaultWin32Resources(true, false, null, null);
         var emitted = updated.Emit(assembly, pdbStream: command.EmitPdb ? Stream.Null : null, win32Resources: resources, metadataPEStream: reference,
             options: command.EmitOptions.WithIncludePrivateMembers(false));
@@ -197,7 +212,7 @@ internal sealed class IncrementalCompiler
     {
         if (!arguments.SequenceEqual(current) ||
             configFiles.Any(file => File.ReadAllText(file.Path) != file.Text)) return null;
-        using var assembly = new MemoryStream();
+        var assembly = ResetBuffer(ref implementation);
         if (edit is not null && !compilation.SyntaxTrees.Any(t => t.FilePath == edit.Path))
             return null;
         var (errors, reference, success, generated, timing) = Emit(current, assembly, edit);
@@ -216,7 +231,7 @@ internal sealed class IncrementalCompiler
             return null;
         if (edit is { WriteOutputs: false })
             return new ProcessResult(0, "", "") { Timing = timing, IncrementalEmission = true, InMemoryReference = reference };
-        File.WriteAllBytes(output, assembly.ToArray());
+        File.WriteAllBytes(output, assembly.GetBuffer().AsSpan(0, checked((int)assembly.Length)));
         File.WriteAllBytes(command.OutputRefFilePath!, reference);
         return new ProcessResult(0, "", "") { Timing = timing, IncrementalEmission = true };
     }
@@ -239,29 +254,40 @@ internal sealed class IncrementalCompiler
         public Assembly LoadFromPath(string path) => AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
     }
 
-    private sealed class Options(ImmutableDictionary<string, string> values) : AnalyzerConfigOptions
+    private sealed class Options(AnalyzerConfigOptionsResult result) : AnalyzerConfigOptions
     {
-        public override IEnumerable<string> Keys => values.Keys;
-        public override bool TryGetValue(string key, out string value) => values.TryGetValue(key, out value!);
+        public override IEnumerable<string> Keys => result.AnalyzerOptions.Keys;
+        public override bool TryGetValue(string key, out string value) => result.AnalyzerOptions.TryGetValue(key, out value!);
+        public bool TryGetDiagnostic(string id, out ReportDiagnostic value) => result.TreeOptions.TryGetValue(id, out value);
     }
 
-    private sealed class OptionsProvider(AnalyzerConfigSet configs) : AnalyzerConfigOptionsProvider
+    // Config files are checked against the capture on each emission. Replaced
+    // trees keep their original path, so resolve the same rules just once.
+    private sealed class OptionsProvider(AnalyzerConfigSet configs, IEnumerable<string> paths) : AnalyzerConfigOptionsProvider
     {
-        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(configs.GlobalConfigOptions.AnalyzerOptions);
-        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => new Options(configs.GetOptionsForSourcePath(tree.FilePath).AnalyzerOptions);
-        public override AnalyzerConfigOptions GetOptions(AdditionalText text) => new Options(configs.GetOptionsForSourcePath(text.Path).AnalyzerOptions);
+        private readonly Dictionary<string, Options> files = paths.Distinct(StringComparer.Ordinal)
+            .ToDictionary(path => path, path => new Options(configs.GetOptionsForSourcePath(path)), StringComparer.Ordinal);
+
+        public Options Resolve(string path) => files.TryGetValue(path, out var existing)
+            ? existing : new Options(configs.GetOptionsForSourcePath(path));
+
+        public override AnalyzerConfigOptions GlobalOptions { get; } = new Options(configs.GlobalConfigOptions);
+        public override AnalyzerConfigOptions GetOptions(SyntaxTree tree) => Resolve(tree.FilePath);
+        public override AnalyzerConfigOptions GetOptions(AdditionalText text) => Resolve(text.Path);
+        public bool TryGetGlobal(string id, out ReportDiagnostic value) =>
+            configs.GlobalConfigOptions.TreeOptions.TryGetValue(id, out value);
     }
 
-    private sealed class TreeOptions(AnalyzerConfigSet configs) : SyntaxTreeOptionsProvider
+    private sealed class TreeOptions(OptionsProvider provider) : SyntaxTreeOptionsProvider
     {
         public override GeneratedKind IsGenerated(SyntaxTree tree, CancellationToken token) =>
-            configs.GetOptionsForSourcePath(tree.FilePath).AnalyzerOptions.TryGetValue("generated_code", out var value)
+            provider.GetOptions(tree).TryGetValue("generated_code", out var value)
                 && bool.TryParse(value, out var generated)
                 ? generated ? GeneratedKind.MarkedGenerated : GeneratedKind.NotGenerated
                 : GeneratedKind.Unknown;
         public override bool TryGetDiagnosticValue(SyntaxTree tree, string id, CancellationToken token, out ReportDiagnostic value) =>
-            configs.GetOptionsForSourcePath(tree.FilePath).TreeOptions.TryGetValue(id, out value);
+            provider.Resolve(tree.FilePath).TryGetDiagnostic(id, out value);
         public override bool TryGetGlobalDiagnosticValue(string id, CancellationToken token, out ReportDiagnostic value) =>
-            configs.GlobalConfigOptions.TreeOptions.TryGetValue(id, out value);
+            provider.TryGetGlobal(id, out value);
     }
 }

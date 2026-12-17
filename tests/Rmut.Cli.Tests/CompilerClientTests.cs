@@ -185,9 +185,11 @@ public sealed class CompilerClientTests
             var source = Path.Combine(directory.FullName, "Example.cs");
             const string clean = "public class C { public int Get() => 3; }";
             File.WriteAllText(source, clean);
+            var config = Path.Combine(directory.FullName, ".editorconfig");
+            File.WriteAllText(config, "root = true\n[Example.cs]\ngenerated_code = false\n");
             directory.CreateSubdirectory("obj");
             string[] arguments = ["/noconfig", "/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
-                "/out:obj/Example.dll", "/refout:obj/Api.dll", "Example.cs",
+                "/out:obj/Example.dll", "/refout:obj/Api.dll", "Example.cs", "/analyzerconfig:" + config,
                 "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll"),
                 "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.NetAnalyzers.dll"),
                 .. Directory.GetFiles(references, "*.dll").Select(path => "/reference:" + path)];
@@ -211,6 +213,10 @@ public sealed class CompilerClientTests
             Assert.True(restored.Timing?.Attached);
             Assert.Equal(original.InMemoryReference, restored.InMemoryReference);
             Assert.Equal(clean, File.ReadAllText(source));
+            File.AppendAllText(config, "dotnet_diagnostic.CA1822.severity = error\n");
+            var changedRules = await Compile(clean);
+            Assert.Equal(-1, changedRules.ExitCode);
+            Assert.Null(changedRules.InMemoryReference);
         }
         finally
         {
