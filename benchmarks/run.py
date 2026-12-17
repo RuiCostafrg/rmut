@@ -398,6 +398,21 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def selected_batch_positions(log, expected_edits):
+    # The pinned SmartEnum selection needs one isolated compile per edit.
+    # Strict block probes are separate from these ordinary classifications.
+    classified = 0
+    positions = []
+    for line in log.splitlines():
+        if line.startswith("Fresh compile-only classification "):
+            classified += 1
+        elif line == "Switched batch completed with 2 workers.":
+            positions.append(classified)
+    if positions != list(range(2, expected_edits + 1, 2)):
+        raise ValueError("Selected batches did not precede unrelated classifications")
+    return positions
+
+
 def verify_xunit_inventory(log, expected_tests, expected_edits):
     controls = re.findall(r"^Isolated xUnit control matched (\d+) project tests\.$", log, re.M)
     executed = re.findall(r"^Switched execution ([0-9A-F]{64})$", log, re.M)
@@ -600,6 +615,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
+                            result["classifications_before_batches"] = selected_batch_positions(
+                                log, spec["expected_xunit_runs"])
                             result["compiler_through_last_edit"] = compiler_counters(log)
                             result["memory_edits"] = verify_memory_edits(
                                 log, spec["expected_production_compiles"], spec["expected_downstream_replays"])

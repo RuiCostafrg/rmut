@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, compiler_counters, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -81,6 +81,15 @@ Incremental phase persistent compiler client: 3 calls, 2.500 elapsed seconds.
                 verify_baseline_seed(log, True)
         with self.assertRaises(ValueError):
             verify_baseline_seed(reuse, False)
+
+    def test_selected_batches_precede_unrelated_classifications(self):
+        check = "Fresh compile-only classification reused the verified test reference.\n"
+        batch = "Switched batch completed with 2 workers.\n"
+        log = (check * 2 + batch) * 4 + check * 12
+        self.assertEqual(selected_batch_positions(log, 8), [2, 4, 6, 8])
+        for bad in (check + log, log.replace(check, "", 1), log.replace(batch, "", 1), log + batch):
+            with self.assertRaises(ValueError):
+                selected_batch_positions(bad, 8)
 
     def test_xunit_requires_a_control_and_one_suite_per_switch(self):
         control = "Isolated xUnit control matched 118 project tests.\n"

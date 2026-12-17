@@ -59,6 +59,8 @@ struct Prepared {
 
 #[derive(Serialize)]
 struct MutantResult {
+    #[serde(skip)]
+    source_index: usize,
     id: String,
     path: String,
     line: usize,
@@ -525,12 +527,20 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         }
         classification.push((compiled, uncertain));
     }
-    let mut mutants = sources
-        .paths
-        .iter()
-        .zip(&candidates)
-        .enumerate()
-        .flat_map(|(index, (source, file))| {
+    // Run selected suites before compile-only requests accumulate compiler
+    // state. Keep source indices unchanged for the host and probe lookups.
+    let selected_first = switched
+        && std::env::var("RMUT_MEMORY_EDITS").as_deref() == Ok("1")
+        && sources.paths.iter().any(|source| !source.selected);
+    let mut order: Vec<_> = (0..sources.paths.len()).collect();
+    if selected_first {
+        order.sort_by_key(|&index| !sources.paths[index].selected);
+    }
+    let mut mutants = order
+        .into_iter()
+        .flat_map(|index| {
+            let source = &sources.paths[index];
+            let file = &candidates[index];
             file.mutations
                 .iter()
                 .map(move |mutant| (index, source, mutant))
@@ -705,6 +715,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             )?;
             result.details = logged.details;
             report.mutants.push(MutantResult {
+                source_index: index,
                 id: mutant.id.clone(),
                 path: source.path.clone(),
                 line: mutant.line,
@@ -716,6 +727,11 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 result,
             });
         }
+    }
+    if selected_first {
+        // Compatibility probes consume contiguous per-file slices in discovery
+        // order. Stable sorting also preserves nested edit order within a file.
+        report.mutants.sort_by_key(|row| row.source_index);
     }
     let mut first = 0;
     for (index, ((source, file), (compiled, uncertain))) in sources
@@ -915,6 +931,7 @@ mod block_filter_tests {
         let mut results: Vec<_> = edits
             .iter()
             .map(|edit| MutantResult {
+                source_index: 0,
                 id: edit.id.clone(),
                 path: "C.cs".to_owned(),
                 line: edit.line,

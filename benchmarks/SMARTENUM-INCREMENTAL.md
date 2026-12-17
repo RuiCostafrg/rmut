@@ -341,3 +341,39 @@ diagnostic-code sets, exit codes and successful reference SHA-256 values.
 
 This single full pair excludes baseline builds, downstream compilation
 and test execution. It cannot establish an installed-tool improvement.
+
+[Installed pair on 8729d6c](https://github.com/RuiCostafrg/rmut/actions/runs/50087502506)
+matched all 396 reported edits and the prior raw Rmut results. The eight
+selected edits matched the fresh controls and Stryker with three kills and
+five survivors. Each ran 118 tests. No cached outcomes were reused.
+
+| Process-tree measurement | Rmut | Stryker.NET | Ratio | Target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 35.992 | 19.877 | 1.811 | 0.50 |
+| CPU seconds | 62.747 | 28.934 | 2.169 | 0.80 |
+| Peak bytes | 432586752 | 368824320 | 1.173 | 0.80 |
+
+This diagnostic missed every gate. Of 18.266 seconds in the compiler
+client, production emission including analyzer work took 13.074 seconds
+and downstream requests took 3.334 seconds. The client reported 10.792
+seconds of cumulative JIT time, 2.79 GB allocated and 189/93/23 garbage
+collections. Baseline and switched preparation alone took 11.713 seconds
+against a total budget of 9.938 seconds.
+
+Delaying tier promotion in a separate local 241-edit ARM64 replay reduced
+JIT time from 12.78 to 1.99 seconds but increased elapsed time from 46.17
+to 77.30 seconds and CPU from 72.99 to 143.01 seconds. Both matched the
+SDK diagnostics and reference hashes. The trial retains normal promotion.
+
+### Selected suites before unrelated classifications
+
+An [earlier memory trace](https://github.com/RuiCostafrg/rmut/actions/runs/49917561510)
+showed two test hosts overlapping a mature compiler at the sampled peak.
+The memory-edits trial now schedules selected files first after the block
+probes. It preserves isolated checks, the two-worker limit and original
+file indices. Rust restores discovery order before compatibility filtering.
+A protocol replay with 396 edits and simulated passing compiler responses
+moved the first batch from after 204 classifications to after two with an
+identical report. The installed harness requires the four two-worker
+batches after 2, 4, 6 and 8 ordinary classifications respectively. A
+profiled run is diagnostic only.
