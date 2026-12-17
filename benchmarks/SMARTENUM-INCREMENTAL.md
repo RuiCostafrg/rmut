@@ -42,7 +42,13 @@ compilations. These timings overlap. A separate SDK replay found nine
 distinct changed reference assemblies across those 11 checks. The local
 host experiment now requires nine downstream compilations and two exact
 reference matches in the same snapshot. Each production edit still compiles
-independently. The installed result for that change is pending.
+independently. The [installed run on b052f15](https://github.com/RuiCostafrg/rmut/actions/runs/49941870388)
+confirmed both matches, nine downstream compilations and 269 compiler requests.
+The unprofiled pair took 47.13 versus 18.61 seconds, 80.87 versus 24.56 CPU
+seconds and 541,261,824 versus 457,908,224 bytes peak memory. All ratios
+failed (2.533, 3.293, 1.182). Compiler requests took 31.29 seconds against
+a total elapsed budget of 9.31 seconds. The different runner and single
+pair preclude attributing the timing difference to those two matches.
 
 ## What matched
 

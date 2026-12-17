@@ -32,3 +32,11 @@ delegate type to qualify for prediction. Both passes check every prediction
 against the SDK. Neither models arbitrary analyzer configuration or proves
 that method diagnostics include all errors discovered during emission.
 Keep these predictions out of the mutation report and cache.
+
+The SDK also recompiles all 233 cases outside ThrowHelper with the production
+patch reversed, using a separate private compiler server. The comparison
+requires identical rejection IDs and reference assembly digests for every
+edit and repair. It checks this one exception-message change only. It
+does not establish that edits in other files generally preserve compilation,
+or authorize reusing test results. The eight edits in ThrowHelper are always
+excluded from the seed comparison. Neither pass writes to Rmut's cache.
