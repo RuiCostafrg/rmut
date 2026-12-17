@@ -23,3 +23,4 @@ dotnet build "$probe/probe.csproj" -c Release -p:UseSharedCompilation=false
 python3 "$probe/compare.py" "$1" "$DOTNET_ROOT/sdk/10.0.404/Roslyn/bincore/csc.dll"
 dotnet "$probe/bin/Release/net10.0/probe.dll"
 dotnet "$probe/bin/Release/net10.0/probe.dll" --method
+dotnet "$probe/bin/Release/net10.0/probe.dll" --lanes

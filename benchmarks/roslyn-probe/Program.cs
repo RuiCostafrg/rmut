@@ -44,17 +44,21 @@ var baseline = CSharpCompilation.Create("Ardalis.SmartEnum", trees, metadata, co
 GeneratorDriver driver = CSharpGeneratorDriver.Create(generators, parseOptions: command.ParseOptions);
 driver = driver.RunGeneratorsAndUpdateCompilation(baseline, out var updated, out var diagnostics);
 var expected = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes("baseline.dll")));
+var metrics = new PhaseMetrics();
 var (errors, digest) = await Classify(updated, diagnostics);
 if (errors.Length != 0 || digest != expected)
     throw new InvalidDataException($"Baseline reference mismatch {digest} vs {expected} [{string.Join(',', errors)}]");
 
 async Task<(string[], string)> Classify(Compilation compilation, ImmutableArray<Diagnostic> messages)
 {
+    metrics.Start();
     var reports = await compilation.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+    metrics.Mark("analyzers");
     using var reference = new MemoryStream();
     using var resources = compilation.CreateDefaultWin32Resources(true, false, null, null);
     var result = compilation.Emit(Stream.Null, win32Resources: resources, metadataPEStream: reference,
         options: command.EmitOptions.WithIncludePrivateMembers(false));
+    metrics.Mark("emit");
     var ids = result.Diagnostics.Concat(reports).Concat(messages)
         .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id is "AD0001" or "CS8784" or "CS8785")
         .Select(d => d.Id).Distinct().Order().ToArray();
@@ -113,11 +117,17 @@ if (!StableClosures(stable.Compilation, stable.Method, same.Compilation, same.Me
     throw new InvalidDataException("Failed to distinguish stable and changed lambda bindings.");
 Console.WriteLine("Baseline and compiler, analyzer, generator, reference and closure controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
-bool scoped = args is ["--method"];
-Console.WriteLine(scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
+bool lanes = args is ["--lanes"];
+bool scoped = lanes || args is ["--method"];
+Console.WriteLine(lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
 using var process = Process.GetCurrentProcess();
+metrics.Reset();
 var startCpu = process.TotalProcessorTime;
 var timer = Stopwatch.StartNew();
+bool Stable(BaseMethodDeclarationSyntax before, Compilation compiled, BaseMethodDeclarationSyntax after) =>
+    StableClosures(updated, before, compiled, after) && !HasMethodGroup(updated, before) && !HasMethodGroup(compiled, after);
+
+var predictions = lanes ? await Lanes.Run(cases.RootElement, baseline, driver, analyzers, metrics, Stable) : null;
 int count = 0, rejected = 0, changed = 0, predicted = 0;
 var fullTime = TimeSpan.Zero;
 foreach (var item in cases.RootElement.EnumerateArray())
@@ -128,44 +138,55 @@ foreach (var item in cases.RootElement.EnumerateArray())
     var span = new TextSpan(item.GetProperty("offset").GetInt32(), original.Length);
     if (tree.GetText().ToString(span) != original)
         throw new InvalidDataException($"Bad source offset {path} {span}");
-    var edit = tree.WithChangedText(tree.GetText().WithChanges(new TextChange(span, item.GetProperty("replacement").GetString())));
-    // Each edit branches from the same unmodified compilation and generator state.
-    var sample = baseline.ReplaceSyntaxTree(tree, edit);
-    driver.RunGeneratorsAndUpdateCompilation(sample, out var compiled, out var messages);
     string[] ids;
     string hash;
-    var method = scoped ? EnclosingMethod(tree, span) : null;
-    var replacement = new TextSpan(span.Start, item.GetProperty("replacement").GetString().Length);
-    var body = method is null ? null : EnclosingMethod(edit, replacement);
-    string[] localErrors = null;
-    if (body is not null && body.SpanStart == method.SpanStart && tree.IsEquivalentTo(edit, topLevel: true) &&
-        messages.Length == 0 && compiled.SyntaxTrees.Count() == trees.Length)
+    if (predictions is not null && predictions.TryGetValue(count, out var prediction))
     {
-        var model = compiled.GetSemanticModel(edit);
-        var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
-        localErrors = model.GetDiagnostics(body.Span).Concat(reports)
-            .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
-            .Select(d => d.Id).Distinct().Order().ToArray();
-    }
-    if (localErrors is { Length: > 0 })
-    {
-        // A compiler error needs no assembly. Still check the exact diagnostic IDs against the SDK.
-        ids = localErrors;
-        hash = null;
-        predicted++;
-    }
-    else if (localErrors is not null && StableClosures(updated, method, compiled, body) &&
-        !HasMethodGroup(updated, method) && !HasMethodGroup(compiled, body))
-    {
-        ids = localErrors;
-        hash = expected;
+        ids = prediction;
+        hash = ids.Length == 0 ? expected : null;
         predicted++;
     }
     else
     {
-        var started = timer.Elapsed;
-        (ids, hash) = await Classify(compiled, messages);
-        fullTime += timer.Elapsed - started;
+        metrics.Start();
+        var edit = tree.WithChangedText(tree.GetText().WithChanges(new TextChange(span, item.GetProperty("replacement").GetString())));
+        // Each edit branches from the same unmodified compilation and generator state.
+        var sample = baseline.ReplaceSyntaxTree(tree, edit);
+        metrics.Mark("syntax");
+        driver.RunGeneratorsAndUpdateCompilation(sample, out var compiled, out var messages);
+        metrics.Mark("generators");
+        string[] localErrors = null;
+        if (scoped && !lanes)
+        {
+            var method = EnclosingMethod(tree, span);
+            var replacement = new TextSpan(span.Start, item.GetProperty("replacement").GetString().Length);
+            var body = method is null ? null : EnclosingMethod(edit, replacement);
+            if (body is not null && body.SpanStart == method.SpanStart && tree.IsEquivalentTo(edit, topLevel: true) &&
+                messages.Length == 0 && compiled.SyntaxTrees.Count() == trees.Length)
+            {
+                var model = compiled.GetSemanticModel(edit);
+                var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
+                localErrors = model.GetDiagnostics(body.Span).Concat(reports)
+                    .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
+                    .Select(d => d.Id).Distinct().Order().ToArray();
+                metrics.Mark("method diagnostics");
+                if (localErrors.Length == 0 && !Stable(method, compiled, body))
+                    localErrors = null;
+                metrics.Mark("eligibility");
+            }
+        }
+        if (localErrors is not null)
+        {
+            ids = localErrors;
+            hash = ids.Length == 0 ? expected : null;
+            predicted++;
+        }
+        else
+        {
+            var started = timer.Elapsed;
+            (ids, hash) = await Classify(compiled, messages);
+            fullTime += timer.Elapsed - started;
+        }
     }
     if (!ids.SequenceEqual(item.GetProperty("errors").EnumerateArray().Select(i => i.GetString())) ||
         hash != item.GetProperty("digest").GetString())
@@ -175,12 +196,14 @@ foreach (var item in cases.RootElement.EnumerateArray())
     count++;
 }
 Console.WriteLine($"Method predictions {predicted}, full compilations {count - predicted}, full time {fullTime.TotalSeconds:F2}s");
-if (scoped && predicted == 0)
-    throw new InvalidDataException("No method predictions exercised.");
+if (predicted != (scoped ? 212 : 0))
+    throw new InvalidDataException("Unexpected number of method predictions.");
 Console.WriteLine($"Cases {count}, rejected {rejected}, changed references {changed}, elapsed {timer.Elapsed.TotalSeconds:F2}s, " +
     $"CPU {(process.TotalProcessorTime - startCpu).TotalSeconds:F2}s, process peak {process.PeakWorkingSet64} bytes");
 if ((count, rejected, changed) != (241, 56, 11))
     throw new InvalidDataException("Unexpected case inventory.");
+
+metrics.Print();
 
 static bool HasMethodGroup(Compilation compilation, BaseMethodDeclarationSyntax method)
 {
