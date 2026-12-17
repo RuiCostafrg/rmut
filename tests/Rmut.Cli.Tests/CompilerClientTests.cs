@@ -142,6 +142,56 @@ public sealed class CompilerClientTests
         }
     }
 
+    [Fact]
+    public async Task AttachedAnalyzersRejectPreviewUseAndDoNotLeakBetweenMemoryEdits()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-attached-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
+            var sdk = Directory.GetParent(compiler)!.Parent!.Parent!;
+            var analyzers = Path.Combine(sdk.FullName, "Sdks", "Microsoft.NET.Sdk", "analyzers");
+            var references = Path.Combine(sdk.Parent!.Parent!.FullName, "packs", "Microsoft.NETCore.App.Ref",
+                "10.0.15", "ref", "net10.0");
+            var source = Path.Combine(directory.FullName, "Example.cs");
+            const string clean = "public class C { public int Get() => 3; }";
+            File.WriteAllText(source, clean);
+            directory.CreateSubdirectory("obj");
+            string[] arguments = ["/noconfig", "/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
+                "/out:obj/Example.dll", "/refout:obj/Api.dll", "Example.cs",
+                "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.CSharp.NetAnalyzers.dll"),
+                "/analyzer:" + Path.Combine(analyzers, "Microsoft.CodeAnalysis.NetAnalyzers.dll"),
+                .. Directory.GetFiles(references, "*.dll").Select(path => "/reference:" + path)];
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            Task<ProcessResult> Compile(string edit) => client.CompileAsync(directory.FullName, arguments,
+                deadline.Token, emit: true, edit: new CompilerClient.Edit(source, edit));
+
+            var original = await Compile(clean);
+            Assert.True(original.Timing?.Attached);
+            Assert.NotEmpty(original.InMemoryReference!);
+            var preview = await Compile("[System.Runtime.Versioning.RequiresPreviewFeatures] class Preview {} " +
+                "class Consumer { Preview x = new Preview(); }");
+            // Analyzer failures require a disk retry. Never accept the emitted bytes.
+            Assert.Equal(-1, preview.ExitCode);
+            Assert.Null(preview.InMemoryReference);
+            var missing = await Compile("public class C { public int Get() {} }");
+            Assert.True(missing.Timing?.Attached);
+            Assert.Contains("CS0161", missing.Diagnostics);
+            var restored = await Compile(clean);
+            Assert.True(restored.Timing?.Attached);
+            Assert.Equal(original.InMemoryReference, restored.InMemoryReference);
+            Assert.Equal(clean, File.ReadAllText(source));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Theory]
     [InlineData("config", "CA1822")]
     [InlineData("command", "CA1822")]

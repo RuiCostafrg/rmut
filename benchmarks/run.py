@@ -471,6 +471,9 @@ def verify_memory_edits(log, production, downstream):
             phases.append("disk" if "changed reference" in line else "ordinary")
     expected = sum(a == b and a != "disk" for a, b in zip(phases, phases[1:]))
     edits = calls("in-memory classification")
+    attached = re.findall(r"^Roslyn attached analyzer requests: (\d+)$", log, re.M)
+    if attached != [str(edits)]:
+        raise ValueError("Expected attached analyzers for every in-memory edit")
     retained = calls("retained memory plan")
     if (len(phases) != production or phases.count("disk") != downstream
             or edits != production - downstream or retained != expected

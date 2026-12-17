@@ -3,7 +3,7 @@ using System.Diagnostics;
 
 namespace Rmut.Cli;
 
-internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs);
+internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached);
 
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {

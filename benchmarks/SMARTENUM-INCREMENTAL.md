@@ -218,3 +218,50 @@ pairs with identical IDs. The harness now verifies those four pairs and the
 Roslyn timings cover input updates, generators, analyzers and emission within
 each incremental compiler request. Neither set should be added to the parent
 request timings.
+
+## Selection-aware scheduling
+
+[Run 50057331101](https://github.com/RuiCostafrg/rmut/actions/runs/50057331101)
+on `719a4c2` confirmed four full two-worker batches, eight isolated xUnit
+suites of 118 tests each and all 396 reported outcomes. The selected raw
+results matched the independent fresh controls. The 260 incremental requests
+and nine downstream builds completed without a compiler fallback.
+
+| Single pair | Rmut | Stryker.NET | Ratio | Gate |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 62.329 | 23.248 | 2.681 | 0.500 |
+| CPU seconds | 112.093 | 34.097 | 3.288 | 0.800 |
+| Peak bytes | 526,516,224 | 458,358,784 | 1.149 | 0.800 |
+
+The runner differed from the previous trial. All three metrics missed the
+target. The batch count improved, but the two runs cannot establish a speedup.
+
+| Compiler phase | Total seconds | p50 ms | p95 ms |
+| --- | ---: | ---: | ---: |
+| Input updates | 0.226 | 0.69 | 1.69 |
+| Generators | 1.149 | 2.38 | 5.37 |
+| Analyzers | 17.026 | 63.33 | 119.89 |
+| Assembly emission | 18.654 | 68.41 | 120.77 |
+
+Compiler requests used 43.16 seconds, including the four phases above.
+Baseline setup, build, snapshot, tests and cache took 9.05 seconds overall.
+Switched preparation used another 4.24 seconds and test batches used 2.52.
+Even eliminating all compiler requests would leave 19.17 seconds against
+an 11.62 second budget.
+
+## Attached analyzer experiment
+
+The in-memory experiment uses the SDK 10.0.404 analyzer driver to consume
+events from the compilation that emits the implementation and reference
+assemblies. It waits for the driver to finish and reads its diagnostics
+before accepting an edit. Each request owns a separate analyzer manager
+and event queue. Disk requests and the SDK audit keep separate analyzer
+and emission passes. The host still retries through a restored workspace
+when a request fails or the compiler process exits unexpectedly.
+
+This uses internal Roslyn APIs only in the opt-in disposable compiler
+process. The harness requires an attached driver for every in-memory edit.
+For these requests the emission timer includes concurrent analyzer work.
+The analyzer timer measures setup and remaining wait, so compare the sum
+of the two timers with earlier runs. A lower analyzer timer alone cannot
+establish a performance improvement.

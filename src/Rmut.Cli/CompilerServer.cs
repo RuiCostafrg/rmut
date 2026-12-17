@@ -106,6 +106,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var p95 = values[(int)Math.Ceiling(values.Length * .95) - 1];
             return FormattableString.Invariant($"Roslyn {phase}: {values.Length} calls, {values.Sum():F2} ms total, {median:F2} ms p50, {p95:F2} ms p95.");
         }
+        var attached = timings.Count(t => t.Attached);
+        if (attached > 0) yield return $"Roslyn attached analyzer requests: {attached}";
         yield return Summary("inputs", t => t.InputMs);
         yield return Summary("generators", t => t.GeneratorMs);
         yield return Summary("analyzers", t => t.AnalyzerMs);

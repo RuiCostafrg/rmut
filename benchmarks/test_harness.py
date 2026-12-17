@@ -179,13 +179,16 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
         disk = "Fresh compile-only classification recompiled tests against the changed reference.\n"
         probe = "Mixed binary probe src/Example.cs [123]: Passed\n"
         log = (probe + ordinary * 2 + disk + ordinary + probe * 2 +
-               """Incremental phase in-memory classification: 6 calls, 10 elapsed seconds.
+               """Roslyn attached analyzer requests: 6
+Incremental phase in-memory classification: 6 calls, 10 elapsed seconds.
 Incremental phase retained memory plan: 2 calls, 1 elapsed seconds.
 Incremental phase snapshot reset: 7 calls, 2 elapsed seconds.
 Incremental phase verified compile reset: 4 calls, 1 elapsed seconds.
 """)
         self.assertEqual(verify_memory_edits(log, 7, 1), {"edits": 6, "retained": 2})
-        for bad in (log + log, "", log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),
+        for bad in (log + log, "", log.replace("requests: 6", "requests: 5"),
+                    log.replace("requests: 6", "requests: 6\nRoslyn attached analyzer requests: 6"),
+                    log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),
                     log.replace("2 calls", "3 calls").replace("4 calls", "3 calls"),
                     log.replace("4 calls", "3 calls"), log.replace(disk, ordinary),
                     log.replace(probe, "", 1), log.replace(ordinary + probe, probe + ordinary)):

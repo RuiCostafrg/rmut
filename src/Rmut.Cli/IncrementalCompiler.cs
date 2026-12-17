@@ -166,18 +166,27 @@ internal sealed class IncrementalCompiler
         var generatorsStarted = Stopwatch.GetTimestamp();
         driver = driver.RunGeneratorsAndUpdateCompilation(input, out var updated, out var messages);
         var analyzersStarted = Stopwatch.GetTimestamp();
-        var reports = analyzers.IsEmpty ? ImmutableArray<Diagnostic>.Empty :
+        // The opt-in in-memory path never executes the emitted implementation.
+        using var attached = edit is not null && !analyzers.IsEmpty
+            ? new AttachedAnalyzers(updated, analyzers, options) : null;
+        if (attached is not null) updated = attached.Compilation;
+        var reports = analyzers.IsEmpty || attached is not null ? ImmutableArray<Diagnostic>.Empty :
             updated.WithAnalyzers(analyzers, options).GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
         var emitStarted = Stopwatch.GetTimestamp();
         using var reference = new MemoryStream();
         using var resources = updated.CreateDefaultWin32Resources(true, false, null, null);
         var emitted = updated.Emit(assembly, pdbStream: command.EmitPdb ? Stream.Null : null, win32Resources: resources, metadataPEStream: reference,
             options: command.EmitOptions.WithIncludePrivateMembers(false));
+        var emitFinished = Stopwatch.GetTimestamp();
+        if (attached is not null) reports = attached.Finish();
+        // With an attached driver, emission includes overlapping analyzer work.
+        // AnalyzerMs counts only setup and the remaining wait after emission.
         var timing = new EmissionTiming(
             Stopwatch.GetElapsedTime(started, generatorsStarted).TotalMilliseconds,
             Stopwatch.GetElapsedTime(generatorsStarted, analyzersStarted).TotalMilliseconds,
-            Stopwatch.GetElapsedTime(analyzersStarted, emitStarted).TotalMilliseconds,
-            Stopwatch.GetElapsedTime(emitStarted).TotalMilliseconds);
+            Stopwatch.GetElapsedTime(analyzersStarted, emitStarted).TotalMilliseconds +
+                Stopwatch.GetElapsedTime(emitFinished).TotalMilliseconds,
+            Stopwatch.GetElapsedTime(emitStarted, emitFinished).TotalMilliseconds, attached is not null);
         var errors = emitted.Diagnostics.Concat(reports).Concat(messages)
             .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id is "AD0001" or "CS8784" or "CS8785")
             .ToArray();
