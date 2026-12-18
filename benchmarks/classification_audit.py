@@ -52,7 +52,14 @@ def compare_builds(seed_log, edited_log, changed_path):
             or any(key[0] == changed or seed_probes[key][0] != status
                    for key, (status, _) in probes.items())):
         raise ValueError("Changed probe inputs or compiler diagnostics")
-    return {"unchanged_probes": len(probes),
+    def seconds(rows, rejected):
+        return round(sum(ms for status, ms in rows.values() if (status != "compiled") == rejected) / 1000, 4)
+
+    return {"compiled_edit_seconds": seconds(eligible, False),
+            "rejected_edit_seconds": seconds(eligible, True),
+            "compiled_probe_seconds": seconds(probes, False),
+            "rejected_probe_seconds": seconds(probes, True),
+            "unchanged_probes": len(probes),
             "rejected_probes": sum(status != "compiled" for status, _ in probes.values()),
             "probe_seconds": round(sum(ms for _, ms in probes.values()) / 1000, 4),
             "unchanged_edits": len(eligible),

@@ -979,3 +979,11 @@ The current file mode, workspace, SDK, packages, manifest, restore graph,
 environment and execution settings still participate. Both launches use
 the same shell so the working directory is reflected consistently in PWD.
 A reconstructed fingerprint grants no cache hits. Every compilation runs.
+
+Audit results split time by successful and rejected edits and probes.
+The pair's compiler budget projects the remaining elapsed time if all
+unchanged-file edits cost zero, then if all unchanged probes were free
+as well. Both estimates use disjoint request timers. Neither subtracts
+nested client time again. Applying the initial audit's 3.754-second probe
+timer leaves 12.163 seconds in the second scenario, still 0.087 seconds
+above budget before paying any reuse validation cost.

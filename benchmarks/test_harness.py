@@ -263,6 +263,21 @@ class SnapshotRouteTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 compiler_budget({**pair, "rmut": {**pair["rmut"], key: value}})
 
+    def test_audit_projects_disjoint_requests_without_subtracting_client_twice(self):
+        candidate = dict(elapsed_seconds=12, cpu_seconds=9, peak_memory_bytes=81,
+                         persistent_compilations=2, compiler_client_seconds=4,
+                         compiler_costs={"emitted": {"calls": 2, "cpu_ms": 1500}},
+                         classification_audit=dict(unchanged_request_seconds=5, probe_seconds=1),
+                         request_costs={"requests": {"fresh request": {"elapsed_seconds": 6},
+                                                     "block probe": {"elapsed_seconds": 1}}})
+        pair = {"rmut": candidate, "stryker": dict(elapsed_seconds=10, cpu_seconds=10, peak_memory_bytes=100)}
+        scenarios = compiler_budget(pair)["elapsed_seconds"]["zero_cost_scenarios"]
+        self.assertEqual(scenarios["edits"]["remaining_seconds"], 7)
+        self.assertEqual(scenarios["edits_and_probes"]["additional_savings_needed"], 1)
+        candidate["classification_audit"]["probe_seconds"] = 2
+        with self.assertRaises(ValueError):
+            compiler_budget(pair)
+
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.
 Incremental phase block probe: 3 calls, 3.000 elapsed seconds.

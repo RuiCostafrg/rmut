@@ -22,7 +22,9 @@ class ClassificationAuditTests(unittest.TestCase):
 
     def test_only_unchanged_files_contribute_to_projected_savings(self):
         self.assertEqual(compare_builds(self.seed, self.current, "Message.cs"),
-                         dict(unchanged_probes=1, rejected_probes=1, probe_seconds=0.045,
+                         dict(compiled_edit_seconds=0.1, rejected_edit_seconds=0.02,
+                              compiled_probe_seconds=0, rejected_probe_seconds=0.045,
+                              unchanged_probes=1, rejected_probes=1, probe_seconds=0.045,
                               unchanged_edits=2, rejected=1, selected_edits=1,
                               unchanged_request_seconds=0.12))
 

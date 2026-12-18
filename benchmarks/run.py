@@ -951,6 +951,21 @@ def compiler_budget(pair):
             "savings_needed": max(0, total - limit),
             "savings_needed_outside_compiler": max(0, total - cost - limit),
         }
+    if audit := candidate.get("classification_audit"):
+        # The request timers include all nested compiler and workspace costs.
+        # Keep this projection separate from the compiler-only estimate above.
+        wall = result["elapsed_seconds"]
+        remaining = candidate["elapsed_seconds"]
+        scenarios = {}
+        for label, key, phase in (("edits", "unchanged_request_seconds", "fresh request"),
+                                  ("edits_and_probes", "probe_seconds", "block probe")):
+            seconds = audit[key]
+            if not 0 <= seconds <= candidate["request_costs"]["requests"][phase]["elapsed_seconds"] + 0.001:
+                raise ValueError(f"Audit timing exceeds {phase} duration")
+            remaining -= seconds
+            scenarios[label] = {"remaining_seconds": remaining,
+                                "additional_savings_needed": max(0, remaining - wall["budget"])}
+        wall["zero_cost_scenarios"] = scenarios
     # Peak memory is simultaneous and cannot be decomposed by subtraction.
     result["peak_memory_bytes"] = {
         "savings_needed": max(0, candidate["peak_memory_bytes"] -
