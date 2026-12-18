@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -30,6 +30,19 @@ class SnapshotRouteTests(unittest.TestCase):
         for rows in ([baseline], [switched, dict(switched, processes=[console, server])]):
             with self.assertRaises(ValueError):
                 verify_compiler_shutdown(log, {"intervals": rows})
+
+    def test_baseline_inventory_and_execution_are_separate(self):
+        seed = "Recorded xUnit project inventory from baseline TRX.\n"
+        run = "Fresh xUnit baseline matched 118 seed project tests.\n"
+        self.assertEqual(verify_xunit_baseline(seed, 118, True, False), 0)
+        self.assertEqual(verify_xunit_baseline(run, 118, False, False), 118)
+        self.assertEqual(verify_xunit_baseline("", 118, False, True), 0)
+        for log in ("", seed, seed + run, run * 2, run.replace("118", "117")):
+            with self.assertRaises(ValueError):
+                verify_xunit_baseline(log, 118, False, False)
+        for initial, fresh in [(True, False), (False, True)]:
+            with self.assertRaises(ValueError):
+                verify_xunit_baseline(run, 118, initial, fresh)
 
     def test_direct_xunit_control_requires_a_single_verified_run_before_compilation(self):
         marker = "Switched xUnit control verified against original project inputs.\n"

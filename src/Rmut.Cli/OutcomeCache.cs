@@ -9,7 +9,7 @@ namespace Rmut.Cli;
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null, string? XunitInventory = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -23,6 +23,8 @@ internal sealed class OutcomeCache
     public bool SnapshotInvalidated { get; private set; }
     private readonly Dictionary<string, Outcome> recorded = new(StringComparer.Ordinal);
     private Entry? previous;
+    internal string? ProjectInventory { get; set; }
+    internal string? SeedInventory => ReadEntry()?.XunitInventory;
     private bool reused;
     private string? fingerprint;
     private string? inputPrefix;
@@ -200,7 +202,7 @@ internal sealed class OutcomeCache
             if (!AuthoredInputsStillMatch(cancellation))
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try

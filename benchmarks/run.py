@@ -426,6 +426,14 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def verify_xunit_baseline(log, expected, seed, fresh):
+    inventory = log.splitlines().count("Recorded xUnit project inventory from baseline TRX.")
+    runs = re.findall(r"^Fresh xUnit baseline matched (\d+) seed project tests\.$", log, re.M)
+    if inventory != int(seed) or runs != ([] if seed or fresh else [str(expected)]):
+        raise ValueError("Expected project TRX on seed and one full xUnit baseline only on the measured run")
+    return int(runs[0]) if runs else 0
+
+
 def verify_direct_xunit_control(log):
     marker = "Switched xUnit control verified against original project inputs."
     calls = re.findall(r"^Incremental phase xunit control tests: (\d+) calls,", log, re.M)
@@ -444,8 +452,8 @@ def verify_compiler_shutdown(log, profile=None, *, direct_xunit=False):
         raise ValueError("Expected one compiler shutdown before switched control")
     result = {"seconds": float(timing[0][1])}
     if profile is not None:
-        # The project baseline runs VSTest under dotnet test. The xUnit
-        # control runs before the local compiler client and mutant batches.
+        # The baseline uses --runtimeconfig first. The switched control uses
+        # --depsfile first and precedes the compiler client and mutants.
         controls = []
         for row in profile["intervals"]:
             commands = [p["command"] for p in row["processes"]]
@@ -735,6 +743,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     bool(re.match(r"^(Block probe |Mixed block probe |Isolated pattern probe |Mixed binary probe |Default return retry )", line))
                     and "[" in line for line in log.splitlines()
                 )
+                if ENV.get("RMUT_MEMORY_EDITS") == "1" and spec.get("require_xunit_inventory"):
+                    result["direct_baseline_tests"] = verify_xunit_baseline(
+                        log, spec["require_xunit_inventory"], seed, fresh)
                 if scoped and spec.get("require_xunit_inventory"):
                     result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
                 if scoped and spec.get("require_captured_snapshot"):

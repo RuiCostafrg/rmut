@@ -82,6 +82,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private VSTestConsole? vstestConsole;
     private readonly bool useXunit29;
     private Xunit29Launcher? baselineSuite;
+    internal int DirectBaselineTests { get; private set; }
     private Xunit29Launcher? switchedSuite;
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> xunitRuns = new();
     public IEnumerable<string> XunitRuns => xunitRuns;
@@ -187,12 +188,39 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         RecordPhase("baseline snapshot", snapshotStarted);
         var testStarted = Stopwatch.GetTimestamp();
-        var baseline = await TestAsync(privateProject, cancellation,
-            inventory: useXunit29 ? suite => baselineSuite = suite : null);
+        var memoryTrial = Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1";
+        if (memoryTrial && useXunit29 && seedCapture is not null && baselineSeed is not null &&
+            compilerServer is not null && OutcomeCache?.SeedInventory is { Length: 64 } hash &&
+            await ReadSeedEvaluationAsync(seedCapture, compilerServer, cancellation) is { } evaluated)
+        {
+            var discovery = evaluated.Discovery;
+            ConfigureSwitchedLaunch(baselineWorkspace.Map(project), baselineWorkspace.Root,
+                discovery.Target, discovery.Sdk, discovery.Host, discovery.Rid);
+            if (vstestConsole is not null)
+            {
+                try
+                {
+                    using var attempt = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    baselineSuite = await Xunit29Launcher.TryBaselineAsync(attempt.Map(evaluated.Test), hash, timeout, cancellation);
+                    DirectBaselineTests = baselineSuite?.Count ?? 0;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // The untouched project workspace remains available for VSTest.
+                    baselineSuite = null;
+                    DirectBaselineTests = 0;
+                }
+            }
+        }
+        var collectInventory = useXunit29 || (memoryTrial && OutcomeCache is not null && changedSources is null);
+        var baseline = DirectBaselineTests > 0 ? new RunResult(Outcome.Passed) :
+            await TestAsync(privateProject, cancellation, inventory: collectInventory ? suite => baselineSuite = suite : null);
         RecordPhase("baseline tests", testStarted);
         var cacheStarted = Stopwatch.GetTimestamp();
         if (baseline.Outcome == Outcome.Passed && OutcomeCache is not null && outcomeInputs is not null)
         {
+            if (memoryTrial && changedSources is null)
+                OutcomeCache.ProjectInventory = baselineSuite?.InventoryHash;
             if (seedCapture is not null && baselineSeed is not null && compilerServer is not null)
                 seedEvaluation = await ReadSeedEvaluationAsync(seedCapture, compilerServer, cancellation);
             await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,

@@ -743,3 +743,32 @@ reference hashes. The candidate allocated 1.906 GB against 1.923 GB and
 used 96.04 against 93.48 child CPU seconds. Other local tests overlapped
 the comparison. There was no clear gain, so the filtering was discarded.
 The error controls for SYSLIB1042 and promoted SYSLIB1045 remain.
+
+[Hosted grouped emission on a90ab67](https://github.com/RuiCostafrg/rmut/actions/runs/50209675116)
+matched all 241 SDK cases. The 14 grouped emissions covered 157 edits.
+There were 55 local rejections and 29 isolated builds. This compiler-only
+pass took 6.05 seconds and 16.45 CPU seconds versus 21.20 and 59.33 for
+isolated emission. Two edits can still mask each other's errors, so this
+experiment remains outside the runner.
+
+### Run the changed baseline against the seed test inventory
+
+The memory trial records a SHA-256 digest of sorted display names and
+method names from the original project TRX alongside the seed cache.
+The digest supplies no test results. A changed-source run using the
+explicit xUnit 2.9.3 default-settings launcher builds the current project
+and runs the entire unmutated suite in a disposable copy. It requires a
+validated build capture, a supported SDK launch configuration, and an
+exact inventory match with every test passing. A missing digest, failed
+test, duplicate, mismatch or unavailable launcher sends the untouched
+workspace through the normal project test path. The switched control
+and each mutant still run independently. The independent fresh control
+uses project VSTest. Benchmark logs must show exactly one seed TRX
+inventory and one fresh 118-case xUnit baseline on the measured run.
+
+On local ARM64 a stale experimental output directory contained different
+production DLLs under the test output and production intermediate paths.
+The isolated host and archived VSTest run each reported 39 failures there.
+After rebuilding from clean source, the host and project TRX matched all
+118 display names, methods and passing results. The runtime baseline
+capture requires equal production DLL bytes before the shortcut is eligible.

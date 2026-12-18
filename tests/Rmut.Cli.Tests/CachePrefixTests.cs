@@ -46,6 +46,7 @@ public sealed class CachePrefixTests
 
             var seed = await Load();
             var report = new RunReport(new(Outcome.Passed), []);
+            seed.ProjectInventory = new string('A', 64);
             seed.Remember("edit", new(Outcome.Passed));
             seed.Save(report, default);
             var bytes = File.ReadAllBytes(cachePath);
@@ -58,6 +59,7 @@ public sealed class CachePrefixTests
             File.Delete(dotnet);
             File.WriteAllText(source, "changed");
             var changed = await Load();
+            Assert.Equal(seed.ProjectInventory, changed.SeedInventory);
             Assert.True(changed.RejectedBeforeDependencies);
             Assert.False(changed.InputsVerified);
             Assert.Null(changed.Find("edit"));

@@ -11,6 +11,20 @@ internal sealed class Xunit29Launcher
     private readonly Dictionary<string, string> expected = new(StringComparer.Ordinal);
     public int Count => expected.Count;
 
+    // Only the identities travel across runs. Every case must execute again.
+    internal string InventoryHash => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(expected.OrderBy(pair => pair.Key, StringComparer.Ordinal))));
+
+    internal static Xunit29Launcher? MatchSeed(Row[] rows, string hash)
+    {
+        var suite = new Xunit29Launcher();
+        foreach (var row in rows)
+            if (row is null || !row.Passed || string.IsNullOrEmpty(row.Display) || string.IsNullOrEmpty(row.Method) ||
+                !suite.expected.TryAdd(row.Display, row.Method))
+                return null;
+        return suite.Count > 0 && suite.InventoryHash == hash ? suite : null;
+    }
+
     // Compare test inputs across the original and switched builds. Production
     // assemblies intentionally change and are checked by the selector guard.
     internal static async Task<string?> TestFingerprintAsync(string assembly, CancellationToken cancellation)
@@ -78,7 +92,15 @@ internal sealed class Xunit29Launcher
     }
 
     internal async Task<RunResult?> TryRunAsync(string assembly, KeyValuePair<string, string>? selection,
-        TimeSpan timeout, CancellationToken cancellation)
+        TimeSpan timeout, CancellationToken cancellation) =>
+        await ExecuteAsync(assembly, selection, timeout, cancellation) is { } rows ? Validate(rows) : null;
+
+    internal static async Task<Xunit29Launcher?> TryBaselineAsync(string assembly, string hash,
+        TimeSpan timeout, CancellationToken cancellation) =>
+        await ExecuteAsync(assembly, null, timeout, cancellation, baseline: true) is { } rows ? MatchSeed(rows, hash) : null;
+
+    private static async Task<Row[]?> ExecuteAsync(string assembly, KeyValuePair<string, string>? selection,
+        TimeSpan timeout, CancellationToken cancellation, bool baseline = false)
     {
         try
         {
@@ -102,11 +124,12 @@ internal sealed class Xunit29Launcher
             var host = Path.Combine(AppContext.BaseDirectory, "Rmut.Xunit29Host.dll");
             var process = await DotnetProcess.RunAsync(directory, timeout, cancellation,
                 selection is { } edit ? new Dictionary<string, string> { [edit.Key] = edit.Value } : null,
-                ["exec", "--depsfile", deps, "--runtimeconfig", config, host, assembly, report]);
+                // Keep the baseline distinguishable in the three-argument process samples.
+                baseline ? ["exec", "--runtimeconfig", config, "--depsfile", deps, host, assembly, report]
+                    : ["exec", "--depsfile", deps, "--runtimeconfig", config, host, assembly, report]);
             if (process.TimedOut || process.ExitCode != 0)
                 return null;
-            var rows = JsonSerializer.Deserialize<Row[]>(await File.ReadAllTextAsync(report, cancellation));
-            return rows is null ? null : Validate(rows);
+            return JsonSerializer.Deserialize<Row[]>(await File.ReadAllTextAsync(report, cancellation));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception
             or JsonException or InvalidOperationException)

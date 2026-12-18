@@ -101,6 +101,10 @@ internal static class NativeRunner
                         var baselineStarted = Stopwatch.GetTimestamp();
                         var baseline = await session.BaselineAsync(cancellation);
                         session.RecordPhase("baseline request", baselineStarted);
+                        if (session.DirectBaselineTests > 0)
+                            log($"Fresh xUnit baseline matched {session.DirectBaselineTests} seed project tests.");
+                        if (session.OutcomeCache?.ProjectInventory is not null)
+                            log("Recorded xUnit project inventory from baseline TRX.");
                         if (session.UsedBaselineBuildMode is { } buildMode)
                             log($"Baseline build mode: {buildMode}");
                         if (session.OutcomeCache is { RejectedBeforeDependencies: true })

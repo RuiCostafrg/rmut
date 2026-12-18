@@ -66,6 +66,22 @@ public sealed class Xunit29LauncherTests
         Assert.False(suite.Matches(Xunit29Launcher.Read(XElement.Parse(Trx.Replace("Check", "Other")))!));
     }
 
+    [Fact]
+    public void SeedHashRequiresEveryPassingCaseInAnyOrder()
+    {
+        var original = Xunit29Launcher.Read(XElement.Parse(Trx))!;
+        var one = new Xunit29Launcher.Row("case 1", "Cases.Check", true);
+        var two = one with { Display = "case 2" };
+        var hash = original.InventoryHash;
+        Assert.True(original.Matches(Xunit29Launcher.MatchSeed([two, one], hash)!));
+        Assert.Null(Xunit29Launcher.MatchSeed([one], hash));
+        Assert.Null(Xunit29Launcher.MatchSeed([one, one], hash));
+        Assert.Null(Xunit29Launcher.MatchSeed([one, two with { Passed = false }], hash));
+        Assert.Null(Xunit29Launcher.MatchSeed([one, two with { Method = "Cases.Other" }], hash));
+        Assert.Null(Xunit29Launcher.MatchSeed([one, two], "stale"));
+        Assert.Null(Xunit29Launcher.MatchSeed([], hash));
+    }
+
     [Theory]
     [InlineData("case 1", "case 2")]
     [InlineData("Passed", "NotExecuted")]
