@@ -3,7 +3,7 @@ using System.Diagnostics;
 
 namespace Rmut.Cli;
 
-internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached);
+internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached, double? BodyRejectionMs = null);
 
 internal sealed record CompilerCounters(double CpuMs, double JitMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2, string Pgo,
     double PauseMs, long CommittedBytes, long AvailableBytes, long JitMethods, long JitIlBytes);

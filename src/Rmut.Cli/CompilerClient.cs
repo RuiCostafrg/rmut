@@ -71,7 +71,7 @@ internal sealed class CompilerClient : IDisposable
         }
     }
 
-    internal sealed record Edit(string Path, string Content, bool WriteOutputs = false);
+    internal sealed record Edit(string Path, string Content, bool WriteOutputs = false, bool CheckEmptyBody = false);
     // This stream is serial. A null argument list refers only to the last
     // acknowledged edit in this child, never to a cached compile result.
     private string[]? previousArguments;

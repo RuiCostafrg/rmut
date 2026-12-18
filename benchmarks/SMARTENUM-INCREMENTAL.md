@@ -930,3 +930,27 @@ edits and counts 56 rejections. Summed request durations include snapshot
 validation and downstream compilation. They estimate the work under review,
 not guaranteed savings. No outcome, build or validation is skipped. Source
 hashes alone cannot validate a compiler plan, dependencies or generators.
+
+### Reject empty method bodies before full emission
+
+Set `empty_body_rejection=true` with `memory_edits=true` for the
+experimental incremental comparison. After running generators, the
+disposable compiler checks whether exactly one method body became an
+empty block with unchanged declarations. It asks Roslyn for diagnostics
+over the entire method. Only CS0161, optionally accompanied by CS0177,
+can stop emission. The repair still gets its own full compilation.
+Strict probes, materialized outputs, changed declarations, directives
+in the removed body and possible analyzer error promotion retain the
+existing path. No successful result is inferred from local diagnostics.
+
+An ARM64 replay matched all 241 SDK error sets, exit codes and successful
+reference digests. It rejected 36 bodies early, including all nine
+CS0161/CS0177 combinations. One local pass used 80.74 compiler CPU
+seconds versus 92.18 with full emission and took 59.43 versus 62.58
+seconds. These are isolated compiler numbers. The installed benchmark
+must account for 224 full emissions or attempts and 36 early failures
+across the 260 production requests, including the 19 strict probes.
+
+A follow-up with the explicit per-request flag again matched all 241
+cases and took the early path 36 times. It used 89.33 compiler CPU seconds
+and 56.98 seconds elapsed. The variation warrants an installed comparison.

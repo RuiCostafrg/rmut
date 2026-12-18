@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 using Microsoft.CodeAnalysis.Text;
 
 namespace Rmut.Cli;
@@ -19,6 +20,7 @@ internal sealed class IncrementalCompiler
     private readonly CSharpCommandLineArguments command;
     private readonly ImmutableArray<DiagnosticAnalyzer> analyzers;
     private readonly AnalyzerOptions options;
+    private readonly bool allowBodyRejection;
     private CSharpCompilation compilation;
     private GeneratorDriver driver;
     // The disposable compiler handles requests serially. Only copied reference
@@ -80,6 +82,7 @@ internal sealed class IncrementalCompiler
         // analyzers in the candidate when configuration cannot promote them.
         var all = command.CompilationOptions.GeneralDiagnosticOption == ReportDiagnostic.Error ||
             configFiles.Any(file => file.Text.Contains("error", StringComparison.OrdinalIgnoreCase));
+        allowBodyRejection = !all && !arguments.Contains("/warnaserror+:0436");
         analyzers = references.SelectMany(r => r.GetAnalyzers(LanguageNames.CSharp))
             .Where(a => all || MayReportError(a, command.CompilationOptions)).ToImmutableArray();
         var generators = references.SelectMany(r => r.GetGenerators(LanguageNames.CSharp));
@@ -155,6 +158,31 @@ internal sealed class IncrementalCompiler
         return true;
     }
 
+    // Only the removed method body may change. Ask Roslyn for its complete
+    // diagnostics including out parameters. Never infer success from this.
+    private Diagnostic[]? EmptyBodyErrors(Compilation updated, CompilerClient.Edit edit)
+    {
+        var before = compilation.SyntaxTrees.Single(t => t.FilePath == edit.Path);
+        var original = before.GetText().ToString();
+        if (edit.Content.Length >= original.Length) return null;
+        var start = 0;
+        while (start < edit.Content.Length && original[start] == edit.Content[start]) start++;
+        if (start == 0 || start == edit.Content.Length || edit.Content[start - 1] != '{' ||
+            edit.Content[start] != '}' || !original.AsSpan(original.Length - edit.Content.Length + start)
+                .SequenceEqual(edit.Content.AsSpan(start))) return null;
+        var originalBlock = before.GetRoot().FindToken(start - 1).Parent as BlockSyntax;
+        if (originalBlock?.Parent is not BaseMethodDeclarationSyntax ||
+            originalBlock.Span.End != original.Length - edit.Content.Length + start + 1 ||
+            originalBlock.ContainsDirectives) return null;
+        var tree = updated.SyntaxTrees.Single(t => t.FilePath == edit.Path);
+        if (tree.GetRoot().FindToken(start - 1).Parent is not BlockSyntax { Parent: BaseMethodDeclarationSyntax method } ||
+            !before.IsEquivalentTo(tree, topLevel: true)) return null;
+        var errors = updated.GetSemanticModel(tree).GetDiagnostics(method.Span)
+            .Where(d => d.Severity == DiagnosticSeverity.Error).ToArray();
+        return errors.Any(d => d.Id == "CS0161") && errors.All(d => d.Id is "CS0161" or "CS0177")
+            ? errors : null;
+    }
+
     private (Diagnostic[] Errors, byte[] Reference, bool Success, bool Generated, EmissionTiming Timing) Emit(string[] current, Stream assembly, CompilerClient.Edit? edit = null)
     {
         if (!arguments.SequenceEqual(current))
@@ -181,6 +209,13 @@ internal sealed class IncrementalCompiler
         var generatorsStarted = Stopwatch.GetTimestamp();
         driver = driver.RunGeneratorsAndUpdateCompilation(input, out var updated, out var messages);
         var analyzersStarted = Stopwatch.GetTimestamp();
+        if (allowBodyRejection && edit is { WriteOutputs: false, CheckEmptyBody: true } && messages.IsEmpty &&
+            updated.SyntaxTrees.Count() == compilation.SyntaxTrees.Length &&
+            EmptyBodyErrors(updated, edit) is { } rejection)
+            return (rejection, [], false, false, new EmissionTiming(
+                Stopwatch.GetElapsedTime(started, generatorsStarted).TotalMilliseconds,
+                Stopwatch.GetElapsedTime(generatorsStarted, analyzersStarted).TotalMilliseconds,
+                0, 0, false, Stopwatch.GetElapsedTime(analyzersStarted).TotalMilliseconds));
         // The opt-in in-memory path never executes the emitted implementation.
         using var attached = edit is not null && !analyzers.IsEmpty
             ? new AttachedAnalyzers(updated, analyzers, options) : null;

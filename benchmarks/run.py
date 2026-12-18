@@ -589,16 +589,17 @@ def request_costs(log, elapsed):
             "requests": rows, "other_seconds": round(max(0, other), 4)}
 
 
-def emission_costs(log, expected, downstream=0):
+def emission_costs(log, expected, downstream=0, body_rejections=0):
     metrics = {}
     for phase, calls, total, p50, p95 in re.findall(
-            r"^Roslyn (inputs|generators|analyzers|emission|downstream client): (\d+) calls, (\d+\.\d+) ms total, "
+            r"^Roslyn (inputs|generators|analyzers|emission|downstream client|empty body rejection): (\d+) calls, (\d+\.\d+) ms total, "
             r"(\d+\.\d+) ms p50, (\d+\.\d+) ms p95\.$", log, re.M):
-        count = downstream if phase == "downstream client" else expected
+        count = {"downstream client": downstream, "empty body rejection": body_rejections,
+                 "emission": expected - body_rejections}.get(phase, expected)
         if not count or phase in metrics or int(calls) != count or not float(p50) <= float(p95) <= float(total):
             raise ValueError(f"Inconsistent Roslyn timings for {phase}")
         metrics[phase] = {"calls": int(calls), "total_ms": float(total), "p50_ms": float(p50), "p95_ms": float(p95)}
-    if len(metrics) != 4 + bool(downstream):
+    if len(metrics) != 4 + bool(downstream) + bool(body_rejections):
         raise ValueError("Missing Roslyn phase timings")
     return metrics
 
@@ -682,7 +683,7 @@ def verify_downstream_analyzers(log, expected):
     return expected
 
 
-def verify_memory_edits(log, production, downstream):
+def verify_memory_edits(log, production, downstream, body_rejections=0):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
         if len(counts) != 1:
@@ -700,8 +701,8 @@ def verify_memory_edits(log, production, downstream):
     expected = sum(a == b and a != "disk" for a, b in zip(phases, phases[1:]))
     edits = calls("in-memory classification")
     attached = re.findall(r"^Roslyn attached analyzer requests: (\d+)$", log, re.M)
-    if attached != [str(production)]:
-        raise ValueError("Expected attached analyzers for every in-memory edit")
+    if attached != [str(production - body_rejections)]:
+        raise ValueError("Expected attached analyzers for every full emission")
     materialized = calls("materialized classification")
     if materialized != downstream:
         raise ValueError("Expected materialized production outputs for every downstream check")
@@ -828,9 +829,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         rejections = spec["expected_incremental_rejections"] if emissions else 0
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
+                        body_rejections = 36 if ENV.get("RMUT_EMPTY_BODY_REJECTION") == "1" else 0
                         if emissions:
                             result["roslyn_costs"] = emission_costs(
-                                log, emissions + rejections, result["persistent_compilations"] - emissions - rejections)
+                                log, emissions + rejections, result["persistent_compilations"] - emissions - rejections, body_rejections)
                         result["incremental_rejections"] = rejections
                         result["incremental_emissions"] = emissions
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
@@ -854,7 +856,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_client_seconds"] = compiler_client_seconds(
                                 log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
-                                log, spec["expected_production_compiles"], spec["expected_downstream_replays"])
+                                log, spec["expected_production_compiles"], spec["expected_downstream_replays"], body_rejections)
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:

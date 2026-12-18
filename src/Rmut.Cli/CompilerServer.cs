@@ -164,10 +164,14 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             yield return Summary("downstream client", downstreamMs);
         var attached = timings.Count(t => t.Attached);
         if (attached > 0) yield return $"Roslyn attached analyzer requests: {attached}";
+        var bodyRejections = timings.Where(t => t.BodyRejectionMs.HasValue).ToArray();
+        if (bodyRejections.Length != 0)
+            yield return Summary("empty body rejection", bodyRejections.Select(t => t.BodyRejectionMs!.Value));
         yield return Summary("inputs", timings.Select(t => t.InputMs));
         yield return Summary("generators", timings.Select(t => t.GeneratorMs));
         yield return Summary("analyzers", timings.Select(t => t.AnalyzerMs));
-        yield return Summary("emission", timings.Select(t => t.EmitMs));
+        if (timings.Count > bodyRejections.Length)
+            yield return Summary("emission", timings.Where(t => !t.BodyRejectionMs.HasValue).Select(t => t.EmitMs));
     }
 
     public int AuditedResponses { get; private set; }
@@ -230,6 +234,9 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
                 if (selected.Length < arguments.Length) trimmedDownstream++;
                 arguments = selected;
             }
+            if (production && !rejectFrameworkTypeConflicts && edit is { WriteOutputs: false } &&
+                Environment.GetEnvironmentVariable("RMUT_EMPTY_BODY_REJECTION") == "1")
+                edit = edit with { CheckEmptyBody = true };
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
             if (result.Counters is { } sample)

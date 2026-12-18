@@ -229,6 +229,12 @@ class SnapshotRouteTests(unittest.TestCase):
         self.assertEqual(emission_costs(log, 260)["emission"]["p95_ms"], .9)
         downstream = "Roslyn downstream client: 9 calls, 123.00 ms total, 0.30 ms p50, 0.90 ms p95.\n"
         self.assertEqual(emission_costs(log + downstream, 260, 9)["downstream client"]["calls"], 9)
+        early = downstream.replace("downstream client: 9", "empty body rejection: 36")
+        split = log.replace("emission: 260", "emission: 224") + downstream
+        self.assertEqual(emission_costs(split + early, 260, 9, 36)["empty body rejection"]["calls"], 36)
+        for bad in (split, split + early * 2, log + downstream + early, split + early.replace("36", "35")):
+            with self.assertRaises(ValueError):
+                emission_costs(bad, 260, 9, 36)
         for bad in (log, log + downstream * 2, log + downstream.replace("9 calls", "11 calls")):
             with self.assertRaises(ValueError):
                 emission_costs(bad, 260, 9)

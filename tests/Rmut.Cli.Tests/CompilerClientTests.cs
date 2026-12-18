@@ -232,6 +232,58 @@ public sealed class CompilerClientTests
     }
 
     [Fact]
+    public async Task EmptyBodyRejectionMatchesFullDiagnosticsAndNeverPredictsSuccess()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-empty-body-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
+            var sdk = Directory.GetParent(compiler)!.Parent!.Parent!;
+            var runtime = Path.Combine(sdk.Parent!.Parent!.FullName, "packs", "Microsoft.NETCore.App.Ref",
+                "10.0.15", "ref", "net10.0", "System.Runtime.dll");
+            var source = Path.Combine(directory.FullName, "Example.cs");
+            const string clean = "class C { int Get() { return 1; } int Try(out int n) { n = 1; return n; } void Set() { Get(); } }";
+            File.WriteAllText(source, clean);
+            directory.CreateSubdirectory("obj");
+            string[] arguments = ["/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
+                "/reference:" + runtime, "/out:obj/Example.dll", "/refout:obj/Api.dll", "Example.cs"];
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            Task<ProcessResult> Check(string content, bool early, bool strict = false) =>
+                client.CompileAsync(directory.FullName, strict ? [.. arguments, "/warnaserror+:0436"] : arguments,
+                    deadline.Token, emit: true, edit: new CompilerClient.Edit(source, content, CheckEmptyBody: early));
+            foreach (var body in new[] { "{ return 1; }", "{ n = 1; return n; }" })
+            {
+                var edit = clean.Replace(body, "{}");
+                var full = await Check(edit, false);
+                var early = await Check(edit, true);
+                Assert.Equal(1, early.ExitCode);
+                Assert.True(early.Timing?.BodyRejectionMs > 0);
+                Assert.Null(early.InMemoryReference);
+                Assert.Contains("CS0161", early.Diagnostics);
+                Assert.Equal(body.Contains("n ="), early.Diagnostics.Contains("CS0177"));
+                Assert.Equal(full.Diagnostics.Split('\n').Order(), early.Diagnostics.Split('\n').Order());
+                Assert.Null((await Check(edit, true, strict: true)).Timing?.BodyRejectionMs);
+            }
+            var valid = await Check(clean.Replace("{ Get(); }", "{}"), true);
+            Assert.Equal(0, valid.ExitCode);
+            Assert.NotEmpty(valid.InMemoryReference!);
+            Assert.Null(valid.Timing?.BodyRejectionMs);
+            var other = await Check(clean.Replace("return 1;", "return missing;"), true);
+            Assert.Contains("CS0103", other.Diagnostics);
+            Assert.Null(other.Timing?.BodyRejectionMs);
+            Assert.Equal(clean, File.ReadAllText(source));
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task AttachedAnalyzersRejectPreviewUseAndDoNotLeakBetweenMemoryEdits()
     {
         if (!OperatingSystem.IsLinux()) return;
