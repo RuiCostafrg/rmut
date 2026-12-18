@@ -772,3 +772,44 @@ The isolated host and archived VSTest run each reported 39 failures there.
 After rebuilding from clean source, the host and project TRX matched all
 118 display names, methods and passing results. The runtime baseline
 capture requires equal production DLL bytes before the shortcut is eligible.
+
+[Installed run on c10a1e2](https://github.com/RuiCostafrg/rmut/actions/runs/50211062415)
+matched the 118-case baseline, the switched control and all 396 reported
+outcomes. The eight selected edits matched both fresh controls with three
+kills and five survivors. Excluded edits matched the previous raw Rmut
+control. Neither tool reused an outcome. This single unprofiled pair missed
+all three limits.
+
+| Process tree | Rmut | Stryker.NET | Rmut / Stryker.NET |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 38.157 | 25.398 | 1.502 |
+| CPU seconds | 65.853 | 37.453 | 1.758 |
+| Peak bytes | 337,936,384 | 384,671,744 | 0.879 |
+
+The new `compiler_budget` field in measured pair files counts the 269
+serial client calls once. They consumed 20.571 seconds (54% of elapsed)
+and 39.129 CPU seconds (59% of process-tree CPU). Even if every call were
+free, another 4.887 seconds would have to come from elsewhere. The same
+calculation on 50203568254 and 50178878765 leaves 2.113 and 8.803 seconds.
+These estimates hold other costs fixed. Peak memory needs a separate
+30,198,989-byte reduction on c10a1e2 because overlapping processes
+contribute to the peak.
+
+An ARM64 experiment ran whole-compilation diagnostics before emission
+on shortened sources containing empty blocks. It matched the 241 SDK
+diagnostic sets and reference digests, including nine CS0161/CS0177
+combinations. It took 63.38 seconds and 99.05 compiler CPU seconds
+against 59.70 and 87.80 for the control. Another local build overlapped
+the control. Disabling quick JIT for loops took 62.93 seconds and 92.66
+compiler CPU seconds against 65.64 and 94.06 in one follow-up pair.
+Neither experiment showed a convincing gain. Both were discarded.
+
+### Replay the switched production build
+
+The baseline build took 5.743 seconds and the switched build took 2.399
+seconds. In the memory-edits experiment, replay the captured production
+compiler arguments in the restored private baseline workspace. Keep all
+analyzers and require matching reference bytes before updating both output
+copies. A failed replay discards that workspace and triggers a clean build.
+The benchmark requires the replay marker, a valid switched control and
+only one MSBuild heap request when the default limits apply.

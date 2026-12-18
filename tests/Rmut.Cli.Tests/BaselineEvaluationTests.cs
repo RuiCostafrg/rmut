@@ -6,6 +6,53 @@ namespace Rmut.Cli.Tests;
 public sealed class BaselineEvaluationTests
 {
     [Fact]
+    public async Task SwitchedReplayPublishesOnlyWhenTheProductionReferenceIsUnchanged()
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var root = Directory.CreateTempSubdirectory("rmut-switched-replay-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            await using var server = await CompilerServer.TryCreateAsync(root.FullName, timeout, default);
+            Assert.NotNull(server);
+            string PathFor(string name) => Path.Combine(root.FullName, name);
+            string[] arguments = ["/nologo", "/target:library", "/out:Example.dll", "/refout:Api.dll",
+                "/deterministic+", "/debug:portable", "/nostdlib", "/reference:" + typeof(object).Assembly.Location,
+                "Example.cs"];
+            void Write(string member) => File.WriteAllText(PathFor("Example.cs"), $"public class Example {{ {member} }}");
+            Write("public int Value() => 1;");
+            var build = await server.ReplayAsync(root.FullName, timeout, default, arguments);
+            Assert.Equal(0, build.ExitCode);
+            var baseline = File.ReadAllBytes(PathFor("Api.dll"));
+            var original = File.ReadAllBytes(PathFor("Example.dll"));
+            Task<string?> Replay() => CompilerReplay.ReplayProductionAsync(server, root.FullName, arguments,
+                PathFor("Example.dll"), PathFor("Api.dll"), baseline, PathFor("Production.dll"),
+                PathFor("TestCopy.dll"), timeout, default);
+
+            Write("public int Value() => 2;");
+            Assert.Null(await Replay());
+            var switched = File.ReadAllBytes(PathFor("Example.dll"));
+            Assert.NotEqual(original, switched);
+            foreach (var name in new[] { "Production", "TestCopy" })
+            {
+                Assert.Equal(switched, File.ReadAllBytes(PathFor(name + ".dll")));
+                Assert.Equal(File.ReadAllBytes(PathFor("Example.pdb")), File.ReadAllBytes(PathFor(name + ".pdb")));
+            }
+            foreach (var invalid in new[] { "public long Value() => 3;", "public int Value() {}" })
+            {
+                Write(invalid);
+                Assert.NotNull(await Replay());
+                Assert.Equal(switched, File.ReadAllBytes(PathFor("TestCopy.dll")));
+                Assert.Equal(switched, File.ReadAllBytes(PathFor("Production.dll")));
+            }
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public void CaptureRequiresMatchingSdkAssetsAndProjectOutputs()
     {
         var root = Directory.CreateTempSubdirectory("rmut-evaluation-");

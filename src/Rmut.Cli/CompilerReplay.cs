@@ -494,25 +494,34 @@ internal sealed class CompilerReplay : IDisposable
             return null;
 
         var originalReference = await File.ReadAllBytesAsync(reference, cancellation);
+        var target = Path.Combine(directory, "bin", "Debug", framework, stem + ".dll");
+        Rejection = await ReplayProductionAsync(server, directory, arguments, assembly, reference,
+            originalReference, target, destination, timeout, cancellation);
+        return Rejection is null;
+    }
+
+    internal static async Task<string?> ReplayProductionAsync(CompilerServer server, string directory,
+        string[] arguments, string assembly, string reference, byte[] originalReference,
+        string target, string destination, TimeSpan timeout, CancellationToken cancellation)
+    {
+        var symbols = Path.ChangeExtension(assembly, ".pdb");
         File.Delete(assembly);
         File.Delete(reference);
         File.Delete(symbols);
-        Rejection = "Compiler replay failed to produce the expected outputs.";
         var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments);
-        if (compilation.ExitCode != 0 || !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
-            return false;
-        Rejection = "Compiler replay changed the production reference assembly.";
+        if (compilation.TimedOut || compilation.ExitCode != 0 ||
+            !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
+            return "Compiler replay failed to produce the expected outputs.";
         var newReference = await File.ReadAllBytesAsync(reference, cancellation);
         if (!originalReference.AsSpan().SequenceEqual(newReference))
-            return false;
+            return "Compiler replay changed the production reference assembly.";
 
-        var buildDirectory = Path.Combine(directory, "bin", "Debug", framework);
-        File.Copy(assembly, destination, overwrite: true);
-        File.Copy(symbols, Path.ChangeExtension(destination, ".pdb"), overwrite: true);
-        File.Copy(assembly, Path.Combine(buildDirectory, stem + ".dll"), overwrite: true);
-        File.Copy(symbols, Path.Combine(buildDirectory, stem + ".pdb"), overwrite: true);
-        Rejection = null;
-        return true;
+        foreach (var output in new[] { destination, target })
+        {
+            File.Copy(assembly, output, overwrite: true);
+            File.Copy(symbols, Path.ChangeExtension(output, ".pdb"), overwrite: true);
+        }
+        return null;
     }
 
     private static bool HasWildcardImports(string root, string toolsVersion, bool sdkDirectory)

@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -80,6 +80,30 @@ class SnapshotRouteTests(unittest.TestCase):
         self.assertEqual(first["sampled_peak_bytes"], 6)
         self.assertEqual([first["approx_cpu_seconds"], last["approx_cpu_seconds"]], [.0007, .0002])
         self.assertEqual(profile_intervals([], 1)["before_first_sample_cpu_seconds"], 1)
+
+    def test_switched_replay_requires_production_plan_and_only_one_msbuild(self):
+        plan = "Switched compilation replayed the full baseline production plan.\n"
+        ready = "Incremental compiler replay ready.\n"
+        build = "Incremental switched build ready.\n"
+        log = plan + ready + build
+        self.assertTrue(verify_switched_replay(log, True))
+        self.assertFalse(verify_switched_replay("", False))
+        for bad in (ready + build, plan + build, plan + ready, plan + log, log + ready,
+                    log + build, log + "Compiler replay skipped."):
+            with self.assertRaises(ValueError):
+                verify_switched_replay(bad, True)
+        with self.assertRaises(ValueError):
+            verify_switched_replay(log, False)
+        env = {"RMUT_MEMORY_EDITS": "1"}
+        heap = "Private baseline build requested 128 MiB managed heap per process.\n"
+        pgo = "Private incremental builds requesting TieredPGO=0: 1\n"
+        self.assertEqual(verify_private_heaps(heap, True, env, replay=True), {"baseline": 128})
+        self.assertEqual(verify_build_pgo(pgo, True, env, replay=True), 1)
+        with self.assertRaises(ValueError):
+            verify_private_heaps(heap + heap.replace("baseline", "switched").replace("128", "64"),
+                                 True, env, replay=True)
+        with self.assertRaises(ValueError):
+            verify_build_pgo(pgo.replace(": 1", ": 2"), True, env, replay=True)
 
     def test_heap_requests_are_scoped_and_ordered(self):
         baseline = "Private baseline build requested 128 MiB managed heap per process.\n"
@@ -180,6 +204,26 @@ class SnapshotRouteTests(unittest.TestCase):
                     log.replace("0.90", "0.12"), log.replace("123.00", "0.10")):
             with self.assertRaises(ValueError):
                 emission_costs(bad, 260)
+
+    def test_compiler_budget_counts_only_client_time_and_cpu(self):
+        log = ("Incremental phase persistent compiler client: 2 calls, 3.000 elapsed seconds.\n"
+               "Incremental phase fresh request: 2 calls, 4.000 elapsed seconds.\n")
+        for bad in ("", log + log, log.replace("2 calls", "1 calls")):
+            with self.assertRaises(ValueError):
+                compiler_client_seconds(bad, 2)
+        pair = {"stryker": {"elapsed_seconds": 10, "cpu_seconds": 10, "peak_memory_bytes": 100},
+                "rmut": {"elapsed_seconds": 10, "cpu_seconds": 9, "peak_memory_bytes": 81,
+                         "persistent_compilations": 2, "compiler_client_seconds": compiler_client_seconds(log, 2),
+                         "compiler_costs": {"emitted": {"calls": 1, "cpu_ms": 1500, "jit_ms": 300},
+                                            "rejected": {"calls": 1, "cpu_ms": 500}}}}
+        costs = compiler_budget(pair)
+        self.assertEqual(costs["elapsed_seconds"]["savings_needed_outside_compiler"], 2)
+        self.assertEqual(costs["cpu_seconds"]["compiler"], 2)
+        self.assertEqual(costs["cpu_seconds"]["savings_needed_outside_compiler"], 0)
+        self.assertEqual(costs["peak_memory_bytes"], {"savings_needed": 1})
+        for key, value in (("persistent_compilations", 3), ("compiler_client_seconds", 11), ("cpu_seconds", 1)):
+            with self.assertRaises(ValueError):
+                compiler_budget({**pair, "rmut": {**pair["rmut"], key: value}})
 
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.

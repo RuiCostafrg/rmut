@@ -37,6 +37,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private FreshBuildSnapshot? freshBuildSnapshot;
     private FreshBuildSnapshot? baselineSeed;
     private CompilerServer? seedServer;
+    private CompilerReplay.FreshCompilation? switchedPlan;
     private CompilerReplay.Evaluation? seedEvaluation;
     internal bool ReusedClassificationSeed { get; private set; }
     private bool initializeFreshBuild;
@@ -447,6 +448,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return;
             var original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             seedServer = server;
+            // Keep the unfiltered production arguments for the executable build.
+            switchedPlan = compilation;
             baselineSeed = new FreshBuildSnapshot(baselineWorkspace, original, fingerprint, paths.Intermediate,
                 copy, dependencies, packages)
             {
@@ -880,6 +883,23 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var replayed = skipRestore && compilerServer is { } server && compilerReplay is { } replay
             ? await replay.TryBuildAsync(server, timeout, cancellation)
             : null;
+        if (replayed is null && replayCompiler && originalTests is not null && DirectBaselineTests > 0 &&
+            seedEvaluation is { } evaluation && baselineSeed is { } seed && compilerServer is { } privateServer &&
+            privateServer == seedServer && switchedPlan is { Downstream: { } downstream } plan &&
+            downstream.CanReuseFor(plan.Sources) && files.All(f => plan.Sources.Contains(template.Map(originals[f.Index]))) &&
+            seed.DependenciesMatch() && seed.PackageFilesMatch() && !privateServer.HasSdkCommonTargetsHook() &&
+            privateServer.FindSdkEnvironmentOverride() is null)
+        {
+            // The baseline snapshot was restored at the captured absolute paths.
+            // A failed replay may have overwritten outputs. Discard that workspace
+            // and let PrepareSwitchedAsync perform a clean project build.
+            replaySetupRejection = await CompilerReplay.ReplayProductionAsync(privateServer, plan.Directory,
+                plan.Arguments, plan.Assembly, plan.Reference, plan.BaselineReference, evaluation.Production,
+                seed.TestProductionAssembly, timeout, cancellation);
+            replayed = replaySetupRejection is null && seed.DependenciesMatch() && seed.PackageFilesMatch();
+            if (replayed == true)
+                SwitchedPreparationDiagnostics.Add("Switched compilation replayed the full baseline production plan.");
+        }
         if (replayed is null)
         {
             if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))

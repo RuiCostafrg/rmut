@@ -490,20 +490,33 @@ def verify_baseline_mode(log, mode):
     return True
 
 
-def verify_private_heaps(log, scoped, env):
+def verify_switched_replay(log, scoped):
+    lines = log.splitlines()
+    marker = "Switched compilation replayed the full baseline production plan."
+    if lines.count(marker) != int(scoped) or (scoped and (
+            lines.count("Incremental compiler replay ready.") != 1 or
+            lines.count("Incremental switched build ready.") != 1 or
+            "Compiler replay skipped." in log)):
+        raise ValueError("Expected the captured production compiler plan for the incremental switched build")
+    return scoped
+
+
+def verify_private_heaps(log, scoped, env, *, replay=False):
     overrides = any(prefix + "GCHeapHardLimit" + heap + unit in env
                     for prefix in ("DOTNET_", "COMPlus_")
                     for heap in ("", "SOH", "LOH", "POH") for unit in ("", "Percent"))
     expected = ([("baseline", "128"), ("switched", "64")]
                 if scoped and env.get("RMUT_MEMORY_EDITS") == "1" and not overrides else [])
+    if replay:
+        expected = expected[:1]
     requests = re.findall(r"^Private (\w+) build requested (\d+) MiB managed heap per process\.$", log, re.M)
     if requests != expected:
         raise ValueError(f"Unexpected private build heap requests {requests}")
     return {phase: int(size) for phase, size in requests}
 
 
-def verify_build_pgo(log, scoped, env):
-    expected = 2 if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
+def verify_build_pgo(log, scoped, env, *, replay=False):
+    expected = (1 if replay else 2) if (scoped and env.get("RMUT_MEMORY_EDITS") == "1"
                      and "DOTNET_TieredPGO" not in env and "COMPlus_TieredPGO" not in env) else 0
     counts = re.findall(r"^Private incremental builds requesting TieredPGO=0: (\d+)$", log, re.M)
     if counts != ([str(expected)] if expected else []):
@@ -723,13 +736,17 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 scoped = args.scenario == "incremental" and not seed and not fresh
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
+                replay = False
+                if ENV.get("RMUT_MEMORY_EDITS") == "1":
+                    replay = verify_switched_replay(log, scoped)
+                    result["switched_production_replay"] = replay
                 if ENV.get("RMUT_COMPACT_INCREMENTAL_BUILD") == "1":
                     marker = "Private incremental build requested GCConserveMemory=9."
                     if log.splitlines().count(marker) != int(scoped):
                         raise ValueError("Expected compact private builds only for incremental classification")
                     result["compact_build"] = scoped
-                    result["private_heap_mib"] = verify_private_heaps(log, scoped, ENV)
-                    result["builds_without_tiered_pgo"] = verify_build_pgo(log, scoped, ENV)
+                    result["private_heap_mib"] = verify_private_heaps(log, scoped, ENV, replay=replay)
+                    result["builds_without_tiered_pgo"] = verify_build_pgo(log, scoped, ENV, replay=replay)
                 if spec.get("verify_warning_analyzer"):
                     marker = "Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp."
                     if log.splitlines().count(marker) != int(scoped):
@@ -777,6 +794,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_costs"] = compiler_costs(
                                 log, emissions, rejections, result["persistent_compilations"] - emissions - rejections)
                             result["compiler_through_last_edit"] = compiler_counters(log)
+                            result["compiler_client_seconds"] = compiler_client_seconds(
+                                log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
                                 log, spec["expected_production_compiles"], spec["expected_downstream_replays"])
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
@@ -835,6 +854,43 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             subprocess.SubprocessError) as error:
         result["error"] = str(error)
     return result, records
+
+
+def compiler_client_seconds(log, expected):
+    rows = re.findall(r"^Incremental phase persistent compiler client: (\d+) calls, "
+                      r"(\d+\.\d+) elapsed seconds\.$", log, re.M)
+    if len(rows) != 1 or int(rows[0][0]) != expected:
+        raise ValueError("Missing or inconsistent persistent compiler timing")
+    return float(rows[0][1])
+
+
+def compiler_budget(pair):
+    """Estimate the remaining gap if all serial compiler calls cost zero."""
+    candidate = pair["rmut"]
+    # Client time nests inside fresh requests and probes. CPU counters
+    # already include background GC/JIT through the last client response.
+    rows = candidate["compiler_costs"]
+    client = candidate["persistent_compilations"]
+    if sum(row["calls"] for row in rows.values()) != client:
+        raise ValueError("Compiler route counts disagree with client calls")
+    costs = {"elapsed_seconds": candidate["compiler_client_seconds"],
+             "cpu_seconds": sum(row["cpu_ms"] for row in rows.values()) / 1000}
+    result = {}
+    for metric, cost in costs.items():
+        total = candidate[metric]
+        limit = pair["stryker"][metric] * GATES[metric]
+        if not 0 <= cost <= total or total <= 0:
+            raise ValueError(f"Invalid compiler cost for {metric}")
+        result[metric] = {
+            "budget": limit, "compiler": cost, "compiler_fraction": cost / total,
+            "savings_needed": max(0, total - limit),
+            "savings_needed_outside_compiler": max(0, total - cost - limit),
+        }
+    # Peak memory is simultaneous and cannot be decomposed by subtraction.
+    result["peak_memory_bytes"] = {
+        "savings_needed": max(0, candidate["peak_memory_bytes"] -
+                              int(pair["stryker"]["peak_memory_bytes"] * GATES["peak_memory_bytes"]))}
+    return result
 
 
 def summarize(pairs):
@@ -1049,6 +1105,8 @@ def main():
                 pair["fresh_control_differential"] = differential(*fresh_reports)
                 pair["equivalent"] = same = (same and not any(pair["fresh_control_differential"].values())
                     and samples["stryker"]["changed_sources"] == samples["rmut"]["changed_sources"])
+        if same and args.cgroup is not None and "compiler_client_seconds" in samples["rmut"]:
+            pair["compiler_budget"] = compiler_budget(pair)
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:
