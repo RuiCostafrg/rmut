@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -308,6 +308,13 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
                         self.assertNotIn("error", result)
                     else:
                         self.assertIn("warning-only analyzer", result["error"])
+
+    def test_analyzer_omissions_require_exact_downstream_count(self):
+        marker = "Downstream requests omitting verified warning-only SonarAnalyzer.CSharp: 9\n"
+        self.assertEqual(verify_downstream_analyzers(marker, 9), 9)
+        for log in ("", marker + marker, marker.replace(": 9", ": 8"), marker.replace(": 9", ": 11")):
+            with self.assertRaises(ValueError):
+                verify_downstream_analyzers(log, 9)
 
     def test_memory_edits_require_eligible_cases_and_resets_at_boundaries(self):
         ordinary = "Fresh compile-only classification reused the verified test reference.\n"

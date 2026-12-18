@@ -2,8 +2,7 @@ using System.Security.Cryptography;
 
 namespace Rmut.Cli;
 
-// Only for production compile-only replay. The original, switched and
-// downstream builds retain the complete analyzer and generator inventory.
+// Compile-only replay. Original and switched builds retain every analyzer.
 internal static class ClassificationAnalyzers
 {
     // SonarAnalyzer.CSharp 10.36.0.15337: 474 C# descriptors, no default
@@ -12,6 +11,24 @@ internal static class ClassificationAnalyzers
 
     internal static string[] Select(string directory, string[] arguments, Func<string, bool> sdkAnalyzer) =>
         Select(directory, arguments, sdkAnalyzer, IsVerifiedBinary);
+
+    // Keep xUnit 1.18 analyzers in the test compilation. Only these known
+    // binaries may accompany the verified Sonar analyzer outside the SDK.
+    internal static string[] SelectDownstream(string directory, string[] arguments, Func<string, bool> sdkAnalyzer) =>
+        Select(directory, arguments, path => sdkAnalyzer(path) || KnownXunit(path), IsVerifiedBinary);
+
+    private static bool KnownXunit(string path)
+    {
+        var expected = Path.GetFileName(path) switch
+        {
+            "xunit.analyzers.dll" => "745A1E796A537E8623E1E472744CE67F36143FC80B1399509627217C2A1819E4",
+            "xunit.analyzers.fixes.dll" => "012FC73B9981445B57CC1A4B5DFEE578489A71885E5550C4848B7E20E6C58E60",
+            _ => null
+        };
+        if (expected is null) return false;
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream)) == expected;
+    }
 
     private static bool IsVerifiedBinary(string path)
     {

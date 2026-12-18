@@ -102,6 +102,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1" &&
         Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1" &&
         Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") != "1";
+    private int trimmedDownstream;
     public int IncrementalRejections { get; private set; }
     public int IncrementalEmissions { get; private set; }
     private readonly List<EmissionTiming> timings = [];
@@ -138,6 +139,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         if (client is not null) yield return $"Compiler repeated argument plans: {client.RepeatedPlans}";
         foreach (var (route, row) in costs)
             yield return FormattableString.Invariant($"Compiler cost {route}: {row.Calls} calls, CPU {row.Cpu:F2} ms, JIT {row.Jit:F2} ms, allocated {row.Bytes} bytes.");
+        if (trimmedDownstream > 0)
+            yield return $"Downstream requests omitting verified warning-only SonarAnalyzer.CSharp: {trimmedDownstream}";
         if (downstreamMs.Count > 0)
             yield return Summary("downstream client", downstreamMs);
         var attached = timings.Count(t => t.Attached);
@@ -202,6 +205,12 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
             var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (!production && SupportsMemoryEdits)
+            {
+                var selected = ClassificationAnalyzers.SelectDownstream(directory, arguments, IsSdkAnalyzer);
+                if (selected.Length < arguments.Length) trimmedDownstream++;
+                arguments = selected;
+            }
             var result = await client.CompileAsync(directory,
                 rejectFrameworkTypeConflicts ? [.. arguments, "/warnaserror+:0436"] : arguments, deadline.Token, audit, emit, edit);
             if (result.Counters is { } sample)

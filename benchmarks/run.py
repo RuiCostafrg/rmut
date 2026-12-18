@@ -602,6 +602,13 @@ def compiler_counters(log):
             "collections_by_generation": list(map(int, collections))}
 
 
+def verify_downstream_analyzers(log, expected):
+    counts = re.findall(r"^Downstream requests omitting verified warning-only SonarAnalyzer\.CSharp: (\d+)$", log, re.M)
+    if counts != ([str(expected)] if expected else []):
+        raise ValueError("Unexpected number of downstream warning-only analyzer omissions")
+    return expected
+
+
 def verify_memory_edits(log, production, downstream):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
@@ -749,6 +756,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         if ENV.get("RMUT_MEMORY_EDITS") == "1":
                             profile = (json.loads((directory / "process-intervals.json").read_text())
                                        if getattr(args, "memory_profile", False) else None)
+                            result["downstream_analyzer_omissions"] = verify_downstream_analyzers(
+                                log, spec["expected_downstream_replays"] - spec["expected_local_reference_matches"])
                             result["prefix_rejection"] = verify_prefix_rejection(log)
                             result["direct_xunit_control"] = verify_direct_xunit_control(log)
                             result["compiler_shutdown"] = verify_compiler_shutdown(log, profile, direct_xunit=True)

@@ -19,6 +19,13 @@ public sealed class ClassificationAnalyzerTests
             bool IsSdk(string path) => Path.GetFileName(path) == "Generator.dll";
             string[] Select(string[] input) => ClassificationAnalyzers.Select(root.FullName, input, IsSdk, _ => true);
             Assert.Equal(args.Where(a => a != sonar), Select(args));
+            // An unknown analyzer beside the verified candidate must retain the entire plan.
+            foreach (var name in new[] { "xunit.analyzers.dll", "xunit.analyzers.fixes.dll" })
+            {
+                File.WriteAllText(Path.Combine(root.FullName, name), "different binary");
+                string[] expanded = ["/analyzer:" + name, .. args];
+                Assert.Same(expanded, ClassificationAnalyzers.SelectDownstream(root.FullName, expanded, IsSdk));
+            }
             File.WriteAllText(Path.Combine(root.FullName, "SonarAnalyzer.CSharp.dll"), "different binary");
             Assert.Same(args, ClassificationAnalyzers.Select(root.FullName, args, IsSdk));
             foreach (var extra in new[] { "/warnaserror", "-warnaserror+", "/warnaserror+:S3993",

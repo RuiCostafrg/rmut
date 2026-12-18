@@ -678,3 +678,40 @@ pre-compile checks (packages, imports, SDK settings and restore inputs)
 and post-compile checks (restore inputs and packages) separately for each
 production request. These are nested timings within the protocol requests.
 The benchmark requires both counts to match the production inventory.
+
+[Installed pair on ab5d920](https://github.com/RuiCostafrg/rmut/actions/runs/50195783394)
+matched 396 reported outcomes and all prior raw Rmut outcomes. Three
+selected mutants were killed and five survived, matching both fresh
+controls. No cached outcomes were reused. This single unprofiled pair
+missed all three limits.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 47.931 | 28.624 | 1.675 |
+| CPU seconds | 85.420 | 45.773 | 1.866 |
+| Peak bytes | 462,368,768 | 463,138,816 | 0.998 |
+
+Pre-compile validation took 1.149 seconds and post-compile validation
+took 0.799 seconds across 260 requests each. The 269 compiler requests
+took 26.626 seconds including 19.676 seconds of production emission and
+4.609 seconds of downstream compilation. Baseline and preparation alone
+took 13.674 seconds of the 14.312 second elapsed budget.
+
+### Downstream compile-only analyzer trial
+
+For memory edits only, apply the existing warning-only Sonar check to
+the downstream test compiler. Retain all xUnit analyzers and SDK generators.
+Require exact SHA-256 matches for any xUnit 1.18.0 analyzer binaries
+outside the SDK. Unknown analyzers or possible warning promotion retain
+the full arguments. Original and switched builds keep all analyzers.
+The harness requires nine omissions, excluding the two known reference
+matches which do not run the downstream compiler.
+
+A local ARM64 test used identical output paths in two disposable compiler
+clients and deleted both DLLs before each replay. All eleven repaired
+production references yielded byte-identical test DLLs with and without
+Sonar. Both clients rejected an incompatible same-name reference. The full
+pass used 35.52 CPU seconds and allocated 440 MB. The second pass used
+22.67 CPU seconds and allocated 231 MB. This fixed-order local diagnostic
+includes startup and the negative control. It does not measure a complete
+mutation run.
