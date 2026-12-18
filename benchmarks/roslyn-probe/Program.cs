@@ -92,9 +92,14 @@ byte[] MetadataImage(Compilation input)
 
 bool profileAnalyzers = args is ["--analyzer-cost"];
 bool fileAnalysis = args is ["--file-delta"];
-if (fileAnalysis) await FileAnalysisControl.Verify(baseline, command.ParseOptions);
+if (fileAnalysis)
+{
+    await FileAnalysisControl.Verify(baseline, command.ParseOptions);
+    await FileAnalysisControl.VerifyPreview(baseline, command.ParseOptions, analyzers);
+}
 bool independent = fileAnalysis || profileAnalyzers || args is ["--delta-reference"];
-int controlRejections = 0;
+int controlRejections = 0, comparedFiles = 0;
+var registrations = new HashSet<string>();
 var callbackTimes = new Dictionary<DiagnosticAnalyzer, TimeSpan>();
 var profileOptions = new CompilationWithAnalyzersOptions(new AnalyzerOptions([]), null,
     concurrentAnalysis: true, logAnalyzerExecutionTime: true, reportSuppressedDiagnostics: false);
@@ -238,9 +243,25 @@ foreach (var item in cases.RootElement.EnumerateArray())
                 if (delta) metrics.Mark(fileAnalysis ? "file analyzers" : independent ? "project analyzers" : "method analyzers");
                 if (profileAnalyzers)
                 {
+                    // Compare after timing the full analysis. Use a fresh driver
+                    // so completed project results cannot fill in local results.
+                    var local = compiled.Clone();
+                    var localAnalysis = local.WithAnalyzers(analyzers);
+                    var localReports = (await localAnalysis.GetAnalyzerSyntaxDiagnosticsAsync(edit, default))
+                        .AddRange(await localAnalysis.GetAnalyzerSemanticDiagnosticsAsync(local.GetSemanticModel(edit), null, default));
+                    static string[] Failures(ImmutableArray<Diagnostic> rows) => rows
+                        .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001")
+                        .Select(d => d.ToString()).Order(StringComparer.Ordinal).ToArray();
+                    if (!Failures(reports).SequenceEqual(Failures(localReports)))
+                        throw new InvalidDataException($"File analysis mismatch on case {count}.");
+                    comparedFiles++;
+                    metrics.Mark("file comparison");
                     foreach (var analyzer in analyzers)
                     {
                         var info = await analysis.GetAnalyzerTelemetryInfoAsync(analyzer, default);
+                        registrations.Add($"{analyzer.GetType().Name} " + string.Join(" ",
+                            info.GetType().GetProperties().Where(p => p.Name.EndsWith("ActionsCount", StringComparison.Ordinal))
+                                .Where(p => p.GetValue(info) is int n && n > 0).Select(p => $"{p.Name}={p.GetValue(info)}").Order()));
                         callbackTimes[analyzer] = callbackTimes.GetValueOrDefault(analyzer) + info.ExecutionTime;
                     }
                     metrics.Mark("telemetry read");
@@ -296,6 +317,9 @@ metrics.Print();
 if (profileAnalyzers)
 {
     Console.WriteLine($"Compiler-only rejections {controlRejections}");
+    if (comparedFiles != 237) throw new InvalidDataException("Missing edited-file comparisons.");
+    Console.WriteLine($"Matched project and edited-file analyzer errors on {comparedFiles} cases.");
+    foreach (var row in registrations.Order()) Console.WriteLine($"Registered actions {row}");
     if (controlRejections != 55) throw new InvalidDataException("Unexpected compiler-only rejection count.");
     if (callbackTimes.Count != analyzers.Length || callbackTimes.Values.All(t => t == TimeSpan.Zero))
         throw new InvalidDataException("Missing analyzer execution times.");

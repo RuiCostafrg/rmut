@@ -144,3 +144,26 @@ rule reports an error on the caller in another file. Both versions compile.
 The probe requires the local check to miss the error and the full check
 to catch it. This mode estimates potential savings only. It cannot certify
 an isolated build or populate the outcome cache.
+
+[Hosted run 50280203558](https://github.com/RuiCostafrg/rmut/actions/runs/50280203558)
+matched all 241 SDK cases in every mode and reproduced the caller error
+miss. Independent deltas with project analysis took 19.15 seconds and
+52.14 CPU seconds. File analysis with the same delta and metadata checks
+took 12.84 seconds and 24.72 CPU seconds. In the separate callback profile,
+project analysis took 9.28 seconds. Compiler-only diagnostics took 6.77
+seconds and the largest callback total was 1.48 seconds for preview checks.
+
+A separate local ARM64 replay omitted portable PDB generation for
+compile-only requests whose implementation never leaves memory. Both
+versions matched the 241 SDK cases. Allocations dropped from 1.91 GB to
+1.77 GB, but CPU went from 96.47 to 96.87 seconds. This single comparison
+does not justify changing debug symbol generation.
+
+The callback profile now compares analyzer failures on separate compilation
+clones for every eligible case and prints the registered action counts.
+All 237 local comparisons agreed. The six retained SDK analyzers registered
+compilation-start, operation, symbol, syntax-node or suppression actions.
+None registered a compilation or compilation-end action. Registration counts
+cannot establish that a rule only reads the edited tree. The file probe
+also checks a method-body edit that adds a call to a preview API defined
+in another file. Both scopes must detect CA2252 after the edit.

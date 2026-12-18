@@ -28,6 +28,31 @@ sealed class FileAnalysisControl : DiagnosticAnalyzer
         });
     }
 
+    public static async Task VerifyPreview(CSharpCompilation project, CSharpParseOptions options,
+        ImmutableArray<DiagnosticAnalyzer> analyzers)
+    {
+        var definition = CSharpSyntaxTree.ParseText(
+            "[System.Runtime.Versioning.RequiresPreviewFeatures] class Preview { public static void Run() {} }",
+            options, "Preview.cs", Encoding.UTF8);
+        var original = CSharpSyntaxTree.ParseText("class Consumer { void Run() {} }",
+            options, "Consumer.cs", Encoding.UTF8);
+        var edit = original.WithChangedText(original.GetText().Replace(
+            new Microsoft.CodeAnalysis.Text.TextSpan(original.GetText().ToString().IndexOf("{}", StringComparison.Ordinal), 2),
+            "{ Preview.Run(); }"));
+        var before = project.RemoveAllSyntaxTrees().AddSyntaxTrees(definition, original);
+        var after = before.ReplaceSyntaxTree(original, edit);
+        var local = after.WithAnalyzers(analyzers);
+        var reports = await local.GetAnalyzerSemanticDiagnosticsAsync(after.GetSemanticModel(edit), null, default);
+        var full = await after.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+        static bool PreviewError(Diagnostic d) => d.Id == "CA2252" && d.Severity == DiagnosticSeverity.Error;
+        if (!original.IsEquivalentTo(edit, topLevel: true) ||
+            before.GetDiagnostics().Concat(after.GetDiagnostics()).Any(d => d.Severity == DiagnosticSeverity.Error) ||
+            (await before.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync()).Any(PreviewError) ||
+            !reports.Any(PreviewError) || !full.Any(PreviewError))
+            throw new InvalidDataException("Expected CA2252 on the edited method under both scopes.");
+        Console.WriteLine("Both analyzer scopes caught CA2252 after a method-only edit.");
+    }
+
     public static async Task Verify(CSharpCompilation project, CSharpParseOptions options)
     {
         SyntaxTree Body(string value) => CSharpSyntaxTree.ParseText(
