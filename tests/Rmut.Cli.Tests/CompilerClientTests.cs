@@ -124,7 +124,7 @@ public sealed class CompilerClientTests
                 edit: new CompilerClient.Edit(other, "public class Other { public long Read() => new Example().Value; }"));
             Assert.Equal(1, client.RepeatedPlans);
             Assert.True(good.IncrementalEmission);
-            Assert.True(good.Counters is { AllocatedBytes: > 0, JitMs: >= 0 });
+            Assert.True(good.Counters is { AllocatedBytes: > 0, JitMs: >= 0, PauseMs: >= 0, AvailableBytes: > 0 });
             Assert.True(good.Timing is { EmitMs: > 0, AnalyzerMs: >= 0, InputMs: >= 0, GeneratorMs: >= 0 });
             Assert.Equal(0, good.ExitCode);
             Assert.NotEmpty(good.InMemoryReference!);
@@ -343,6 +343,7 @@ public sealed class CompilerClientTests
         settings["RMUT_COMPACT_INCREMENTAL_BUILD"] = "1";
         Assert.Equal(128, Limit("baseline"));
         Assert.Equal(64, Limit("switched"));
+        Assert.Equal(96, Limit("classification"));
         Assert.Null(Limit(null));
         foreach (var prefix in new[] { "DOTNET_", "COMPlus_" })
             foreach (var heap in new[] { "", "SOH", "LOH", "POH" })
@@ -352,6 +353,7 @@ public sealed class CompilerClientTests
                     settings[key] = "1";
                     Assert.Null(Limit("baseline"));
                     Assert.Null(Limit("switched"));
+                    Assert.Null(Limit("classification"));
                     settings.Remove(key);
                 }
         settings.Remove("RMUT_MEMORY_EDITS");

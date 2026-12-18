@@ -25,6 +25,9 @@ internal sealed class CompilerClient : IDisposable
             start.ArgumentList.Add(arg);
         if (localHost && DisableTieredPgo(key => start.Environment.TryGetValue(key, out var value) ? value : null))
             start.Environment["DOTNET_TieredPGO"] = "0";
+        if (localHost && EvaluationSession.PrivateHeapMiB("classification",
+                key => start.Environment.TryGetValue(key, out var value) ? value : null) is { } limit)
+            start.Environment["DOTNET_GCHeapHardLimit"] = $"0x{limit << 20:X}";
         process = Process.Start(start) ?? throw new IOException("Cannot start the SDK compiler client.");
         standardError = DrainErrorAsync(process.StandardError);
     }
@@ -144,11 +147,13 @@ internal sealed class CompilerClient : IDisposable
                 // Latest process totals also include startup and any prior downstream requests.
                 var pgo = Environment.GetEnvironmentVariable("DOTNET_TieredPGO") ??
                     Environment.GetEnvironmentVariable("COMPlus_TieredPGO");
+                var gc = GC.GetGCMemoryInfo();
                 result = result with { Counters = new CompilerCounters(
                     Environment.CpuUsage.TotalTime.TotalMilliseconds,
                     System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds, GC.GetTotalAllocatedBytes(),
                     GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
-                    pgo == "0" ? "disabled" : "inherited") };
+                    pgo == "0" ? "disabled" : "inherited", GC.GetTotalPauseDuration().TotalMilliseconds,
+                    gc.TotalCommittedBytes, gc.TotalAvailableMemoryBytes) };
             }
             Directory.SetCurrentDirectory(home);
             responses.WriteLine(JsonSerializer.Serialize(result));

@@ -813,3 +813,42 @@ analyzers and require matching reference bytes before updating both output
 copies. A failed replay discards that workspace and triggers a clean build.
 The benchmark requires the replay marker, a valid switched control and
 only one MSBuild heap request when the default limits apply.
+
+[Installed replay on 0bff083](https://github.com/RuiCostafrg/rmut/actions/runs/50235512803)
+matched the baseline and switched control across 118 tests. Each of the
+eight selected edits ran the complete suite and matched both fresh controls
+(three kills, five survivors). The 396 reported outcomes matched Stryker,
+including 368 ignored and 20 build failures. All raw Rmut records matched
+the prior incremental Rmut control. The excluded edits do not establish
+raw parity with Stryker. No outcomes were reused.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 23.356 | 19.285 | 1.211 |
+| CPU seconds | 38.524 | 26.027 | 1.480 |
+| Peak bytes | 417,591,296 | 461,570,048 | 0.905 |
+
+This single unprofiled pair missed all three targets. Switched compilation
+took 0.714 seconds. The 269 compiler requests took 13.125 elapsed seconds
+and 23.111 CPU seconds. Successful production emissions alone used 16.935
+CPU seconds. Even eliminating the entire client interval would leave
+0.589 seconds to save elsewhere. Peak usage exceeded the budget by
+48,335,258 bytes. Runner variation prevents attributing the difference
+between runs to replay alone.
+
+### Measure the compiler heap separately
+
+A local ARM64 replay with 96 MiB and 1024 MiB managed heap limits matched
+the SDK exit codes, error sets and reference digests across 241 cases each.
+The smaller limit used 213,100 KiB maximum RSS and 91.68 compiler CPU
+seconds versus 215,848 KiB and 92.55 CPU seconds. This single pair excludes
+downstream checks, builds and tests. The hosted compiler had only 31
+generation-zero collections, compared with over 330 locally, so the local
+RSS difference cannot predict hosted peak memory.
+
+With both compact builds and memory edits enabled, request 96 MiB for
+the disposable compiler only when the caller supplied no heap override.
+Record the runtime's available memory, maximum observed committed bytes
+after collections and cumulative GC pause duration through the last client
+response. Pauses overlap request time. These samples exclude native memory
+and cannot replace the cgroup peak.

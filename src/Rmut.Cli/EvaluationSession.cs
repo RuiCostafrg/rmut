@@ -1196,7 +1196,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     return null;
             }
         // The switched MSBuild process reuses the baseline compiler and skips restore.
-        return phase switch { "baseline" => 128, "switched" => 64, _ => null };
+        return phase switch { "baseline" => 128, "switched" => 64, "classification" => 96, _ => null };
     }
 
     internal List<string> PrivateHeapRequests { get; } = [];

@@ -110,6 +110,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     private CompilerCounters? counters;
     private readonly Dictionary<string, (int Calls, double Cpu, double Jit, long Bytes)> costs = new();
     private CompilerCounters? previous;
+    private long maxCommittedBytes;
+    private int memorySamples;
 
     // Serial requests partition process totals. Charge startup to the first
     // request and background GC/JIT to the interval in which it ran.
@@ -119,6 +121,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         costs[route] = (row.Calls + 1, row.Cpu + current.CpuMs - (previous?.CpuMs ?? 0),
             row.Jit + current.JitMs - (previous?.JitMs ?? 0),
             row.Bytes + current.AllocatedBytes - (previous?.AllocatedBytes ?? 0));
+        maxCommittedBytes = Math.Max(maxCommittedBytes, current.CommittedBytes);
+        memorySamples++;
         previous = current;
     }
 
@@ -136,6 +140,8 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         }
         if (counters is { } c)
             yield return FormattableString.Invariant($"Compiler client through last edit: PGO {c.Pgo}, JIT {c.JitMs:F2} ms, allocated {c.AllocatedBytes} bytes, collections {c.Gen0}/{c.Gen1}/{c.Gen2}.");
+        if (previous is { } last)
+            yield return FormattableString.Invariant($"Compiler GC: {memorySamples} responses, {last.PauseMs:F2} ms paused, {maxCommittedBytes} bytes max observed committed, {last.AvailableBytes} bytes available.");
         if (client is not null) yield return $"Compiler repeated argument plans: {client.RepeatedPlans}";
         foreach (var (route, row) in costs)
             yield return FormattableString.Invariant($"Compiler cost {route}: {row.Calls} calls, CPU {row.Cpu:F2} ms, JIT {row.Jit:F2} ms, allocated {row.Bytes} bytes.");

@@ -612,6 +612,18 @@ def compiler_costs(log, emitted, rejected, downstream):
     return rows
 
 
+def compiler_gc(log, calls, *, compact):
+    rows = re.findall(r"^Compiler GC: (\d+) responses, (\d+\.\d+) ms paused, "
+                      r"(\d+) bytes max observed committed, (\d+) bytes available\.$", log, re.M)
+    if len(rows) != 1 or int(rows[0][0]) != calls:
+        raise ValueError("Missing or incomplete compiler GC samples")
+    _, paused, committed, available = rows[0]
+    if not int(committed) or not int(available) or (compact and int(available) != 96 * 1024 * 1024):
+        raise ValueError("Unexpected compiler GC memory budget")
+    return {"responses": calls, "pause_ms": float(paused), "max_observed_committed_bytes": int(committed),
+            "available_bytes": int(available)}
+
+
 def compiler_counters(log):
     rows = re.findall(
         r"^Compiler client through last edit: PGO (disabled|inherited), JIT (\d+\.\d+) ms, "
@@ -794,6 +806,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_costs"] = compiler_costs(
                                 log, emissions, rejections, result["persistent_compilations"] - emissions - rejections)
                             result["compiler_through_last_edit"] = compiler_counters(log)
+                            result["compiler_gc"] = compiler_gc(log, result["persistent_compilations"],
+                                                                compact=bool(result.get("private_heap_mib")))
                             result["compiler_client_seconds"] = compiler_client_seconds(
                                 log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
