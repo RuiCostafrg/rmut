@@ -1,6 +1,6 @@
 # SmartEnum compiler diagnostic
 
-Use the Matched SmartEnum workflow with `compiler_probe=true` to compare two
+Use the Matched SmartEnum workflow with `compiler_probe=true` to compare six
 Roslyn strategies against independent SDK compilations. This diagnostic leaves
 the installed tool and performance gates unchanged. It measures the edit loop
 inside the probe process. It excludes setup, the baseline and the negative controls.
@@ -90,3 +90,30 @@ Local ARM64 results covered 157 edits in 14 successful group emissions,
 matched independent SDK error IDs and reference digests. The additional
 emissions check code generation but cannot rule out two edits masking each
 other. No grouped result enters the installed runner or outcome cache.
+
+## Isolated deltas with project-wide analysis
+
+The sixth pass (`--delta-reference`) runs the probe's retained analyzers
+over the entire edited compilation. It emits an independent IL delta for
+each eligible edit and checks successful candidates against a separate
+metadata-only baseline. The closure and method-group checks still apply.
+The independent SDK oracle verifies every predicted reference digest and
+diagnostic set. No delta is applied and no result enters the runner.
+
+A negative control removes a static method-group conversion. Full emission
+produces two different reference images because one includes a generated
+delegate cache. Metadata-only emission gives the same bytes in both cases.
+The probe requires this difference to remain visible. Matching a metadata
+image alone cannot justify skipping an isolated build.
+
+On Linux ARM64 with SDK 10.0.404 and tiered PGO disabled, the first pass
+with a metadata-only baseline matched the 241 SDK cases in 43.71 seconds
+and 85.84 CPU seconds. Project-wide analysis took 22.40 seconds across
+237 attempts. Independent delta emission used 6.05 seconds and the 157
+metadata checks used 5.12 seconds. The 29 fallback compilations took
+6.41 seconds, including their analyzer work. These are compiler-only
+diagnostics and exclude the installed test runner.
+
+A repeat with the negative control enforced matched the same inventory
+in 62.99 seconds and 98.31 CPU seconds. Analysis took 31.65 seconds.
+Both samples put about half the elapsed time in project-wide analysis.

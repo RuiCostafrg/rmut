@@ -79,9 +79,22 @@ foreach (var (source, error) in controls)
     if (error == "" ? hash == expected || ids.Length != 0 : !ids.Contains(error))
         throw new InvalidDataException($"Invalid control {source} [{string.Join(',', ids)}]");
 }
+// Standalone metadata emission omits compiler-generated implementation
+// details. Compare only against a baseline generated the same way.
+byte[] MetadataImage(Compilation input)
+{
+    using var reference = new MemoryStream();
+    var result = input.Emit(reference, options: command.EmitOptions
+        .WithEmitMetadataOnly(true).WithIncludePrivateMembers(false));
+    if (!result.Success || reference.Length == 0) return null;
+    return reference.ToArray();
+}
+
+bool independent = args is ["--delta-reference"];
 // Removing a static method-group conversion can remove the compiler's
 // synthesized <>O cache even when no anonymous function is present.
 var controlHashes = new HashSet<string>();
+var metadataHashes = new HashSet<string>();
 foreach (var value in new[] { "M", "null" })
 {
     var source = "public class DelegateControl { static void M() {} public System.Action Get() { return " + value + "; } }";
@@ -91,6 +104,11 @@ foreach (var value in new[] { "M", "null" })
     if (HasMethodGroup(test, method) != (value == "M"))
         throw new InvalidDataException("Incorrect delegate conversion classification.");
     var (ids, hash) = await Classify(test, ImmutableArray<Diagnostic>.Empty);
+    if (independent)
+    {
+        var image = MetadataImage(test) ?? throw new InvalidDataException("Metadata control failed.");
+        metadataHashes.Add(Convert.ToHexString(SHA256.HashData(image)));
+    }
     if (ids.Length != 0 || !controlHashes.Add(hash))
         throw new InvalidDataException("Expected a distinct method-group reference.");
 }
@@ -119,13 +137,20 @@ Console.WriteLine("Baseline and compiler, analyzer, generator, reference and clo
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
 bool laneEmit = args is ["--lane-emit"];
 bool lanes = laneEmit || args is ["--lanes"];
-bool delta = args is ["--delta"];
+if (independent && metadataHashes.Count != 1)
+    throw new InvalidDataException("Expected metadata-only emission to miss the method-group cache change.");
+bool delta = independent || args is ["--delta"];
 bool scoped = delta || lanes || args is ["--method"];
-Console.WriteLine(laneEmit ? "Re-emit successful lanes with reference checks" : delta ? "Independent IL deltas with reference predictions" : lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
+Console.WriteLine(independent ? "Isolated deltas with project analyzers and metadata emission" :
+    laneEmit ? "Re-emit successful lanes with reference checks" :
+    delta ? "Independent IL deltas with reference predictions" :
+    lanes ? "Batched method predictions with isolated fallback" :
+    scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
 using var process = Process.GetCurrentProcess();
 metrics.Reset();
 var startCpu = process.TotalProcessorTime;
 var timer = Stopwatch.StartNew();
+var metadataBaseline = independent ? MetadataImage(updated) ?? throw new InvalidDataException("Metadata baseline failed.") : null;
 using var patches = delta ? new DeltaProbe(updated) : null;
 if (delta) Console.WriteLine($"Delta setup {timer.Elapsed.TotalSeconds:F2}s");
 bool Stable(BaseMethodDeclarationSyntax before, Compilation compiled, BaseMethodDeclarationSyntax after) =>
@@ -183,8 +208,10 @@ foreach (var item in cases.RootElement.EnumerateArray())
                 messages.Length == 0 && compiled.SyntaxTrees.Count() == trees.Length)
             {
                 var model = compiled.GetSemanticModel(edit);
-                var reports = await compiled.WithAnalyzers(analyzers).GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
-                if (delta) metrics.Mark("method analyzers");
+                var analysis = compiled.WithAnalyzers(analyzers);
+                var reports = independent ? await analysis.GetAnalyzerDiagnosticsAsync()
+                    : await analysis.GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
+                if (delta) metrics.Mark(independent ? "project analyzers" : "method analyzers");
                 var compilerErrors = patches is null ? model.GetDiagnostics(body.Span)
                     .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001").Select(d => d.Id).ToArray()
                     : patches.Check(compiled, method, body);
@@ -195,6 +222,13 @@ foreach (var item in cases.RootElement.EnumerateArray())
                 if (localErrors?.Length == 0 && !Stable(method, compiled, body))
                     localErrors = null;
                 metrics.Mark("eligibility");
+                if (independent && localErrors?.Length == 0)
+                {
+                    var image = MetadataImage(compiled);
+                    if (image is null || !image.AsSpan().SequenceEqual(metadataBaseline))
+                        localErrors = null;
+                    metrics.Mark("metadata-only reference");
+                }
             }
         }
         if (localErrors is not null)
