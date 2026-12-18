@@ -908,3 +908,25 @@ subtracting all client time leaves 13.25 seconds against an 11.69-second
 budget. The baseline request alone took 5.99 seconds. The client used
 36.73 CPU seconds, including 26.78 on successful production emissions.
 The 12.45 seconds of cumulative JIT time overlap those costs.
+
+### Audit isolated compilation across a message edit
+
+[Hosted analyzer control](https://github.com/RuiCostafrg/rmut/actions/runs/50281804858)
+matched edited-file and whole-project analyzer errors on 237 cases. Both
+caught CA2252. The edited-file check missed the separate caller error,
+so the installed runner retains project-wide analysis.
+
+Use `classification_audit=true` with `memory_edits=true` and
+`compact_build=true` for one diagnostic pair. Rust hashes each source
+after folding ASCII case only in literal text of eligible interpolated
+exception messages. The harness requires the changed source to differ
+in content but retain that hash. It matches independent requests by path
+and the entire edited source, including default-return repairs. A test
+timeout after a successful build still supplies compilation evidence.
+
+The audit requires all 233 unchanged-file requests to agree on compilation
+success or the complete set of C# error IDs. It excludes eight changed-file
+edits and counts 56 rejections. Summed request durations include snapshot
+validation and downstream compilation. They estimate the work under review,
+not guaranteed savings. No outcome, build or validation is skipped. Source
+hashes alone cannot validate a compiler plan, dependencies or generators.

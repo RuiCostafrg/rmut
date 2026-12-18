@@ -74,6 +74,19 @@ internal static class NativeRunner
         }
     }
 
+    private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    internal static string BuildEvidence(RunResult result, bool built)
+    {
+        if (result.Outcome == Outcome.BuildFailed)
+        {
+            var codes = System.Text.RegularExpressions.Regex.Matches(result.Details ?? "", @"(?:^|: )error (CS[0-9]+):")
+                .Select(match => match.Groups[1].Value).Distinct().Order(StringComparer.Ordinal).ToArray();
+            return codes.Length == 0 ? "unknown" : string.Join(",", codes);
+        }
+        return built || result.Outcome is Outcome.Passed or Outcome.TestFailed ? "compiled" : "unknown";
+    }
+
     private static async Task<RunReport> RunEngineAsync(
         string binary, EvaluationSession session, Action<string> log, CancellationToken cancellation)
     {
@@ -91,6 +104,8 @@ internal static class NativeRunner
         {
             // Each line is one request. Only requests that invoke the SDK receive a reply.
             var sourceCount = 0;
+            var audit = Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1";
+            IReadOnlyList<SourceFile> inventory = [];
             var loggedClientFailure = false;
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
@@ -127,6 +142,15 @@ internal static class NativeRunner
                         else if (session.CapturedDiscoveryRejection is { } discoveryRejection)
                             log($"Captured source discovery skipped. {discoveryRejection}");
                         sourceCount = sources.Paths.Count;
+                        if (audit)
+                        {
+                            inventory = sources.Paths;
+                            for (int i = 0; i < inventory.Count; i++)
+                            {
+                                var file = inventory[i];
+                                log($"Classification input {i} {Digest(file.Path)} {Digest(file.Content)}");
+                            }
+                        }
                         await ReplyAsync(sources);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
@@ -206,6 +230,12 @@ internal static class NativeRunner
                             fresh = await session.EvaluateMutantAsync(
                                 evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly,
                                 evaluation.CheckDownstream);
+                            if (audit)
+                            {
+                                var file = inventory[evaluation.Index];
+                                var status = BuildEvidence(fresh, session.LastEditBuilt);
+                                log($"Classification evidence {Digest(file.Path)} {Digest(evaluation.MutatedSource)} {status} {Stopwatch.GetElapsedTime(freshStarted).TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
+                            }
                             if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)
                                 log($"Fresh compiler pipe: {freshPipe}");
                             if (session.FreshBuildDiagnostic is { } freshBuildDiagnostic)

@@ -50,6 +50,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public int CompilerAudits => freshCompilerServer?.AuditedResponses ?? 0;
     public double CompilerAuditSeconds => freshCompilerServer?.AuditSeconds ?? 0;
     public int LocalCompilerResponses => freshCompilerServer is { LocalHost: true } server ? server.ClientResponses - server.IncrementalEmissions - server.IncrementalRejections : 0;
+    // Separate successful compilation from any subsequent testhost failure.
+    public bool LastEditBuilt { get; private set; }
     public string? FreshBuildDiagnostic { get; private set; }
     private readonly Dictionary<string, (int Count, TimeSpan Elapsed)> phaseTimings = new(StringComparer.Ordinal);
 
@@ -376,6 +378,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         cancellation.ThrowIfCancellationRequested();
         try
         {
+            LastEditBuilt = false;
             FreshBuildDiagnostic = null;
             await InitializeFreshSnapshotAsync(compileOnly || changedSources is not null, cancellation);
             if (freshBuildSnapshot is { } snapshot)
@@ -794,6 +797,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 && File.Exists(snapshot.TestProductionAssembly) && File.ReadAllBytes(snapshot.TestProductionAssembly).AsSpan()
                     .SequenceEqual(File.ReadAllBytes(snapshot.IntermediateAssembly)))
             {
+                LastEditBuilt = true;
                 var result = compileOnly ? build : await TestAsync(privateTest, cancellation);
                 if (result.Outcome is Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut)
                 {
@@ -1177,7 +1181,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
         var build = await BuildAsync(testProject, cancellation);
-        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+        LastEditBuilt = build.Outcome == Outcome.Passed;
+        return LastEditBuilt ? await TestAsync(testProject, cancellation) : build;
     }
 
     internal static bool ConserveBuildMemory(Func<string, string?> read) =>

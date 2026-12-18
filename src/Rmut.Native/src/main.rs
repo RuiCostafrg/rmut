@@ -407,6 +407,15 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             }
         }
     }
+    if std::env::var("RMUT_CLASSIFICATION_AUDIT").as_deref() == Ok("1") {
+        for (index, file) in candidates.iter().enumerate() {
+            if let Some(shape) = &file.message_shape {
+                host.send(Request::Log {
+                    text: format!("Exception message shape {index} {shape}"),
+                })?;
+            }
+        }
+    }
     let mut switched = false;
     let mut first_mutant = None;
     let mut first_result = None;

@@ -17,6 +17,7 @@ import time
 import uuid
 import zipfile
 
+from classification_audit import compare_builds
 from reports import differential, rmut_records, stryker_block_filter_audit, stryker_records
 
 
@@ -316,6 +317,12 @@ def run_tool(tool, args, spec, run_dir):
                 if control["baseline_loaded"] or control["reused_outcomes"]:
                     raise ValueError("Stryker fresh control unexpectedly reused a baseline")
             else:
+                if ENV.get("RMUT_CLASSIFICATION_AUDIT") == "1":
+                    audit = compare_builds((seed_dir / "tool.log").read_text(),
+                                           (run_dir / "tool.log").read_text(), changed[0])
+                    result["classification_audit"] = audit
+                    if (audit["unchanged_edits"], audit["rejected"], audit["selected_edits"]) != (233, 56, 8):
+                        raise ValueError("Unexpected isolated classification inventory")
                 if sample["mutant_ids"] != control["mutant_ids"]:
                     raise ValueError("Rmut changed mutant IDs between incremental and fresh controls")
                 result["fresh_raw_differential"] = raw_control_differential(control, sample)

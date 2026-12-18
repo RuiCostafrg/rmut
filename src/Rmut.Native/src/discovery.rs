@@ -409,6 +409,7 @@ fn replacements(operator: &str) -> &'static [&'static str] {
 pub struct Discovery<'a> {
     pub mutations: Vec<Mutation<'a>>,
     pub can_instrument: bool,
+    pub message_shape: Option<String>,
 }
 
 pub fn discover<'a>(
@@ -428,9 +429,20 @@ pub fn discover<'a>(
     let mut cursor = tree.walk();
     let mut edits = Vec::new();
     let mut can_instrument = true;
+    let audit = cfg!(test) || std::env::var("RMUT_CLASSIFICATION_AUDIT").as_deref() == Ok("1");
+    let mut message_ranges = Vec::new();
     let mut excluded_end = 0;
     'walk: loop {
         let node = cursor.node();
+        if audit
+            && node.kind() == "string_content"
+            && node.parent().is_some_and(|parent| {
+                parent.kind() == "interpolated_string_expression"
+                    && exception_creation(parent, source).is_some()
+            })
+        {
+            message_ranges.push(node.byte_range());
+        }
         if node.kind() == "preproc_if" || node.kind() == "#if" {
             return Err(io::Error::other("conditional compilation is unsupported"));
         }
@@ -558,6 +570,7 @@ pub fn discover<'a>(
         )
         .collect();
     Ok(Discovery {
+        message_shape: message_shape(source, &message_ranges),
         mutations,
         can_instrument,
     })
@@ -1370,6 +1383,45 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
         _ => return,
     };
     add(node.byte_range(), Cow::Borrowed(replacement));
+}
+
+// Audit only. Keep spelling, placeholders, escapes, delimiters and lengths.
+// A case-only literal change is a hypothesis, never authority to skip a build.
+fn message_shape(source: &str, ranges: &[Range<usize>]) -> Option<String> {
+    if ranges.is_empty() {
+        return None;
+    }
+    let mut bytes = source.as_bytes().to_vec();
+    for range in ranges {
+        bytes[range.clone()].make_ascii_lowercase();
+    }
+    Some(format!("{:X}", Sha256::digest(bytes)))
+}
+
+#[test]
+fn message_shape_preserves_interpolation_and_non_message_text() {
+    let mut parser = Parser::new();
+    parser
+        .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+        .unwrap();
+    let mut shape = |source: &str| {
+        discover(&mut parser, "A.cs", source, true)
+            .unwrap()
+            .message_shape
+    };
+    let original = r#"class A { void Fail(int n) => throw new Exception($"Bad {n}"); }"#;
+    let key = shape(original);
+    assert!(key.is_some());
+    assert_eq!(key, shape(&original.replace("Bad", "bad")));
+    for edited in [
+        original.replace("{n}", "{N}"),
+        original.replace("Bad", "Dad"),
+        original.replace("Fail", "fail"),
+        original.replace("Bad", "bad "),
+    ] {
+        assert_ne!(key, shape(&edited));
+    }
+    assert_eq!(None, shape(r#"class A { const string Key = "Bad"; }"#));
 }
 
 #[cfg(test)]

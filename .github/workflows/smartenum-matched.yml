@@ -18,6 +18,9 @@ on:
       incremental_emit:
         type: boolean
         default: false
+      classification_audit:
+        type: boolean
+        default: false
       compiler_audit:
         type: boolean
         default: false
@@ -104,11 +107,16 @@ jobs:
           RMUT_BASELINE_CLASSIFICATION: ${{ (inputs.reuse_classification_seed || inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_MEMORY_EDITS: ${{ inputs.memory_edits && '1' || '0' }}
           RMUT_INCREMENTAL_EMIT: ${{ (inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
+          RMUT_CLASSIFICATION_AUDIT: ${{ inputs.classification_audit && '1' || '0' }}
           RMUT_COMPILER_AUDIT: ${{ inputs.compiler_audit && '1' || '0' }}
           RMUT_LOCAL_COMPILER: ${{ (inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_COMPACT_INCREMENTAL_BUILD: ${{ inputs.compact_build && '1' || '0' }}
           MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |
+          if [[ "$RMUT_CLASSIFICATION_AUDIT" == 1 && ( "$PAIR" != 0 || "$WORKLOAD" != smart-enum-matched-incremental || "$RMUT_MEMORY_EDITS" != 1 ) ]]; then
+            echo "Classification audit requires a single incremental memory-edits comparison."
+            exit 1
+          fi
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
           trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
