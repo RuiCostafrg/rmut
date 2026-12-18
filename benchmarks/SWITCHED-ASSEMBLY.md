@@ -279,3 +279,297 @@ original test (3.12 s), source discovery (0.78 s), the instrumented build
 (2.05–2.17 s each). The untraced median wall-time gap to half of Stryker's
 median was 0.53 s. The option remains available for builds where peak
 memory is the priority.
+
+## Compiler replay diagnostic
+
+The [hosted replication and diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46168996286/artifacts/15273136984)
+ran on an AMD EPYC 7763. All five measured separate-restore pairs matched.
+Median paired ratios were 0.554× wall (0.550–0.560, fail), 0.736× peak
+memory (0.723–0.787, pass) and 0.606× CPU (0.601–0.611, pass).
+
+The separate diagnostic captured SDK-evaluated Csc arguments for the
+production and test projects. Each evaluation exited before direct Csc
+started. The SDK still performed output copying and finalization. Both
+replayed assemblies matched the normal SDK build byte for byte. The usual
+project test command passed against the replayed baseline. Reusing the
+production arguments after adding a switch produced an assembly that
+passed the unselected control and failed the expected assertion when
+selected.
+
+| Diagnostic path | Sum of wall time before tests | Highest phase cgroup peak |
+| --- | ---: | ---: |
+| SDK build with inline restore | 5.53 s | 164.50 MiB |
+| Separate restore, evaluation, compiler, and finalization | 7.78 s | 72.12 MiB |
+
+The diagnostic measured one fixture after the timed pairs and used a new
+cgroup for each phase. The SDK comparison ran after the replay, with a
+warm host cache. Treat these as phase observations. The separate
+evaluations and finalization accounted for 3.37 s before testing, and
+neither project can drop those SDK steps solely because its compiler
+arguments were captured. Replay remains diagnostic-only. The supported
+separate-restore option retains the SDK build and ordinary project
+baseline.
+
+A [warm replay diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46175507563/artifacts/15276020258)
+captured the production command line during a normal original build.
+Five alternating pairs reused the same private compiler. The median
+instrumented SDK build took 1.173 s (0.917–1.220 s). Replay and placement
+of the production DLL took 0.166 s (0.115–0.170 s). The instrumented
+assemblies were byte-identical in every pair, and normal project tests
+passed with the switch off and failed the expected assertion with it
+selected. This diagnostic timed the instrumented compilation stage.
+
+## Guarded instrumented compiler replay
+
+The [first guarded run](https://github.com/RuiCostafrg/rmut/actions/runs/46176156316/artifacts/15275478768)
+matched all five pairs and proved replay was active. CPU and memory
+passed. Wall time crossed the threshold with a 0.534× median paired
+ratio and a 0.449–0.573× range.
+
+The [initial import-guard run](https://github.com/RuiCostafrg/rmut/actions/runs/46176337012/artifacts/15275907207)
+exited normally on the warmup but used SDK compilation. The trace showed
+capture arguments on the original build and an ordinary SDK build in
+place of replay. The wildcard check was rejecting SDK files under
+`Current/Microsoft.Common.targets/ImportAfter`. The exception now names
+`Microsoft.TestPlatform.ImportAfter.targets` and
+`Microsoft.NET.Build.Extensions.targets` in the selected SDK directory.
+Custom imports in that directory or the user extensions directory still
+disable replay.
+
+The [corrected run](https://github.com/RuiCostafrg/rmut/actions/runs/46176830115/artifacts/15276221300)
+used the pinned .NET SDK 10.0.404 on an AMD EPYC 7763 and two workers per
+tool. All five measured pairs matched and required the replay success
+marker. The trace shows direct compiler execution and the marker.
+
+| Metric | Median paired ratio (range) | Gate |
+| --- | ---: | ---: |
+| Wall time | 0.537× (0.514–0.542) | 0.50×, fail |
+| Peak memory | 0.752× (0.738–0.783) | 0.80×, pass |
+| CPU time | 0.591× (0.574–0.628) | 0.80×, pass |
+
+Rmut's median wall time was 11.70 s against 22.14 s for Stryker.
+The median still needs to drop about 0.63 s to reach half the
+Stryker median on that run.
+
+## Source discovery from the original build
+
+The [reference replay run](https://github.com/RuiCostafrg/rmut/actions/runs/46238705814/artifacts/15300902809)
+used the production code from `b98b779` with additional diagnostic tooling.
+All five timed pairs matched. Median paired ratios were 0.532× wall
+(0.470–0.537, inconclusive), 0.720× peak memory (0.705–0.753, pass),
+and 0.561× CPU (0.556–0.566, pass).
+
+A separate shim run omitted strace, process memory sampling, and compiler
+debug logs. It observed 10.430 s end to end on the Xeon Platinum 8573C.
+The stages below come from the same hosted run. Each switched wave
+contains two overlapping test commands.
+
+| Reference stage | Untraced shim | Traced |
+| --- | ---: | ---: |
+| Restore | 1.055 s | 2.132 s |
+| Original build | 2.463 s | 5.039 s |
+| Original project test | 1.269 s | 3.106 s |
+| Standalone MSBuild source discovery | 0.392 s | 0.807 s |
+| Instrumented compiler replay | 0.149 s | 0.372 s |
+| Private compiler shutdown | 0.092 s | 0.204 s |
+| Three switched test waves | 4.084 s | 7.324 s |
+
+The original build and tests still dominate. Capturing authored source
+paths and launch metadata during the original build removes a separate
+serial SDK invocation. The runner checks that the original project and
+the private workspace's authored C# file set still match after the
+baseline tests. It uses normal MSBuild discovery when validation fails.
+
+The [first captured-discovery run](https://github.com/RuiCostafrg/rmut/actions/runs/46238821590/artifacts/15301635858)
+used `6871f16` on AMD EPYC 9V45. Both tools used two workers and
+all five pairs matched. The harness required capture and replay in
+every sample. The untraced shim confirmed that no standalone MSBuild
+discovery ran.
+
+| Metric | Median paired ratio (range) | Gate |
+| --- | ---: | ---: |
+| Wall time | 0.455× (0.443–0.472) | 0.50×, pass |
+| Peak memory | 0.769× (0.739–0.787) | 0.80×, pass |
+| CPU time | 0.544× (0.530–0.560) | 0.80×, pass |
+
+The reference and candidate used different CPU models. The candidate's
+gate verdict applies to the matched fixture on that runner. This evidence
+does not cover the real-project or incremental benchmark branches.
+
+The real-project conformance branch shares the benchmark driver and
+workload definitions with this branch. Its pinned SmartEnum and
+FluentValidation comparisons need fresh parity and timing evidence.
+The incremental replay branch also changes `CompilerReplay` and
+`EvaluationSession`. Integrating captured discovery there requires
+keeping its input and outcome cache checks and retaining standard
+discovery when the capture is missing or stale. The clean fixture
+results here do not verify that integration.
+
+The [independent replication](https://github.com/RuiCostafrg/rmut/actions/runs/46238992582/artifacts/15301870397)
+used the pruned source validator in `703579f` on AMD EPYC 9V74. All
+five pairs matched and required capture and replay. Median paired
+ratios were 0.493× wall (0.473–0.516, inconclusive), 0.766× peak memory
+(0.729–0.788, pass), and 0.561× CPU (0.560–0.570, pass). The untraced
+shim recorded 8.911 s overall, with 0.946 s in restore, 2.361 s in the
+original build, 1.179 s in the original project test, and 3.427 s across
+the three switched waves. The final source-set regression uses ordinary
+discovery when the baseline adds a C# file.
+
+## Direct MSBuild after SDK restore
+
+Both trials preserved the SDK restore and original project test. The
+second aligned the forwarded no-restore arguments with the CLI and
+added a clean SDK retry if baseline verification rejected the direct
+build. All five pairs matched in each run and used two workers per tool.
+
+| Trial | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| [Initial direct invocation, Xeon 6975P-C](https://github.com/RuiCostafrg/rmut/actions/runs/46239630676/artifacts/15301591695) | 0.522× (0.442–0.575), inconclusive | 0.711× (0.708–0.717), pass | 0.551× (0.547–0.558), pass |
+| [Aligned direct invocation, EPYC 7763](https://github.com/RuiCostafrg/rmut/actions/runs/46239811864/artifacts/15301179025) | 0.496× (0.486–0.511), inconclusive | 0.738× (0.735–0.778), pass | 0.563× (0.551–0.567), pass |
+
+The direct original build took 1.740 s and 2.918 s in the two untraced
+diagnostics. The captured-discovery reference used a different CPU
+model and took 2.361 s in that stage. These observations do not
+isolate a speedup from removing CLI forwarding. The experimental
+direct-build mode was removed. Captured discovery retains the normal
+SDK build and normal project baseline.
+
+## VSTest controller reuse probe
+
+The [guarded captured-discovery trace](https://github.com/RuiCostafrg/rmut/actions/runs/46238992582/artifacts/15301870397)
+shows six switched VSTest controller processes over three two-worker
+waves. The controller's executable start to testhost executable start
+took 471–525 ms per invocation under tracing. Testhost lifetime took
+1,653–1,873 ms and controller shutdown after testhost exit took 116–194
+ms. The corresponding untraced switched waves took 1.167, 1.103 and
+1.133 s. Tracing inflates these intervals, and controller-to-testhost
+time includes testhost selection and launch, so it is an upper bound on
+the startup that reuse could remove.
+
+An untraced ARM64 probe compared starting a TranslationLayer controller
+for every invocation with using one controller for three sequential
+runs. Both modes copied the same built fixture to a fresh directory for
+each run and required one executed test and a per-directory TRX. The
+local SDK-bundled VSTest console failed to resolve the ARM64 testhost in
+both direct and TranslationLayer execution, so the measurement used
+the portable VSTest 18.12.0 console with .NET SDK 10.0.404.
+
+| Mode in execution order | Run 1 | Run 2 | Run 3 | Total including teardown |
+| --- | ---: | ---: | ---: | ---: |
+| Fresh | 7.603 s | 6.099 s | 6.198 s | 20.197 s |
+| Reuse | 7.478 s | 5.323 s | 3.504 s | 16.407 s |
+| Reuse | 6.185 s | 4.017 s | 3.493 s | 13.823 s |
+| Fresh | 9.244 s | 6.486 s | 7.537 s | 23.627 s |
+
+All twelve tests passed. The adapter reported discovery on every run,
+including with reuse. This measures the potential to reuse a
+controller. It does not establish installed benchmark performance
+against the direct CLI or preserve its failure classifications.
+
+The [first hosted probe on EPYC 7763](https://github.com/RuiCostafrg/rmut/actions/runs/46291948585/artifacts/15322920498)
+confirmed testhost isolation with the bundled SDK console. The first
+direct block was cold and the TranslationLayer timers omitted wrapper
+process startup and exit. The [corrected probe on Xeon 8573C](https://github.com/RuiCostafrg/rmut/actions/runs/46292324941/artifacts/15322437037)
+warmed the direct path, measured the whole block at a common boundary,
+and verified the parent controller PID from each fresh testhost.
+
+| Launch mode | First measured block | Second measured block |
+| --- | ---: | ---: |
+| Direct VSTest CLI | 2.608 s | 2.353 s |
+| Fresh TranslationLayer controller per invocation | 2.989 s | 2.933 s |
+| One reused TranslationLayer controller | 2.599 s | 2.537 s |
+
+Each block ran the fixture three times serially on the same two-CPU
+allocation. All runs passed with independent testhost PIDs, private
+working directories, distinct selector values and valid TRX files.
+Reused controllers each served three fresh testhosts. Reuse reduced
+TranslationLayer overhead but yielded no measured gain over the
+current direct CLI. Keep direct launch for production.
+
+## Original project test startup probe
+
+The untraced captured-discovery diagnostic spent 1.179 s in the
+original SDK project test. The traced counterpart started the VSTest
+controller 1.385 s after entering the SDK test process. That traced
+interval includes SDK evaluation and tracing overhead.
+
+A [hosted follow-up on Xeon 6975P-C](https://github.com/RuiCostafrg/rmut/actions/runs/46293117515/artifacts/15322967153)
+compared `dotnet test --no-build --no-restore` and `dotnet exec
+vstest.console.dll` against the same fixture, with a newly built private
+workspace per invocation and build time excluded. Every test ran in
+its expected output directory, received its selector, and produced a
+passing TRX. After the single 1.170 s project warmup, the measured
+project runs were 1.072, 1.018 and 1.770 s. Direct runs were 0.567,
+1.368 and 0.568 s. The medians differ by 0.504 s on this fixture,
+with overlap between the observed ranges. This bounds the potential
+gain from avoiding repeated SDK test evaluation for a simple project.
+The production baseline still runs the SDK project test, whose target
+hooks can change behavior for other projects.
+
+## Guarded original baseline assembly
+
+The opt-in guarded launch uses the original assembly identified by the SDK
+build. The installed harness requires the guard to activate during each
+warmup and measured run. Each runner completed five equivalent pairs
+with two workers per tool.
+
+| Runner and raw evidence | Wall ratio (range) | Peak memory ratio (range) | CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| [Xeon 8573C](https://github.com/RuiCostafrg/rmut/actions/runs/46350623675/artifacts/15346416500) | 0.487× (0.471–0.529), inconclusive | 0.654× (0.643–0.707), pass | 0.550× (0.533–0.611), pass |
+| [EPYC 9V45](https://github.com/RuiCostafrg/rmut/actions/runs/46350630222/artifacts/15346058416) | 0.434× (0.417–0.443), pass | 0.629× (0.612–0.633), pass | 0.530× (0.528–0.539), pass |
+| [EPYC 9V74](https://github.com/RuiCostafrg/rmut/actions/runs/46384681867/artifacts/15360546714) | 0.478× (0.444–0.484), pass | 0.623× (0.610–0.669), pass | 0.541× (0.533–0.564), pass |
+
+The separate differential step on the first two runs inherited VSTest overrides
+from its outer testhost and failed its activation assertion. The
+installed benchmark ran from the shell and observed the guarded launch
+in every pair. The Xeon wall range still crosses the 0.50 gate.
+
+The [shell-equivalent differential](https://github.com/RuiCostafrg/rmut/actions/runs/46384681867)
+passed after isolating the verification fixture from the outer testhost
+environment. It checks both test rows and the assembly name for passing
+and failing baselines, plus execution of a project VSTest hook on fallback.
+
+### Full-project integration
+
+Keep the original project's SDK test command as the default when
+extending the workload. The direct original test is an explicit opt-in
+that depends on the same simple two-project compiler replay shape.
+It requires Linux x64, SDK 10.0.404, the default .NET 10 output layout,
+and the audited xUnit, adapter and Microsoft.NET.Test.Sdk build
+imports. A different SDK, import, target assembly, runsettings,
+test adapter override, filter, collector or runner uses the normal
+project command. Keep the switched control and fresh-workspace tests
+in the full-project benchmark, and inspect the activation marker
+before attributing any result to the guarded original test.
+
+The existing Xeon pairs retain end-to-end times and Stryker bootstrap
+logs. They cannot locate Rmut's slow phase within a pair. Dispatch
+`trace_paired_phases=true` to collect monotonic child start and end
+times in each installed Rmut log without the process shim or strace.
+Compute the union of overlapping child intervals when comparing
+worker waves. The two tools' absolute times and Stryker's own
+phase logs are needed to distinguish Rmut delay from a faster
+denominator.
+
+The [instrumented Xeon 6975P-C run](https://github.com/RuiCostafrg/rmut/actions/runs/46388296850/artifacts/15362435821)
+localized the extra time to the original VSTest child. Between pairs
+05 and 06, Rmut wall time rose 0.863 s and original VSTest rose 0.766 s.
+Restore rose 0.008 s, original build 0.032 s and the combined switched
+windows 0.065 s. The original VSTest child ran in two clusters across
+the five measured pairs, at 0.569–0.588 s and 1.344–1.353 s. Stryker
+also ran 0.706 s faster in pair 06. Use `diag_original_vstest=true`
+with phase tracing to investigate the delay inside VSTest. Diagnostic
+logging can change timings, so use those logs to locate waits and
+keep gate evidence from the non-diagnostic run.
+
+Two VSTest diagnostic runs followed. On
+[EPYC 9V74](https://github.com/RuiCostafrg/rmut/actions/runs/46510266007/artifacts/15422187546),
+the measured original child stayed between 0.796 and 0.807 s. On
+[EPYC 9V45](https://github.com/RuiCostafrg/rmut/actions/runs/46592902187/artifacts/15460906250),
+the same delay reproduced outside Xeon. Pair 04 took 1.382 s in
+the original child versus 0.597 s in pair 05. The xUnit testhost
+spent 0.771 s between Discovery Start and Discovery Complete in
+pair 04 versus 0.022 s in pair 05. The console observed the same
+gap while waiting for the host's discovery message. This localizes
+the outlier to discovery inside testhost. The available trace has
+no finer-grained xUnit events in that interval.

@@ -7,8 +7,82 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
+import time
+import uuid
 
 from run import ENV, ROOT, execute, write_json
+
+
+def probe_warm_incremental(output, compiler, project, source, original, instrumented, selector):
+    """Compare two ways of compiling the instrumented subject on one private compiler."""
+    plan = output / "compiler-arguments.log"
+    targets = output / "capture.targets"
+    targets.write_text("""
+<Project>
+  <Target Name="CaptureSubjectCompiler" AfterTargets="CoreCompile"
+          Condition="'$(MSBuildProjectName)' == 'Subject'">
+    <WriteLinesToFile File="$(RmutCapturePath)" Lines="@(CscCommandLineArgs)" Overwrite="true" />
+  </Target>
+</Project>
+""")
+    pipe = f"rmut-probe-{uuid.uuid4().hex}"
+    test_output = project.parent / "bin/Debug/net10.0/Subject.dll"
+    subject_output = source.parent / "obj/Debug/net10.0/Subject.dll"
+    flags = ("--no-restore", "--nologo", "-nodeReuse:false", "-p:UseSharedCompilation=true",
+             f"-p:SharedCompilationId={pipe}")
+    captured = (*flags, "-p:ProvideCommandLineArgs=true",
+                f"-p:CustomAfterMicrosoftCommonTargets={targets}", f"-p:RmutCapturePath={plan}")
+    records = []
+
+    def checked(label, directory, *command, expected=0):
+        log = output / f"{label}.log"
+        with log.open("w") as stream:
+            start = time.monotonic()
+            result = subprocess.run(["dotnet", *command], cwd=directory, stdout=stream,
+                                    stderr=subprocess.STDOUT, timeout=120, env=ENV)
+            elapsed = time.monotonic() - start
+        if result.returncode != expected:
+            raise RuntimeError(f"{label} did not exit with {expected}. See {log}")
+        return elapsed
+
+    try:
+        for index in range(5):
+            results = {}
+            outputs = {}
+            order = ("sdk", "replay") if index % 2 == 0 else ("replay", "sdk")
+            for mode in order:
+                source.write_text(original)
+                prefix = f"warm-{index + 1}-{mode}"
+                checked(f"{prefix}-original", project.parent, "build", str(project), "-t:Rebuild", *captured)
+                args = plan.read_text().splitlines()
+                if not any(argument.endswith("Subject.cs") for argument in args):
+                    raise RuntimeError("The standard build did not capture the authored source input")
+                source.write_text(instrumented)
+                if mode == "sdk":
+                    elapsed = checked(prefix, project.parent, "build", str(project), *flags, "-warnaserror:CS0436")
+                else:
+                    elapsed = checked(prefix, source.parent, "exec", str(compiler), f"/shared:{pipe}",
+                                      "/noconfig", *args, "/warnaserror+:0436")
+                    started = time.monotonic()
+                    shutil.copyfile(subject_output, test_output)
+                    elapsed += time.monotonic() - started
+                results[mode] = elapsed
+                outputs[mode] = test_output.read_bytes()
+            if outputs["sdk"] != outputs["replay"]:
+                raise RuntimeError("The warm replay assembly differed from the instrumented SDK build")
+            records.append({"order": order, "sdk_seconds": results["sdk"], "replay_seconds": results["replay"],
+                            "identical": True})
+            write_json(output / "warm-compiler.json", records)
+        checked("warm-control", project.parent, "test", str(project), "--no-restore", "--no-build")
+        checked("warm-selected", project.parent, "test", str(project), "--no-restore", "--no-build",
+                "--environment", f"{selector}=add", expected=1)
+        failure = (output / "warm-selected.log").read_text()
+        if "Expected: 7" not in failure or "Actual:   -1" not in failure:
+            raise RuntimeError("The warm replay did not fail the expected assertion")
+    finally:
+        source.write_text(original)
+        checked("warm-compiler-shutdown", compiler.parent, "exec", str(compiler.with_name("VBCSCompiler.dll")),
+                f"-pipename:{pipe}", "-shutdown")
 
 
 def main():
@@ -63,7 +137,8 @@ def main():
     replacement = f'global::System.Environment.GetEnvironmentVariable("{selector}") == "add" ? a - b : a + b'
     if original.count("=> a + b;") != 1:
         raise RuntimeError("Expected exactly one addition in the probe fixture")
-    source.write_text(original.replace("=> a + b;", f"=> {replacement};"))
+    instrumented = original.replace("=> a + b;", f"=> {replacement};")
+    source.write_text(instrumented)
     phase("Subject-instrumented", source.parent, "exec", str(compiler), "/noconfig",
           *plans["Subject"], "/warnaserror+:0436")
     shutil.copyfile(source.parent / "obj/Debug/net10.0/Subject.dll",
@@ -91,6 +166,7 @@ def main():
     write_json(output / "assembly-comparison.json", assembly_comparison)
     if not all(row["identical"] for row in assembly_comparison.values()):
         raise RuntimeError("Compiler replay did not reproduce the SDK assemblies")
+    probe_warm_incremental(output, compiler, test_project, source, original, instrumented, selector)
 
 
 if __name__ == "__main__":

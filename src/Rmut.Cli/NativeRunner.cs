@@ -87,10 +87,16 @@ internal static class NativeRunner
                         var baseline = await session.BaselineAsync(cancellation);
                         if (session.UsedBaselineBuildMode != BaselineBuildMode.Default)
                             log($"Baseline build mode: {session.UsedBaselineBuildMode}");
+                        if (session.UsedDirectBaselineTest)
+                            log("Original baseline used the guarded VSTest assembly launch.");
+                        if (session.DirectBaselineTestRejection is { } rejection)
+                            log($"Guarded original baseline unavailable. {rejection}");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
+                        if (session.UsedCapturedDiscovery)
+                            log("Production sources read from the original build.");
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
                         break;
@@ -107,6 +113,10 @@ internal static class NativeRunner
                             SwitchedBuild.Clean => "Switched build ready.",
                             _ => "Switched build unavailable. Using fresh execution."
                         });
+                        if (prepared.Build != SwitchedBuild.Unavailable && session.UsedCompilerReplay)
+                            log("Incremental compiler replay ready.");
+                        else if (session.CompilerReplayRejection is { } replayRejection)
+                            log($"Compiler replay skipped. {replayRejection}");
                         if (prepared.Build == SwitchedBuild.IncrementalWithDirectConsole)
                             log("Direct VSTest console ready.");
                         if (prepared.FirstResult is not null)

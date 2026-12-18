@@ -17,13 +17,14 @@ def child():
     arguments = sys.argv[1:]
     verb = arguments[0]
     command = [os.environ["RMUT_PROFILE_DOTNET"], *arguments]
-    if verb == "build":
+    traced = os.environ.get("RMUT_PROFILE_UNTRACED") != "1"
+    if traced and verb == "build":
         command.append("-clp:PerformanceSummary")
 
     started = time.time()
     output = Path(os.environ["RMUT_PROFILE_OUTPUT"])
     environment = {**os.environ, "DOTNET_HOST_PATH": command[0]}
-    if verb == "build":
+    if traced and verb == "build":
         environment["RoslynCommandLineLogFile"] = str(output / f"{started:.6f}-roslyn-{os.getpid()}.log")
     result = subprocess.run(command, capture_output=True, env=environment)
     finished = time.time()
@@ -91,18 +92,34 @@ def main():
     output.mkdir()
     workspace = output / "fixture"
     shutil.copytree(ROOT / spec["source"], workspace)
+    untraced = "--untraced" in sys.argv[4:]
+    command = [executable, "run", "--project", spec["project"], "--test-project",
+               spec["test_project"], *spec["rmut_args"], "--json", output / "rmut.json"]
+    environment = {**ENV, "DOTNET_HOST_PATH": str(Path(__file__).resolve()),
+                   "RMUT_PROFILE_DOTNET": shutil.which("dotnet"), "RMUT_PROFILE_OUTPUT": str(output)}
     with (output / "rmut.log").open("w") as log:
-        trace(
-            ["strace", "-f", "-ttt", "-T", "-s", "256", "-e",
-             "trace=execve,execveat,wait4,exit_group,mkdir,mkdirat,copy_file_range,sendfile",
-             "-o", output / "process-tree.log",
-             executable, "run", "--project", spec["project"], "--test-project",
-             spec["test_project"], *spec["rmut_args"],
-             "--json", output / "rmut.json"], output,
-            env={**ENV, "DOTNET_HOST_PATH": str(Path(__file__).resolve()),
-                 "RMUT_PROFILE_DOTNET": shutil.which("dotnet"), "RMUT_PROFILE_OUTPUT": str(output)},
-            cwd=workspace, stdout=log, stderr=subprocess.STDOUT,
-        )
+        if untraced:
+            environment["RMUT_PROFILE_UNTRACED"] = "1"
+            start = time.time()
+            with subprocess.Popen(command, start_new_session=True, env=environment, cwd=workspace,
+                                  stdout=log, stderr=subprocess.STDOUT) as process:
+                try:
+                    process.wait(timeout=300)
+                except subprocess.TimeoutExpired:
+                    os.killpg(process.pid, 9)
+                    raise
+                end = time.time()
+                (output / "interval.json").write_text(json.dumps(dict(started=start, finished=end,
+                                                                      exit_code=process.returncode)))
+                if process.returncode:
+                    raise subprocess.CalledProcessError(process.returncode, command)
+        else:
+            trace(
+                ["strace", "-f", "-ttt", "-T", "-s", "256", "-e",
+                 "trace=execve,execveat,wait4,exit_group,mkdir,mkdirat,copy_file_range,sendfile",
+                 "-o", output / "process-tree.log", *command], output,
+                env=environment, cwd=workspace, stdout=log, stderr=subprocess.STDOUT,
+            )
 
 
 if __name__ == "__main__":

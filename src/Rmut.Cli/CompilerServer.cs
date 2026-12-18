@@ -39,6 +39,42 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         }
     }
 
+    private DirectoryInfo SdkDirectory => Directory.GetParent(assembly)!.Parent!.Parent!;
+
+    public bool IsSdkDirectory(string path) => SameFullPath(path, SdkDirectory.FullName);
+
+    public string? FindSdkEnvironmentOverride()
+    {
+        if (Environment.GetEnvironmentVariable("MSBuildExtensionsPath") is { } extensions &&
+            !IsSdkDirectory(extensions))
+            return "MSBuildExtensionsPath";
+
+        if (Environment.GetEnvironmentVariable("MSBuildSDKsPath") is { } sdks &&
+            !SameFullPath(sdks, Path.Combine(SdkDirectory.FullName, "Sdks")))
+            return "MSBuildSDKsPath";
+
+        return null;
+    }
+
+    private static bool SameFullPath(string path, string expected) =>
+        Path.IsPathFullyQualified(path) &&
+        Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)).Equals(expected, StringComparison.Ordinal);
+
+    public bool HasSdkCommonTargetsHook() => SdkDirectory.EnumerateDirectories("v*")
+        .Any(directory => File.Exists(Path.Combine(directory.FullName, "Custom.After.Microsoft.Common.targets")));
+
+    public bool IsSdkAnalyzer(string path)
+    {
+        var sdk = SdkDirectory;
+        var packs = Path.Combine(sdk.Parent!.Parent!.FullName, "packs");
+        return Workspace.Contains(sdk.FullName, path) || Workspace.Contains(packs, path);
+    }
+
+    public Task<ProcessResult> ReplayAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
+        string[] arguments) => DotnetProcess.RunAsync(directory, timeout, cancellation,
+            ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}",
+                "/noconfig", .. arguments, "/warnaserror+:0436"]);
+
     public async ValueTask DisposeAsync()
     {
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,

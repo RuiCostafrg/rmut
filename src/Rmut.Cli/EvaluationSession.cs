@@ -25,6 +25,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool useCompilerServer;
     private readonly BaselineBuildMode baselineBuild;
     private CompilerServer? compilerServer;
+    private readonly bool replayCompiler;
+    private readonly bool directBaselineTest;
+    private CompilerReplay? compilerReplay;
+    private string? replaySetupRejection;
+    public string? CompilerReplayRejection => compilerReplay?.Rejection ?? replaySetupRejection;
     private Workspace? baselineBuildSnapshot;
     private readonly List<string> originals = [];
     private readonly string? selector;
@@ -36,6 +41,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private VSTestConsole? vstestConsole;
 
     public int SwitchedWorkers { get; }
+    public string? DirectBaselineTestRejection { get; private set; }
+    public bool UsedDirectBaselineTest { get; private set; }
+    public bool UsedCompilerReplay { get; private set; }
+    public bool UsedCapturedDiscovery { get; private set; }
     public BaselineBuildMode UsedBaselineBuildMode { get; private set; }
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
@@ -61,6 +70,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         this.timeout = timeout;
         reuseBaselineBuild = options.ReuseBaselineBuild;
         useCompilerServer = options.UseCompilerServer;
+        replayCompiler = options.ReplayCompiler;
+        directBaselineTest = options.DirectBaselineTest;
         baselineBuild = options.BaselineBuild;
         SwitchedWorkers = options.SwitchedWorkers;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
@@ -72,8 +83,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (useCompilerServer && !HasWorkspaceSdkOverride(privateProject, baselineWorkspace.Root))
             compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!,
                 timeout, cancellation);
+        if (replayCompiler && compilerServer is not null && switchedTestAssembly is not null)
+            compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(project), privateProject,
+                baselineWorkspace.Map(switchedTestAssembly), compilerServer, out replaySetupRejection);
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
-            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild);
+            mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
             UsedBaselineBuildMode = baselineBuild;
         if (build.Outcome != Outcome.Passed && compilerServer is not null)
@@ -100,6 +114,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (baselineBuildSnapshot is null)
             await StopCompilerServerAsync();
+
+        if (directBaselineTest && coverlet)
+            DirectBaselineTestRejection = "Coverlet collection requires the SDK project test.";
+
+        if (directBaselineTest && !coverlet && compilerReplay is not null && compilerServer is not null &&
+            baselineBuildSnapshot is not null && switchedTestAssembly is not null &&
+            await BaselineTestPlan.TryReadAsync(compilerReplay, compilerServer, privateProject,
+                baselineWorkspace.Map(switchedTestAssembly), reason => DirectBaselineTestRejection = reason, cancellation) is { } plan)
+        {
+            UsedDirectBaselineTest = true;
+            return await TestAsync(privateProject, cancellation, assembly: plan.Assembly,
+                console: new VSTestConsole(plan.Console, plan.EnvironmentVariables), baselineFramework: plan.Framework,
+                exportResults: baselineResults);
+        }
 
         return await TestAsync(privateProject, cancellation, exportResults: baselineResults, collectCoverlet: coverlet);
     }
@@ -198,18 +226,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
         Workspace template, IReadOnlyList<InstrumentedFile> files, string? firstMutant,
         CancellationToken cancellation, bool skipRestore)
     {
-        if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))
-            File.Delete(template.Map(assembly));
-
         foreach (var file in files)
             await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
 
-        var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true,
-            skipRestore: skipRestore, server: skipRestore ? compilerServer : null);
+        var replayed = skipRestore && compilerServer is { } server && compilerReplay is { } replay
+            ? await replay.TryBuildAsync(server, timeout, cancellation)
+            : null;
+        if (replayed is null)
+        {
+            if (switchedTestAssembly is { } assembly && File.Exists(template.Map(assembly)))
+                File.Delete(template.Map(assembly));
+            var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true,
+                skipRestore: skipRestore, server: skipRestore ? compilerServer : null);
+            if (build.Outcome != Outcome.Passed)
+                return (false, null);
+        }
         if (skipRestore)
             await StopCompilerServerAsync();
-        if (build.Outcome != Outcome.Passed)
+        if (replayed == false)
             return (false, null);
+        UsedCompilerReplay = replayed == true;
 
         // An incremental target can decide to skip compilation. Check that the
         // production DLL loaded from the test output contains this run's selector.
@@ -275,6 +311,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         using var baseline = baselineWorkspace;
         using var snapshot = baselineBuildSnapshot;
+        using var replay = compilerReplay;
         try
         {
             await StopCompilerServerAsync();
@@ -289,6 +326,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<(RunResult Result, string[] Paths)> DiscoverSourcesAsync(
         string project, string workspace, CancellationToken cancellation)
     {
+        if (compilerReplay is { } replay && compilerServer is { } server &&
+            await replay.TryDiscoverAsync(server, cancellation) is { } discovery)
+        {
+            ConfigureSwitchedLaunch(project, workspace, discovery.Target, discovery.Sdk, discovery.Host, discovery.Rid);
+            UsedCapturedDiscovery = true;
+            return (new RunResult(Outcome.Passed), discovery.Sources);
+        }
+
         var propertiesToQuery = reuseBaselineBuild
             ? "TargetFrameworks,TargetFileName,MSBuildBinPath,DOTNET_HOST_PATH,NETCoreSdkRuntimeIdentifier" : "TargetFrameworks";
         var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
@@ -304,37 +349,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var properties = document.RootElement.GetProperty("Properties");
             var frameworks = properties.GetProperty("TargetFrameworks").GetString();
             if (reuseBaselineBuild)
-            {
-                var targetFile = properties.GetProperty("TargetFileName").GetString();
-                productionAssemblyName = !string.IsNullOrEmpty(targetFile) && Path.GetFileName(targetFile) == targetFile
-                    ? targetFile : null;
-                var sdk = properties.GetProperty("MSBuildBinPath").GetString();
-                var host = properties.GetProperty("DOTNET_HOST_PATH").GetString();
-                var sdkRid = properties.GetProperty("NETCoreSdkRuntimeIdentifier").GetString();
-                var architecture = RuntimeInformation.ProcessArchitecture.ToString();
-                if (sdkRid?.EndsWith($"-{architecture}", StringComparison.OrdinalIgnoreCase) == true &&
-                    sdk is not null && Path.IsPathFullyQualified(sdk) &&
-                    host is not null && Path.IsPathFullyQualified(host) && File.Exists(host) &&
-                    Path.GetDirectoryName(host) is { } dotnetRoot &&
-                    Environment.GetEnvironmentVariable("VSTEST_CONSOLE_PATH") is null &&
-                    Environment.GetEnvironmentVariable("DOTNET_TEST_RUNNER") is null &&
-                    baselineBuildSnapshot is { } snapshot &&
-                    !HasWorkspaceSdkOverride(project, workspace) &&
-                    !HasWorkspaceSdkOverride(baselineWorkspace.Map(testProject), workspace) &&
-                    !HasWorkspaceSdkOverride(snapshot.Map(project), snapshot.Root) &&
-                    !HasWorkspaceSdkOverride(snapshot.Map(baselineWorkspace.Map(testProject)), snapshot.Root))
-                {
-                    var console = Path.Combine(sdk, "vstest.console.dll");
-                    if (File.Exists(console))
-                    {
-                        vstestConsole = new VSTestConsole(console, new Dictionary<string, string>
-                        {
-                            ["VSTEST_DOTNET_ROOT_PATH"] = dotnetRoot,
-                            ["VSTEST_DOTNET_ROOT_ARCHITECTURE"] = architecture
-                        });
-                    }
-                }
-            }
+                ConfigureSwitchedLaunch(project, workspace, properties.GetProperty("TargetFileName").GetString(),
+                    properties.GetProperty("MSBuildBinPath").GetString(), properties.GetProperty("DOTNET_HOST_PATH").GetString(),
+                    properties.GetProperty("NETCoreSdkRuntimeIdentifier").GetString());
             if (!string.IsNullOrWhiteSpace(frameworks))
                 return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), []);
 
@@ -353,6 +370,36 @@ internal sealed class EvaluationSession : IAsyncDisposable
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
             return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), []);
+        }
+    }
+
+    private void ConfigureSwitchedLaunch(string project, string workspace, string? targetFile,
+        string? sdk, string? host, string? sdkRid)
+    {
+        productionAssemblyName = !string.IsNullOrEmpty(targetFile) && Path.GetFileName(targetFile) == targetFile
+            ? targetFile : null;
+        var architecture = RuntimeInformation.ProcessArchitecture.ToString();
+        if (sdkRid?.EndsWith($"-{architecture}", StringComparison.OrdinalIgnoreCase) == true &&
+            sdk is not null && Path.IsPathFullyQualified(sdk) &&
+            host is not null && Path.IsPathFullyQualified(host) && File.Exists(host) &&
+            Path.GetDirectoryName(host) is { } dotnetRoot &&
+            Environment.GetEnvironmentVariable("VSTEST_CONSOLE_PATH") is null &&
+            Environment.GetEnvironmentVariable("DOTNET_TEST_RUNNER") is null &&
+            baselineBuildSnapshot is { } snapshot &&
+            !HasWorkspaceSdkOverride(project, workspace) &&
+            !HasWorkspaceSdkOverride(baselineWorkspace.Map(testProject), workspace) &&
+            !HasWorkspaceSdkOverride(snapshot.Map(project), snapshot.Root) &&
+            !HasWorkspaceSdkOverride(snapshot.Map(baselineWorkspace.Map(testProject)), snapshot.Root))
+        {
+            var console = Path.Combine(sdk, "vstest.console.dll");
+            if (File.Exists(console))
+            {
+                vstestConsole = new VSTestConsole(console, new Dictionary<string, string>
+                {
+                    ["VSTEST_DOTNET_ROOT_PATH"] = dotnetRoot,
+                    ["VSTEST_DOTNET_ROOT_ARCHITECTURE"] = architecture
+                });
+            }
         }
     }
 
@@ -377,7 +424,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
         bool rejectFrameworkTypeConflicts = false, bool skipRestore = false, CompilerServer? server = null,
-        BaselineBuildMode mode = BaselineBuildMode.Default)
+        BaselineBuildMode mode = BaselineBuildMode.Default, CompilerReplay? capture = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -401,6 +448,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
+        if (capture is not null)
+            arguments = [.. arguments, .. capture.CaptureArguments(directBaselineTest ? testProject : null)];
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var build = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);
@@ -422,7 +471,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null,
+        KeyValuePair<string, string>? selection = null, string? assembly = null, VSTestConsole? console = null, string? baselineFramework = null,
         string? exportResults = null, bool collectCoverlet = false)
     {
         var directory = Path.GetDirectoryName(testProject)!;
@@ -440,6 +489,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         else
         {
             arguments = ["exec", console.Path, assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}"];
+        }
+
+        if (baselineFramework is not null)
+        {
+            arguments = [.. arguments, $"--framework:{baselineFramework}", "--logger:Console;Verbosity=minimal",
+                "--nologo", "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+            if (Environment.GetEnvironmentVariable("RMUT_ORIGINAL_VSTEST_DIAG") is { Length: > 0 } diagnostics)
+                arguments = [.. arguments, $"--diag:{diagnostics}"];
         }
 
         if (selection is { } selector)
