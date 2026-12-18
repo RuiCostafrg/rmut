@@ -90,7 +90,14 @@ byte[] MetadataImage(Compilation input)
     return reference.ToArray();
 }
 
-bool independent = args is ["--delta-reference"];
+bool profileAnalyzers = args is ["--analyzer-cost"];
+bool fileAnalysis = args is ["--file-delta"];
+if (fileAnalysis) await FileAnalysisControl.Verify(baseline, command.ParseOptions);
+bool independent = fileAnalysis || profileAnalyzers || args is ["--delta-reference"];
+int controlRejections = 0;
+var callbackTimes = new Dictionary<DiagnosticAnalyzer, TimeSpan>();
+var profileOptions = new CompilationWithAnalyzersOptions(new AnalyzerOptions([]), null,
+    concurrentAnalysis: true, logAnalyzerExecutionTime: true, reportSuppressedDiagnostics: false);
 // Removing a static method-group conversion can remove the compiler's
 // synthesized <>O cache even when no anonymous function is present.
 var controlHashes = new HashSet<string>();
@@ -141,7 +148,9 @@ if (independent && metadataHashes.Count != 1)
     throw new InvalidDataException("Expected metadata-only emission to miss the method-group cache change.");
 bool delta = independent || args is ["--delta"];
 bool scoped = delta || lanes || args is ["--method"];
-Console.WriteLine(independent ? "Isolated deltas with project analyzers and metadata emission" :
+Console.WriteLine(fileAnalysis ? "Isolated deltas with edited-file diagnostics and metadata emission" :
+    profileAnalyzers ? "Compiler-only diagnostics and analyzer callback profile" :
+    independent ? "Isolated deltas with project analyzers and metadata emission" :
     laneEmit ? "Re-emit successful lanes with reference checks" :
     delta ? "Independent IL deltas with reference predictions" :
     lanes ? "Batched method predictions with isolated fallback" :
@@ -207,11 +216,35 @@ foreach (var item in cases.RootElement.EnumerateArray())
             if (body is not null && body.SpanStart == method.SpanStart && tree.IsEquivalentTo(edit, topLevel: true) &&
                 messages.Length == 0 && compiled.SyntaxTrees.Count() == trees.Length)
             {
+                if (profileAnalyzers)
+                {
+                    // Use a sibling compilation so the control never warms the
+                    // candidate's semantic models or supplies its diagnostics.
+                    var sibling = compiled.Clone();
+                    metrics.Mark("control setup");
+                    var diagnosticsOnly = sibling.GetDiagnostics();
+                    metrics.Mark("compiler diagnostics only");
+                    if (diagnosticsOnly.Any(d => d.Severity == DiagnosticSeverity.Error))
+                        controlRejections++;
+                }
                 var model = compiled.GetSemanticModel(edit);
-                var analysis = compiled.WithAnalyzers(analyzers);
-                var reports = independent ? await analysis.GetAnalyzerDiagnosticsAsync()
+                var analysis = profileAnalyzers ? compiled.WithAnalyzers(analyzers, profileOptions)
+                    : compiled.WithAnalyzers(analyzers);
+                var reports = fileAnalysis
+                    ? (await analysis.GetAnalyzerSyntaxDiagnosticsAsync(edit, default))
+                        .AddRange(await analysis.GetAnalyzerSemanticDiagnosticsAsync(model, null, default))
+                    : independent ? await analysis.GetAnalyzerDiagnosticsAsync()
                     : await analysis.GetAnalyzerSemanticDiagnosticsAsync(model, body.Span, default);
-                if (delta) metrics.Mark(independent ? "project analyzers" : "method analyzers");
+                if (delta) metrics.Mark(fileAnalysis ? "file analyzers" : independent ? "project analyzers" : "method analyzers");
+                if (profileAnalyzers)
+                {
+                    foreach (var analyzer in analyzers)
+                    {
+                        var info = await analysis.GetAnalyzerTelemetryInfoAsync(analyzer, default);
+                        callbackTimes[analyzer] = callbackTimes.GetValueOrDefault(analyzer) + info.ExecutionTime;
+                    }
+                    metrics.Mark("telemetry read");
+                }
                 var compilerErrors = patches is null ? model.GetDiagnostics(body.Span)
                     .Where(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001").Select(d => d.Id).ToArray()
                     : patches.Check(compiled, method, body);
@@ -260,6 +293,15 @@ if ((count, rejected, changed) != (241, 56, 11))
     throw new InvalidDataException("Unexpected case inventory.");
 
 metrics.Print();
+if (profileAnalyzers)
+{
+    Console.WriteLine($"Compiler-only rejections {controlRejections}");
+    if (controlRejections != 55) throw new InvalidDataException("Unexpected compiler-only rejection count.");
+    if (callbackTimes.Count != analyzers.Length || callbackTimes.Values.All(t => t == TimeSpan.Zero))
+        throw new InvalidDataException("Missing analyzer execution times.");
+    foreach (var (analyzer, duration) in callbackTimes.OrderByDescending(row => row.Value))
+        Console.WriteLine(FormattableString.Invariant($"Analyzer callbacks {duration.TotalMilliseconds:F2} ms {analyzer.GetType().FullName}"));
+}
 patches?.VerifyInventory();
 
 static bool HasMethodGroup(Compilation compilation, BaseMethodDeclarationSyntax method)

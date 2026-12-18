@@ -1,6 +1,6 @@
 # SmartEnum incremental performance investigation
 
-The installed Rmut package still exceeds all three limits. Each row is a
+The first three installed Rmut trials exceeded all three limits. Each row is a
 single profiled comparison against Stryker.NET 5.1.0 on the same runner.
 Ratios divide Rmut by Stryker. The runs used different runners, so differences
 between rows do not establish the effect of an optimization. Profiling is
@@ -892,3 +892,19 @@ The separate ARM64 compiler replay matched all 241 SDK cases with 162
 repeat responses. That replay sends all successful images over the pipe,
 including changed references, and excludes the 19 compatibility probes.
 Its count therefore differs from the installed workload.
+
+[The installed bbfc034 pair](https://github.com/RuiCostafrg/rmut/actions/runs/50249388092)
+omitted 2,342,400 raw bytes across 183 identical references. All 396
+reported results matched Stryker. The eight changed-file edits matched
+the fresh controls and raw outcomes matched the earlier incremental Rmut run.
+This unprofiled pair took 33.30 versus 23.39 seconds elapsed, 57.04 versus
+31.60 CPU seconds and 343,465,984 versus 458,010,624 bytes peak memory.
+The ratios were 1.424, 1.805 and 0.750. Only peak memory met its target
+in this pair.
+
+The client accounted for 20.05 seconds across 269 requests, including
+16.40 seconds for production emission with attached analyzers. Even
+subtracting all client time leaves 13.25 seconds against an 11.69-second
+budget. The baseline request alone took 5.99 seconds. The client used
+36.73 CPU seconds, including 26.78 on successful production emissions.
+The 12.45 seconds of cumulative JIT time overlap those costs.

@@ -1,6 +1,6 @@
 # SmartEnum compiler diagnostic
 
-Use the Matched SmartEnum workflow with `compiler_probe=true` to compare six
+Use the Matched SmartEnum workflow with `compiler_probe=true` to compare seven
 Roslyn strategies against independent SDK compilations. This diagnostic leaves
 the installed tool and performance gates unchanged. It measures the edit loop
 inside the probe process. It excludes setup, the baseline and the negative controls.
@@ -117,3 +117,30 @@ diagnostics and exclude the installed test runner.
 A repeat with the negative control enforced matched the same inventory
 in 62.99 seconds and 98.31 CPU seconds. Analysis took 31.65 seconds.
 Both samples put about half the elapsed time in project-wide analysis.
+
+[Hosted run 50253240711](https://github.com/RuiCostafrg/rmut/actions/runs/50253240711)
+matched all 241 SDK cases in each of the first six modes. Full emission
+took 21.57 seconds and 61.73 CPU seconds. Independent deltas with project
+analysis and metadata checks took 20.75 seconds and 58.03 CPU seconds.
+Project analysis consumed 11.17 seconds of the latter run.
+
+## Analyzer cost and scope
+
+The profile of the sixth mode (`--analyzer-cost`) times compiler diagnostics
+on a sibling compilation for each of the 237 eligible edits. It requires
+55 compiler-only rejections. It also collects analyzer execution telemetry
+on the candidate. Callback durations can overlap and the sibling repeats
+work. Do not subtract these timers or use the profiled total for a speed claim.
+
+On ARM64, compiler diagnostics alone took 20.52 seconds and project analysis
+took 24.16 seconds. The largest analyzer callback total was 3.14 seconds
+for preview feature checks. Removing individual rules would leave much
+of the cost of checking unchanged code.
+
+The seventh mode (`--file-delta`) checks syntax and semantic analyzer
+diagnostics on the edited file, with the same delta and metadata checks.
+Its negative control changes one method body while a compilation-wide
+rule reports an error on the caller in another file. Both versions compile.
+The probe requires the local check to miss the error and the full check
+to catch it. This mode estimates potential savings only. It cannot certify
+an isolated build or populate the outcome cache.

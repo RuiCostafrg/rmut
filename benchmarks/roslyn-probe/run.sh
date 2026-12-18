@@ -27,3 +27,5 @@ dotnet "$probe/bin/Release/net10.0/probe.dll" --lanes
 dotnet "$probe/bin/Release/net10.0/probe.dll" --delta
 dotnet "$probe/bin/Release/net10.0/probe.dll" --lane-emit
 dotnet "$probe/bin/Release/net10.0/probe.dll" --delta-reference
+dotnet "$probe/bin/Release/net10.0/probe.dll" --analyzer-cost
+dotnet "$probe/bin/Release/net10.0/probe.dll" --file-delta
