@@ -852,3 +852,43 @@ Record the runtime's available memory, maximum observed committed bytes
 after collections and cumulative GC pause duration through the last client
 response. Pauses overlap request time. These samples exclude native memory
 and cannot replace the cgroup peak.
+
+[Profiled run on 88e4f18](https://github.com/RuiCostafrg/rmut/actions/runs/50241119571)
+matched all 396 reported outcomes and the prior raw Rmut records. The eight
+selected edits matched both fresh controls, with three kills and five
+survivors across 118 tests per edit. Neither tool reused an outcome.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 53.744 | 38.750 | 1.387 |
+| CPU seconds | 84.628 | 55.264 | 1.531 |
+| Peak bytes | 309,473,280 | 410,681,344 | 0.754 |
+
+Only memory was within budget in this diagnostic pair. The highest
+sample (307,638,272 bytes) occurred during the baseline build with
+MSBuild and VBCSCompiler active. The classifier reported 72,896,512
+bytes maximum observed GC commitment and 2.701 seconds of cumulative
+GC pauses. Production emission including analyzer work took 25.286
+seconds within 30.569 seconds of client requests. The client reported
+21.270 seconds of JIT work, which can overlap other phases.
+
+Two ARM64 trials setting DOTNET_TC_CallCountThreshold to 100 and 300
+matched all 241 SDK cases. Compiler CPU time was 99.60 and 100.76
+seconds versus 91.28 with the default setting. The trial retained the
+default. Compiler checkpoints now separate the first response, multiples
+of 32 and the final response, recording JIT work and GC pauses alongside
+CPU cost per call. These intervals include background work.
+
+### Avoid retransmitting identical reference images
+
+The child still emits each edit independently. After a byte-for-byte
+match against its last transmitted reference, it sends a repeat marker.
+The parent keeps a private copy and rejects a repeat on an error, a disk
+write or a missing prior image. The benchmark expects 183 repeats from
+195 successes minus 11 materialized images and the first reference.
+The parent still validates each reconstructed image against the baseline.
+
+The separate ARM64 compiler replay matched all 241 SDK cases with 162
+repeat responses. That replay sends all successful images over the pipe,
+including changed references, and excludes the 19 compatibility probes.
+Its count therefore differs from the installed workload.

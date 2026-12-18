@@ -612,6 +612,39 @@ def compiler_costs(log, emitted, rejected, downstream):
     return rows
 
 
+def reference_savings(log, emitted, materialized):
+    rows = re.findall(r"^Compiler repeated references: (\d+), (\d+) raw bytes omitted\.$", log, re.M)
+    # Pinned workload. Each successful non-materialized edit must match
+    # the baseline, and only the first sends the actual reference image.
+    expected = emitted - materialized - 1
+    if len(rows) != 1 or expected <= 0 or int(rows[0][0]) != expected:
+        raise ValueError("Unexpected number of repeated production references")
+    size, remainder = divmod(int(rows[0][1]), expected)
+    if not size or remainder:
+        raise ValueError("Inconsistent repeated reference sizes")
+    return {"repeated": expected, "reference_bytes": size, "raw_bytes_saved": size * expected}
+
+
+def compiler_windows(log, calls):
+    checkpoints = re.findall(
+        r"^Compiler checkpoint (\d+): CPU (\d+\.\d+) ms, JIT (\d+\.\d+) ms, "
+        r"(\d+) methods, (\d+) IL bytes, GC (\d+\.\d+) ms\.$", log, re.M)
+    if [int(row[0]) for row in checkpoints] != sorted({1, *range(32, calls, 32), calls}):
+        raise ValueError("Missing or repeated compiler checkpoint")
+    windows = []
+    previous = (0, 0, 0, 0, 0, 0)
+    for count, cpu, jit, methods, il, pause in checkpoints:
+        current = int(count), float(cpu), float(jit), int(methods), int(il), float(pause)
+        n, cpu_ms, jit_ms, compiled, size, gc_ms = [a - b for a, b in zip(current, previous)]
+        if min(cpu_ms, jit_ms, compiled, size, gc_ms) < 0:
+            raise ValueError("Compiler counters decreased")
+        windows.append({"through_call": current[0], "calls": n, "cpu_ms_per_call": round(cpu_ms / n, 3),
+                        "jit_ms": round(jit_ms, 2), "compiled_methods": compiled, "il_bytes": size,
+                        "gc_pause_ms": round(gc_ms, 2)})
+        previous = current
+    return windows
+
+
 def compiler_gc(log, calls, *, compact):
     rows = re.findall(r"^Compiler GC: (\d+) responses, (\d+\.\d+) ms paused, "
                       r"(\d+) bytes max observed committed, (\d+) bytes available\.$", log, re.M)
@@ -806,6 +839,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_costs"] = compiler_costs(
                                 log, emissions, rejections, result["persistent_compilations"] - emissions - rejections)
                             result["compiler_through_last_edit"] = compiler_counters(log)
+                            result["reference_savings"] = reference_savings(
+                                log, emissions, spec["expected_downstream_replays"])
+                            result["compiler_windows"] = compiler_windows(log, result["persistent_compilations"])
                             result["compiler_gc"] = compiler_gc(log, result["persistent_compilations"],
                                                                 compact=bool(result.get("private_heap_mib")))
                             result["compiler_client_seconds"] = compiler_client_seconds(

@@ -6,10 +6,11 @@ namespace Rmut.Cli;
 internal sealed record EmissionTiming(double InputMs, double GeneratorMs, double AnalyzerMs, double EmitMs, bool Attached);
 
 internal sealed record CompilerCounters(double CpuMs, double JitMs, long AllocatedBytes, int Gen0, int Gen1, int Gen2, string Pgo,
-    double PauseMs, long CommittedBytes, long AvailableBytes);
+    double PauseMs, long CommittedBytes, long AvailableBytes, long JitMethods, long JitIlBytes);
 
 internal sealed record ProcessResult(int ExitCode, string Output, string Error, bool TimedOut = false)
 {
+    public bool RepeatReference { get; init; }
     public byte[]? InMemoryReference { get; init; }
     public bool IncrementalEmission { get; init; }
     public EmissionTiming? Timing { get; init; }

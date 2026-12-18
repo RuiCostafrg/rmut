@@ -76,17 +76,32 @@ internal sealed class CompilerClient : IDisposable
     // acknowledged edit in this child, never to a cached compile result.
     private string[]? previousArguments;
     private string? previousDirectory;
+    private byte[]? previousReference;
+    internal int RepeatedReferences { get; private set; }
+    internal long ReferenceBytesSaved { get; private set; }
     internal int RepeatedPlans { get; private set; }
-    private sealed record Request(string Directory, string[]? Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null);
+    private sealed record Request(string Directory, string[]? Arguments, bool Audit = false, bool Emit = false, Edit? Edit = null, bool AllowRepeat = false);
 
     internal async Task<ProcessResult> CompileAsync(string directory, string[] arguments, CancellationToken token, bool audit = false, bool emit = false, Edit? edit = null)
     {
         var repeat = edit is not null && previousDirectory == directory &&
             previousArguments is not null && previousArguments.AsSpan().SequenceEqual(arguments);
-        var request = JsonSerializer.Serialize(new Request(directory, repeat ? null : arguments, audit, emit, edit));
+        var request = JsonSerializer.Serialize(new Request(directory, repeat ? null : arguments, audit, emit, edit,
+            AllowRepeat: edit is { WriteOutputs: false } && previousReference is not null));
         await process.StandardInput.WriteLineAsync(request.AsMemory(), token);
         var response = await process.StandardOutput.ReadLineAsync(token) ?? throw new EndOfStreamException();
         var result = JsonSerializer.Deserialize<ProcessResult>(response) ?? throw new InvalidDataException();
+        if (result.RepeatReference)
+        {
+            if (previousReference is null || edit is not { WriteOutputs: false } ||
+                !result.IncrementalEmission || result.ExitCode != 0 || result.InMemoryReference is not null)
+                throw new InvalidDataException("Unexpected repeated compiler reference.");
+            RepeatedReferences++;
+            ReferenceBytesSaved += previousReference.Length;
+            result = result with { RepeatReference = false, InMemoryReference = [.. previousReference] };
+        }
+        else if (result.InMemoryReference is { Length: > 0 } bytes)
+            previousReference = [.. bytes];
         if (repeat) RepeatedPlans++;
         else if (edit is not null)
         {
@@ -109,6 +124,7 @@ internal sealed class CompilerClient : IDisposable
         var local = localHost ? new LocalCompilerHost(home) : null;
         var main = local is null ? AssemblyLoadContext.Default.LoadFromAssemblyPath(compiler).EntryPoint! : null;
         using var responses = new StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        byte[]? lastReference = null;
         string[]? lastPlan = null;
         string? lastDirectory = null;
         while (Console.ReadLine() is { } line)
@@ -153,7 +169,17 @@ internal sealed class CompilerClient : IDisposable
                     System.Runtime.JitInfo.GetCompilationTime().TotalMilliseconds, GC.GetTotalAllocatedBytes(),
                     GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2),
                     pgo == "0" ? "disabled" : "inherited", GC.GetTotalPauseDuration().TotalMilliseconds,
-                    gc.TotalCommittedBytes, gc.TotalAvailableMemoryBytes) };
+                    gc.TotalCommittedBytes, gc.TotalAvailableMemoryBytes,
+                    System.Runtime.JitInfo.GetCompiledMethodCount(), System.Runtime.JitInfo.GetCompiledILBytes()) };
+            }
+            // Only compress the response after independent emission and a full
+            // byte comparison. Errors and downstream disk writes carry no image.
+            if (result.InMemoryReference is { Length: > 0 } image)
+            {
+                if (request.AllowRepeat && image.AsSpan().SequenceEqual(lastReference))
+                    result = result with { RepeatReference = true, InMemoryReference = null };
+                else
+                    lastReference = image;
             }
             Directory.SetCurrentDirectory(home);
             responses.WriteLine(JsonSerializer.Serialize(result));

@@ -159,6 +159,20 @@ public sealed class CompilerClientTests
             Assert.Null(materialized.InMemoryReference);
             Assert.NotEmpty(File.ReadAllBytes(implementation));
             Assert.Equal(good.InMemoryReference, File.ReadAllBytes(api));
+            var changedBody = new CompilerClient.Edit(other, "public class Other { public long Read() => 23; }");
+            var first = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true, edit: changedBody);
+            Assert.Equal(good.InMemoryReference, first.InMemoryReference);
+            Assert.Equal(0, client.RepeatedReferences);
+            first.InMemoryReference![0] ^= 1;
+            var repeated = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: changedBody with { Content = changedBody.Content.Replace("23", "42") });
+            Assert.Equal(good.InMemoryReference, repeated.InMemoryReference);
+            Assert.Equal(1, client.RepeatedReferences);
+            Assert.Equal(good.InMemoryReference!.LongLength, client.ReferenceBytesSaved);
+            var different = await client.CompileAsync(directory.FullName, inputs, deadline.Token, emit: true,
+                edit: changedBody with { Content = changedBody.Content.Replace("long", "int") });
+            Assert.NotEqual(good.InMemoryReference, different.InMemoryReference);
+            Assert.Equal(1, client.RepeatedReferences);
             Assert.Equal("class Other {}", File.ReadAllText(other));
             var changed = await client.CompileAsync(directory.FullName, [.. arguments, "/warnaserror+"], deadline.Token, emit: true);
             Assert.False(changed.IncrementalEmission);

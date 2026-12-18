@@ -112,6 +112,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     private CompilerCounters? previous;
     private long maxCommittedBytes;
     private int memorySamples;
+    private readonly List<(int Calls, CompilerCounters Totals)> checkpoints = [];
 
     // Serial requests partition process totals. Charge startup to the first
     // request and background GC/JIT to the interval in which it ran.
@@ -123,6 +124,9 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             row.Bytes + current.AllocatedBytes - (previous?.AllocatedBytes ?? 0));
         maxCommittedBytes = Math.Max(maxCommittedBytes, current.CommittedBytes);
         memorySamples++;
+        // Separate cold start from steady-state cost without timing every method.
+        if (memorySamples == 1 || memorySamples % 32 == 0)
+            checkpoints.Add((memorySamples, current));
         previous = current;
     }
 
@@ -142,7 +146,16 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
             yield return FormattableString.Invariant($"Compiler client through last edit: PGO {c.Pgo}, JIT {c.JitMs:F2} ms, allocated {c.AllocatedBytes} bytes, collections {c.Gen0}/{c.Gen1}/{c.Gen2}.");
         if (previous is { } last)
             yield return FormattableString.Invariant($"Compiler GC: {memorySamples} responses, {last.PauseMs:F2} ms paused, {maxCommittedBytes} bytes max observed committed, {last.AvailableBytes} bytes available.");
-        if (client is not null) yield return $"Compiler repeated argument plans: {client.RepeatedPlans}";
+        if (previous is { } final)
+        {
+            foreach (var (calls, totals) in checkpoints.Append((memorySamples, final)).DistinctBy(x => x.Item1))
+                yield return FormattableString.Invariant($"Compiler checkpoint {calls}: CPU {totals.CpuMs:F2} ms, JIT {totals.JitMs:F2} ms, {totals.JitMethods} methods, {totals.JitIlBytes} IL bytes, GC {totals.PauseMs:F2} ms.");
+        }
+        if (client is not null)
+        {
+            yield return $"Compiler repeated argument plans: {client.RepeatedPlans}";
+            yield return $"Compiler repeated references: {client.RepeatedReferences}, {client.ReferenceBytesSaved} raw bytes omitted.";
+        }
         foreach (var (route, row) in costs)
             yield return FormattableString.Invariant($"Compiler cost {route}: {row.Calls} calls, CPU {row.Cpu:F2} ms, JIT {row.Jit:F2} ms, allocated {row.Bytes} bytes.");
         if (trimmedDownstream > 0)

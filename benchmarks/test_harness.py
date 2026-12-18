@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -181,6 +181,28 @@ class SnapshotRouteTests(unittest.TestCase):
                     log.replace("36.00", "-1.0"), log.replace("emitted", "unknown")):
             with self.assertRaises(ValueError):
                 compiler_costs(bad, 3, 2, 1)
+
+    def test_repeated_references_exclude_first_image_and_materialized_outputs(self):
+        log = "Compiler repeated references: 3, 38400 raw bytes omitted.\n"
+        self.assertEqual(reference_savings(log, 6, 2),
+                         {"repeated": 3, "reference_bytes": 12800, "raw_bytes_saved": 38400})
+        for bad in ("", log + log, log.replace(": 3,", ": 4,"), log.replace("38400", "0"),
+                    log.replace("38400", "38399")):
+            with self.assertRaises(ValueError):
+                reference_savings(bad, 6, 2)
+
+    def test_compiler_windows_separate_startup_and_partial_tail(self):
+        def row(n):
+            return (f"Compiler checkpoint {n}: CPU {2*n}.00 ms, JIT {n}.00 ms, "
+                    f"{n} methods, {10*n} IL bytes, GC {n}.00 ms.\n")
+        log = row(1) + row(32)
+        self.assertEqual([x["calls"] for x in compiler_windows(log, 32)], [1, 31])
+        self.assertEqual(compiler_windows(log + row(35), 35)[-1],
+                         {"through_call": 35, "calls": 3, "cpu_ms_per_call": 2,
+                          "jit_ms": 3, "compiled_methods": 3, "il_bytes": 30, "gc_pause_ms": 3})
+        for bad in (row(32), log + row(32), log.replace("320 IL", "1 IL"), row(32) + row(1)):
+            with self.assertRaises(ValueError):
+                compiler_windows(bad, 32)
 
     def test_compiler_gc_requires_complete_samples_and_respects_overrides(self):
         log = ("Compiler GC: 269 responses, 351.67 ms paused, 33484800 bytes max observed committed, "
