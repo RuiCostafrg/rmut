@@ -13,7 +13,8 @@ static class Lanes
 
     public static async Task<Dictionary<int, string[]>> Run(JsonElement cases, CSharpCompilation baseline,
         GeneratorDriver driver, System.Collections.Immutable.ImmutableArray<DiagnosticAnalyzer> analyzers,
-        PhaseMetrics metrics, Func<BaseMethodDeclarationSyntax, Compilation, BaseMethodDeclarationSyntax, bool> stable)
+        PhaseMetrics metrics, Func<BaseMethodDeclarationSyntax, Compilation, BaseMethodDeclarationSyntax, bool> stable,
+        Func<Compilation, Task<bool>> verifyEmission = null)
     {
         var result = new Dictionary<int, string[]>();
         var candidates = new List<Candidate>();
@@ -34,6 +35,7 @@ static class Lanes
         var groups = candidates.GroupBy(c => (c.Tree, c.Method.SpanStart))
             .SelectMany(group => group.Select((edit, round) => (edit, round)))
             .GroupBy(pair => pair.round, pair => pair.edit).ToArray();
+        int emitted = 0, discarded = 0;
         foreach (var group in groups)
         {
             metrics.Start();
@@ -77,10 +79,44 @@ static class Lanes
                 errors.Add(diagnostic.Id);
             }
             if (!valid) continue;
+            var successes = new List<Candidate>();
             foreach (var (key, owner) in owners)
-                if (failures[key].Count > 0 || stable(owner.Edit.Method, compiled, owner.Body))
+            {
+                if (failures[key].Count > 0)
                     result.Add(owner.Edit.Index, failures[key].ToArray());
+                else if (stable(owner.Edit.Method, compiled, owner.Body))
+                    successes.Add(owner.Edit);
+            }
             metrics.Mark("lane eligibility");
+            if (verifyEmission is not null && successes.Count > 0)
+            {
+                // Rebuild from generation zero without any rejected or unstable edit.
+                // Require a real implementation and an exact baseline reference.
+                var retry = baseline;
+                foreach (var file in successes.GroupBy(c => c.Tree))
+                {
+                    var text = file.Key.GetText().WithChanges(file.OrderBy(c => c.Change.Span.Start).Select(c => c.Change));
+                    retry = retry.ReplaceSyntaxTree(file.Key, file.Key.WithChangedText(text));
+                }
+                driver.RunGeneratorsAndUpdateCompilation(retry, out var output, out var reports);
+                var accepted = reports.IsEmpty && output.SyntaxTrees.Count() == baseline.SyntaxTrees.Length
+                    && await verifyEmission(output);
+                metrics.Mark("lane code generation");
+                if (!accepted)
+                {
+                    discarded += successes.Count;
+                    continue;
+                }
+                emitted += successes.Count;
+            }
+            foreach (var success in successes)
+                result.Add(success.Index, []);
+        }
+        if (verifyEmission is not null)
+        {
+            Console.WriteLine($"Lane emission covered {emitted} edits, discarded {discarded}");
+            if ((groups.Length, emitted, discarded) != (14, 157, 0))
+                throw new InvalidDataException("Unexpected lane emission inventory.");
         }
         Console.WriteLine($"Lanes {groups.Length}, assigned {result.Count} of {index} cases");
         return result;

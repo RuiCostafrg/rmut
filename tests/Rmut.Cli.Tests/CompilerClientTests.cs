@@ -170,6 +170,53 @@ public sealed class CompilerClientTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PackAnalyzerSelectionPreservesGeneratorErrorsAndPromotedSuggestions(bool promote)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        var directory = Directory.CreateTempSubdirectory("rmut-regex-");
+        try
+        {
+            var timeout = TimeSpan.FromMinutes(2);
+            var compiler = await AuditCompilerAsync(directory.FullName, timeout);
+            if (compiler is null) return;
+            var sdk = Directory.GetParent(compiler)!.Parent!.Parent!;
+            var pack = Path.Combine(sdk.Parent!.Parent!.FullName, "packs", "Microsoft.NETCore.App.Ref", "10.0.15");
+            var source = Path.Combine(directory.FullName, "Example.cs");
+            var config = Path.Combine(directory.FullName, ".editorconfig");
+            File.WriteAllText(config, "root = true\n[*.cs]\n" +
+                (promote ? "dotnet_diagnostic.SYSLIB1045.severity = error\n" : ""));
+            directory.CreateSubdirectory("obj");
+            string[] arguments = ["/noconfig", "/target:library", "/nostdlib+", "/deterministic+", "/debug:portable",
+                "/out:obj/Example.dll", "/refout:obj/Api.dll", "Example.cs", "/analyzerconfig:" + config,
+                "/analyzer:" + Path.Combine(pack, "analyzers", "dotnet", "cs", "System.Text.RegularExpressions.Generator.dll"),
+                .. Directory.GetFiles(Path.Combine(pack, "ref", "net10.0"), "*.dll").Select(path => "/reference:" + path)];
+            var code = "using System.Text.RegularExpressions; " + (promote
+                ? """public class C { public Regex Get() => new Regex("abc"); }"""
+                : """public partial class C { [GeneratedRegex("[")] private static partial Regex Get(); }""");
+            File.WriteAllText(source, code);
+            using var client = new CompilerClient(compiler, "unused", localHost: true);
+            using var deadline = new CancellationTokenSource(timeout);
+            var control = await client.CompileAsync(directory.FullName, arguments, deadline.Token);
+            Assert.Contains(promote ? "SYSLIB1045" : "SYSLIB1042", control.Diagnostics);
+            Assert.Equal(1, control.ExitCode);
+            var result = await client.CompileAsync(directory.FullName, arguments, deadline.Token,
+                emit: true, edit: new CompilerClient.Edit(source, code));
+            Assert.Equal(-1, result.ExitCode);
+            Assert.Null(result.InMemoryReference);
+            var good = await client.CompileAsync(directory.FullName, arguments, deadline.Token,
+                emit: true, edit: new CompilerClient.Edit(source, "public class C {}"));
+            Assert.True(good.IncrementalEmission);
+            Assert.NotEmpty(good.InMemoryReference!);
+        }
+        finally
+        {
+            directory.Delete(true);
+        }
+    }
+
     [Fact]
     public async Task AttachedAnalyzersRejectPreviewUseAndDoNotLeakBetweenMemoryEdits()
     {

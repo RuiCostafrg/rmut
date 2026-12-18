@@ -117,10 +117,11 @@ if (!StableClosures(stable.Compilation, stable.Method, same.Compilation, same.Me
     throw new InvalidDataException("Failed to distinguish stable and changed lambda bindings.");
 Console.WriteLine("Baseline and compiler, analyzer, generator, reference and closure controls passed.");
 using var cases = JsonDocument.Parse(File.ReadAllText("oracle.json"));
-bool lanes = args is ["--lanes"];
+bool laneEmit = args is ["--lane-emit"];
+bool lanes = laneEmit || args is ["--lanes"];
 bool delta = args is ["--delta"];
 bool scoped = delta || lanes || args is ["--method"];
-Console.WriteLine(delta ? "Independent IL deltas with reference predictions" : lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
+Console.WriteLine(laneEmit ? "Re-emit successful lanes with reference checks" : delta ? "Independent IL deltas with reference predictions" : lanes ? "Batched method predictions with isolated fallback" : scoped ? "Method diagnostics with predicted unchanged references" : "Full reference emission");
 using var process = Process.GetCurrentProcess();
 metrics.Reset();
 var startCpu = process.TotalProcessorTime;
@@ -130,7 +131,21 @@ if (delta) Console.WriteLine($"Delta setup {timer.Elapsed.TotalSeconds:F2}s");
 bool Stable(BaseMethodDeclarationSyntax before, Compilation compiled, BaseMethodDeclarationSyntax after) =>
     StableClosures(updated, before, compiled, after) && !HasMethodGroup(updated, before) && !HasMethodGroup(compiled, after);
 
-var predictions = lanes ? await Lanes.Run(cases.RootElement, baseline, driver, analyzers, metrics, Stable) : null;
+async Task<bool> VerifyLane(Compilation candidate)
+{
+    var reports = await candidate.WithAnalyzers(analyzers).GetAnalyzerDiagnosticsAsync();
+    using var reference = new MemoryStream();
+    using var image = new MemoryStream();
+    using var resources = candidate.CreateDefaultWin32Resources(true, false, null, null);
+    var result = candidate.Emit(image, pdbStream: Stream.Null, win32Resources: resources, metadataPEStream: reference,
+        options: command.EmitOptions.WithIncludePrivateMembers(false));
+    return result.Success && image.Length > 0 &&
+        !reports.Any(d => d.Severity == DiagnosticSeverity.Error || d.Id == "AD0001") &&
+        Convert.ToHexString(SHA256.HashData(reference.ToArray())) == expected;
+}
+
+var predictions = lanes ? await Lanes.Run(cases.RootElement, baseline, driver, analyzers, metrics, Stable,
+    laneEmit ? VerifyLane : null) : null;
 int count = 0, rejected = 0, changed = 0, predicted = 0;
 var fullTime = TimeSpan.Zero;
 foreach (var item in cases.RootElement.EnumerateArray())

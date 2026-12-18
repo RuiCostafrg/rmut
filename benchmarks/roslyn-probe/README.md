@@ -74,3 +74,19 @@ callbacks return defaults, so the patches must never be applied to a live
 process. A delta produces no independent reference assembly. A method-local
 analyzer pass can miss project-wide failures. The probe neither supplies
 classification results to the runner nor writes cache entries.
+
+## Recompile successful groups
+
+The fifth pass (`--lane-emit`) starts with the same one-edit-per-method
+groups as `--lanes`. Remove rejected and unstable edits, reconstruct each
+group from the untouched baseline, rerun generators and analyzers and emit
+both implementation and reference assemblies. Require a nonempty image
+and the exact baseline reference digest. A failed group sends its positive
+predictions to isolated compilation. The pinned inventory check also fails
+the experiment if the measured route changes.
+
+Local ARM64 results covered 157 edits in 14 successful group emissions,
+55 method-local rejections and 29 isolated compilations. All 241 results
+matched independent SDK error IDs and reference digests. The additional
+emissions check code generation but cannot rule out two edits masking each
+other. No grouped result enters the installed runner or outcome cache.

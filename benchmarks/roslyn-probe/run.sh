@@ -25,3 +25,4 @@ dotnet "$probe/bin/Release/net10.0/probe.dll"
 dotnet "$probe/bin/Release/net10.0/probe.dll" --method
 dotnet "$probe/bin/Release/net10.0/probe.dll" --lanes
 dotnet "$probe/bin/Release/net10.0/probe.dll" --delta
+dotnet "$probe/bin/Release/net10.0/probe.dll" --lane-emit

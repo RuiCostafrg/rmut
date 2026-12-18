@@ -715,3 +715,31 @@ pass used 35.52 CPU seconds and allocated 440 MB. The second pass used
 22.67 CPU seconds and allocated 231 MB. This fixed-order local diagnostic
 includes startup and the negative control. It does not measure a complete
 mutation run.
+
+[Installed pair on 426c7e4](https://github.com/RuiCostafrg/rmut/actions/runs/50203568254)
+confirmed exactly nine downstream omissions. The nine calls consumed
+1.157 seconds and 1.856 compiler CPU seconds. All 396 reported edits
+matched Stryker and all raw outcomes matched the earlier Rmut run. The
+eight selected edits matched fresh controls with three kills and five
+survivors. Neither tool reused outcomes. All targets remain unmet.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 26.417 | 20.940 | 1.262 |
+| CPU seconds | 43.582 | 26.466 | 1.647 |
+| Peak bytes | 414,572,544 | 440,844,288 | 0.940 |
+
+The 260 production requests used 22.325 compiler CPU seconds, more than
+the entire 21.173 CPU second budget. Emission including concurrent
+analyzers lasted 11.042 seconds. Baseline, preparation and four test
+batches consumed 10.163 of the 10.470 elapsed seconds available.
+Runner variation prevents attributing the difference from earlier pairs
+to analyzer selection alone.
+
+A local ARM64 follow-up omitted warning-only analyzer classes from three
+framework generator assemblies while keeping their generators, suppressors
+and error rules. Both passes matched all 241 SDK error sets, exit codes and
+reference hashes. The candidate allocated 1.906 GB against 1.923 GB and
+used 96.04 against 93.48 child CPU seconds. Other local tests overlapped
+the comparison. There was no clear gain, so the filtering was discarded.
+The error controls for SYSLIB1042 and promoted SYSLIB1045 remain.
