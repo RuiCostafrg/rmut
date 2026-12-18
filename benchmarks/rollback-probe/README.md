@@ -10,9 +10,17 @@ stock="$PWD/.tools/.store/dotnet-stryker/5.1.0/dotnet-stryker/5.1.0/tools/net10.
 dotnet build -c Release -p:StockStrykerAssemblies="$stock"
 python3 compare.py --probe bin/Release/net10.0/RollbackProbe.dll \
   --source "$upstream/src/FluentValidation" --references "$net8_ref" \
-  --differential "$differential_json" --log "$diagnostics_jsonl"
+  --differential "$differential_json" --log "$diagnostics_jsonl" \
+  --evidence "$per_edit_evidence_json"
 ```
 
-A successful comparison requires every disputed identity to appear in the isolated compilation records and in stock rollback. An edit removed during a rollback round can be collateral to another edit in the same member. The round-level compiler message alone cannot establish that the isolated edit caused the error. This diagnostic does not change Rmut reports.
+The optional evidence JSON records the canonical identity, stock rollback round, and isolated compiler result for each disputed edit. Use new paths for both output files to preserve earlier runs. A successful comparison requires every disputed identity to appear in the isolated compilation records and in stock rollback. An edit removed during a rollback round can be collateral to another edit in the same member. The round-level compiler message alone cannot establish that the isolated edit caused the error. This diagnostic does not change Rmut reports.
 
-On the 5,315-edit FluentValidation inventory, the probe reproduced all 54 disputed compiler rejections across nine rollback rounds. Compiling each canonical edit directly against the same source and references succeeded for 43 and failed for 11. The 11 produced CS0161 or CS0165. The 43 successful direct compilations show why a stock rollback label alone cannot establish that the isolated edit fails to compile. [Rmut batches](https://github.com/RuiCostafrg/rmut/actions/runs/47112533442#artifacts) [Stock reference](https://github.com/RuiCostafrg/rmut/actions/runs/47048663141#artifacts)
+On the 5,315-edit FluentValidation inventory, the probe reproduced all 54 disputed compiler rejections across nine rollback rounds. Compiling each canonical edit directly against the same source and references succeeded for 43 and failed for 11. The 11 produced CS0161 or CS0165. The 43 successful direct compilations show why a stock rollback label alone cannot establish that the isolated edit fails to compile. [Rmut batches](https://github.com/RuiCostafrg/rmut/actions/runs/47221688314#artifacts) [Stock reference](https://github.com/RuiCostafrg/rmut/actions/runs/47048663141#artifacts)
+
+Using the complete nested-function rerun as input, all 11 isolated
+compiler failures were among the 30 edits Rmut reported as ignored.
+The other 19 ignored edits compiled in isolation. All 24 disputed
+edits that Rmut tested also compiled in isolation. This identifies
+which ignored edits need a compiler check before the enclosing-block
+filter can be evaluated against the reference.

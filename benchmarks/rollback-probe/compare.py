@@ -30,10 +30,12 @@ def compare(args):
                              Original=original, Replacement=replacement))
     if not targets:
         raise ValueError("No stock compiler disagreements in the differential")
+    if len(set(targets.values())) != len(targets) or len(isolated) != len(targets):
+        raise ValueError("Disputed edit identities and reference IDs must be unique")
     with tempfile.TemporaryDirectory() as temp:
         edits = Path(temp) / "edits.json"
         edits.write_text(json.dumps(isolated))
-        with args.log.open("w") as stream:
+        with args.log.open("x") as stream:
             subprocess.run(["dotnet", str(args.probe), str(args.source), str(args.references),
                             str(edits)], stdout=stream, check=True)
     rounds = {}
@@ -41,7 +43,10 @@ def compare(args):
     for line in args.log.read_text().splitlines():
         row = json.loads(line)
         if row["kind"] == "isolated":
-            direct[row["referenceId"]] = row["success"]
+            ref_id = row["referenceId"]
+            if ref_id in direct:
+                raise ValueError(f"Duplicate isolated compilation for {ref_id}")
+            direct[ref_id] = row
         if row["kind"] != "rollback":
             continue
         file = row["file"]
@@ -52,15 +57,33 @@ def compare(args):
                                   len(data[:start].decode("utf-16-le")),
                                   data[start:end].decode("utf-16-le"), row["replacement"])
         if identity in targets:
-            rounds[targets[identity]] = row["round"]
-    print(json.dumps(dict(expected=len(targets), matched=len(rounds),
-                          rounds=dict(Counter(rounds.values())), isolated_compiled=sum(direct.values()),
-                          missing=sorted(set(targets.values()) - rounds.keys())), indent=2))
-    return set(targets.values()) == rounds.keys() == direct.keys()
+            ref_id = targets[identity]
+            if ref_id in rounds:
+                raise ValueError(f"Duplicate stock rollback for {ref_id}")
+            rounds[ref_id] = row["round"]
+    expected = set(targets.values())
+    complete = expected == rounds.keys() == direct.keys()
+    summary = dict(expected=len(targets), matched=len(rounds),
+                   rounds=dict(Counter(rounds.values())),
+                   isolated_compiled=sum(row["success"] for row in direct.values()),
+                   missing_rollback=sorted(expected - rounds.keys()),
+                   missing_isolated=sorted(expected - direct.keys()))
+    if args.evidence:
+        summary["edits"] = [
+            dict(identity=identity, reference_id=ref_id, rollback_round=rounds.get(ref_id),
+                 isolated_compilation=direct.get(ref_id))
+            for identity, ref_id in sorted(targets.items())
+        ]
+        with args.evidence.open("x") as stream:
+            json.dump(summary, stream, indent=2)
+            stream.write("\n")
+    print(json.dumps({key: value for key, value in summary.items() if key != "edits"}, indent=2))
+    return complete
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("source", "references", "probe", "differential", "log"):
         parser.add_argument("--" + name, required=True, type=Path)
+    parser.add_argument("--evidence", type=Path, help="Write per-edit evidence to a new JSON file")
     sys.exit(0 if compare(parser.parse_args()) else 1)
