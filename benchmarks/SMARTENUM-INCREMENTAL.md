@@ -987,3 +987,14 @@ as well. Both estimates use disjoint request timers. Neither subtracts
 nested client time again. Applying the initial audit's 3.754-second probe
 timer leaves 12.163 seconds in the second scenario, still 0.087 seconds
 above budget before paying any reuse validation cost.
+
+### Discarded portable symbols
+
+A local ARM64 replay disabled portable PDB generation for in-memory
+classifications only. With early rejection enabled on both sides, all 241
+SDK error sets, exit codes and successful reference hashes matched.
+Allocations fell from 1,713,449,448 to 1,568,259,776 bytes, but compiler CPU
+was 73.80 vs 73.57 seconds and process peak RSS rose from 213,244 to
+215,900 KiB. Elapsed time was 53.30 vs 51.01 seconds in one pair. Retain
+debug emission to preserve symbol-related diagnostics. This trial cannot
+explain the remaining process-tree CPU gap.
