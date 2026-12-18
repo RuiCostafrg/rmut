@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Rmut.Cli;
 
@@ -16,18 +17,23 @@ internal sealed class EvaluationSession : IDisposable
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
+    private readonly string? mutateFile;
     private readonly Workspace baselineWorkspace;
     private readonly TimeSpan timeout;
     private readonly string compilerCapture;
     private readonly List<string> originals = [];
     private readonly string? selector;
     private Workspace? switchedWorkspace;
+    private CSharpParseOptions? parseOptions;
+    private readonly bool useStrykerReturns =
+        Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_RETURNS") == "1";
 
     public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
     {
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
+        mutateFile = options.MutateFile is null ? null : Path.GetFullPath(options.MutateFile);
         if (options.SwitchedTestAssembly is { } relativeAssembly)
         {
             var testDirectory = Path.GetDirectoryName(testProject)!;
@@ -59,7 +65,8 @@ internal sealed class EvaluationSession : IDisposable
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
-        var (result, paths, parseOptions) = await DiscoverSourcesAsync(cancellation);
+        var (result, paths, options) = await DiscoverSourcesAsync(cancellation);
+        parseOptions = options;
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -67,7 +74,9 @@ internal sealed class EvaluationSession : IDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (!File.Exists(originalPath))
+            if ((mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) ||
+                !File.Exists(originalPath))
                 continue;
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
@@ -81,6 +90,8 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content, SourceProjection.ActiveText(content, syntax)));
         }
 
+        if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
+            result = new RunResult(Outcome.RunnerError, $"No mutable compiler input matches {mutateFile}.");
         return new SourceList(result, files, selector);
     }
 
@@ -90,13 +101,78 @@ internal sealed class EvaluationSession : IDisposable
         try
         {
             using var workspace = new Workspace(root, cancellation);
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return await EvaluateAsync(workspace.Map(testProject), cancellation);
+            var path = workspace.Map(originals[index]);
+            var original = useStrykerReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
+            await File.WriteAllTextAsync(path, mutatedSource, cancellation);
+            var test = workspace.Map(testProject);
+            var direct = await EvaluateAsync(test, cancellation);
+            if (original is null || direct.Outcome != Outcome.BuildFailed ||
+                direct.Details is not { } diagnostics ||
+                (!diagnostics.Contains("error CS0161:", StringComparison.Ordinal) &&
+                 !diagnostics.Contains("error CS1643:", StringComparison.Ordinal)))
+                return direct;
+
+            var completed = CompleteDeletedReturn(original, mutatedSource, cancellation);
+            if (completed == mutatedSource)
+                return direct;
+
+            await File.WriteAllTextAsync(path, completed, cancellation);
+            var instrumented = await EvaluateAsync(test, cancellation);
+            return instrumented with
+            {
+                Details = $"Stryker return fallback applied after direct build failed.\n{direct.Details}\n{instrumented.Details}"
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return new RunResult(Outcome.RunnerError, ex.Message);
         }
+    }
+
+    private string CompleteDeletedReturn(string original, string mutant, CancellationToken cancellation)
+    {
+        var deleted = original.Length - mutant.Length;
+        if (deleted <= 0)
+            return mutant;
+
+        var start = 0;
+        while (start < mutant.Length && original[start] == mutant[start])
+            start++;
+
+        if (!original.AsSpan(start + deleted).SequenceEqual(mutant.AsSpan(start)))
+            return mutant;
+
+        var root = CSharpSyntaxTree.ParseText(original, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
+        var body = root.FindToken(start).Parent?.AncestorsAndSelf().OfType<BlockSyntax>()
+            .FirstOrDefault(block => block.Parent is AccessorDeclarationSyntax or
+                AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax);
+        if (body is null || start < body.OpenBraceToken.Span.End || start + deleted > body.CloseBraceToken.SpanStart)
+            return mutant;
+
+        // Identify the same body after the deletion by its unchanged opening brace.
+        var updated = CSharpSyntaxTree.ParseText(mutant, parseOptions, cancellationToken: cancellation).GetRoot(cancellation);
+        if (updated.FindToken(body.OpenBraceToken.SpanStart).Parent is not BlockSyntax changedBody ||
+            changedBody.CloseBraceToken.IsMissing ||
+            changedBody.CloseBraceToken.SpanStart != body.CloseBraceToken.SpanStart - deleted)
+            return mutant;
+
+        var supportsFallback = body.Parent switch
+        {
+            AccessorDeclarationSyntax getter => getter.Kind() == SyntaxKind.GetAccessorDeclaration &&
+                body.Statements.LastOrDefault() is IfStatementSyntax &&
+                body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    .Any(node => node is ReturnStatementSyntax) &&
+                !body.DescendantNodes(node => node is not AnonymousFunctionExpressionSyntax and not LocalFunctionStatementSyntax)
+                    .Any(node => node is YieldStatementSyntax),
+            AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax =>
+                changedBody.Statements.Count == 0 &&
+                body.Statements is [ReturnStatementSyntax { Expression: not null and not RefExpressionSyntax }],
+            _ => false
+        };
+        if (!supportsFallback)
+            return mutant;
+
+        return mutant.Insert(changedBody.CloseBraceToken.SpanStart, "return default!; ");
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -202,7 +278,12 @@ internal sealed class EvaluationSession : IDisposable
 
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
-        var build = await BuildAsync(testProject, cancellation);
+        // The stock Stryker 5.1 comparator omits blanket warning promotion
+        // when constructing its mutation compilation. Keep the SDK baseline strict.
+        string[]? compilerArguments = Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_WARNING_POLICY") == "1"
+            ? ["-p:TreatWarningsAsErrors=false"]
+            : null;
+        var build = await BuildAsync(testProject, cancellation, additionalArguments: compilerArguments);
         return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
     }
 
