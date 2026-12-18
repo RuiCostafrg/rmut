@@ -6,6 +6,27 @@ namespace Rmut.Cli.Tests;
 public sealed class CompileResetTests
 {
     [Fact]
+    public void RestoreValidationReadsPastTheFirstBufferEvenWithUnchangedLengthAndTimestamp()
+    {
+        using var tree = new Fixture();
+        var original = tree.Original.FullName;
+        var path = Path.Combine(tree.Copy.Root, "obj", "project.assets.json");
+        var data = new byte[256 * 1024 + 1];
+        File.WriteAllBytes(path, data);
+        var timestamp = File.GetLastWriteTimeUtc(path);
+        using var snapshot = new FreshBuildSnapshot(tree.Copy, new Workspace(original, default, true),
+            FreshBuildSnapshot.Fingerprint(original, default), tree.Output, tree.Output,
+            [new(path, System.Security.Cryptography.SHA256.HashData(data))], []);
+        Assert.True(snapshot.DependenciesMatch());
+        data[^1] = 1;
+        File.WriteAllBytes(path, data);
+        File.SetLastWriteTimeUtc(path, timestamp);
+        Assert.False(snapshot.DependenciesMatch());
+        File.Delete(path);
+        Assert.False(snapshot.DependenciesMatch());
+    }
+
+    [Fact]
     public void ReadOnlyRequestsRetainOnlyTheSamePlanAndRestoreBeforeWrites()
     {
         if (!OperatingSystem.IsLinux()) return;

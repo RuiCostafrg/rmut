@@ -642,3 +642,39 @@ The harness requires the two requests in order on the incremental run
 and neither on the seed or fresh run. Any inherited global or per-heap
 hard limit, including percentage forms, suppresses both requests. Only
 the cgroup results establish whether peak usage fell within budget.
+
+[Profiled installed run on ce1758f](https://github.com/RuiCostafrg/rmut/actions/runs/50178878765)
+confirmed both heap requests. All 396 reported outcomes matched Stryker,
+all raw Rmut outcomes matched the earlier incremental control and the eight
+selected edits matched fresh controls (three killed and five survived).
+Neither tool reused outcomes. All three targets failed in this single pair.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 60.785 | 36.067 | 1.685 |
+| CPU seconds | 96.075 | 50.054 | 1.919 |
+| Peak bytes | 373,952,512 | 397,811,712 | 0.940 |
+
+The peak occurred during baseline tests with the compiler still holding
+214,166 KiB proportional set size. Compiler requests took 33.949 seconds
+including 25.270 seconds in production emission. The 260 snapshot resets
+took 1.996 seconds. Even eliminating the entire compiler request interval
+would leave 26.836 seconds against an 18.033 second elapsed budget.
+
+[The independent Hot Reload probe](https://github.com/RuiCostafrg/rmut/actions/runs/50178372328)
+matched the SDK error sets and successful reference hashes for all 241 cases.
+The delta pass took 11.04 seconds and 22.01 CPU seconds, including 29 full
+compilations. The batched method pass took 6.72 seconds and 18.47 CPU seconds
+with the same number of full compilations. Full emission took 27.94 seconds
+and 79.20 CPU seconds. These are isolated compiler trials. Neither prediction
+path supplies installed mutation outcomes.
+
+### Stream restore inputs during validation
+
+The installed runner now streams each restore file through SHA-256 during
+capture and revalidation. Both checks still read every byte, including
+changes that preserve size and timestamp. The memory experiment records
+pre-compile checks (packages, imports, SDK settings and restore inputs)
+and post-compile checks (restore inputs and packages) separately for each
+production request. These are nested timings within the protocol requests.
+The benchmark requires both counts to match the production inventory.

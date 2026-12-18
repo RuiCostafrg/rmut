@@ -319,9 +319,18 @@ Incremental phase materialized classification: 1 calls, 3 elapsed seconds.
 Incremental phase in-memory classification: 6 calls, 10 elapsed seconds.
 Incremental phase retained memory plan: 2 calls, 1 elapsed seconds.
 Incremental phase snapshot reset: 7 calls, 2 elapsed seconds.
+Incremental phase pre-compile validation: 7 calls, 0.125 elapsed seconds.
+Incremental phase post-compile validation: 7 calls, 0.050 elapsed seconds.
 Incremental phase verified compile reset: 4 calls, 1 elapsed seconds.
 """)
-        self.assertEqual(verify_memory_edits(log, 7, 1), {"edits": 6, "materialized": 1, "retained": 2})
+        self.assertEqual(verify_memory_edits(log, 7, 1), {
+            "edits": 6, "materialized": 1, "retained": 2,
+            "validation_seconds": {"pre-compile validation": .125, "post-compile validation": .05}})
+        for phase in ("pre-compile validation", "post-compile validation"):
+            line = next(row for row in log.splitlines(True) if phase in row)
+            for replacement in ("", line * 2, line.replace("7 calls", "6 calls")):
+                with self.assertRaises(ValueError):
+                    verify_memory_edits(log.replace(line, replacement), 7, 1)
         for bad in (log + log, "", log.replace("requests: 7", "requests: 5"),
                     log.replace("requests: 7", "requests: 7\nRoslyn attached analyzer requests: 7"),
                     log.replace("1 calls", "2 calls"), log.replace("6 calls", "5 calls"), log.replace("7 calls", "8 calls"),

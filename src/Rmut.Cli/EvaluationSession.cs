@@ -647,6 +647,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
             }
 
+            var validationStarted = Stopwatch.GetTimestamp();
             if (!snapshot.PackageFilesMatch())
             {
                 FreshBuildDiagnostic = "Fresh incremental build skipped: resolved package files changed.";
@@ -673,6 +674,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (compileOnly && compiler is not null && snapshot.Compilation is { } compilation &&
                 (!checkDownstream || compilation.Downstream is not null) && snapshot.DependenciesMatch())
             {
+                RecordPhase("pre-compile validation", validationStarted);
                 var replayStarted = Stopwatch.GetTimestamp();
                 var responses = compiler.ClientResponses;
                 var (classification, verifiedReference, reusedReference) = await compilation.ClassifyAsync(
@@ -680,8 +682,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     submitEdit ? mutatedSource : null);
                 if (compiler.ClientResponses > responses)
                     RecordPhase("persistent compiler client", replayStarted, compiler.ClientResponses - responses);
+                validationStarted = Stopwatch.GetTimestamp();
                 if (classification is not null && snapshot.DependenciesMatch() && snapshot.PackageFilesMatch())
                 {
+                    RecordPhase("post-compile validation", validationStarted);
                     snapshot.MarkCompilerComplete(memoryPlan);
                     if (memoryPlan.HasValue)
                         RecordPhase("in-memory classification", replayStarted);

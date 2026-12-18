@@ -31,6 +31,12 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
 
     internal sealed record DependencyInput(string Path, byte[] Hash);
 
+    private static byte[] HashFile(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SHA256.HashData(stream);
+    }
+
     public static DependencyInput[] CaptureDependencies(string project, string testProject)
     {
         return new[] { project, testProject }.SelectMany(path =>
@@ -39,7 +45,7 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
             var name = Path.GetFileName(path);
             return new[] { Path.Combine(directory, "project.assets.json"),
                 Path.Combine(directory, name + ".nuget.g.props"), Path.Combine(directory, name + ".nuget.g.targets") };
-        }).Select(path => new DependencyInput(path, SHA256.HashData(File.ReadAllBytes(path)))).ToArray();
+        }).Select(path => new DependencyInput(path, HashFile(path))).ToArray();
     }
 
     internal sealed record PackageFile(string Path, long Size, DateTime WriteTime)
@@ -87,7 +93,7 @@ internal sealed class FreshBuildSnapshot(Workspace workspace, Workspace snapshot
     public bool PackageFilesMatch() => packageFiles.All(file => file.Matches());
 
     public bool DependenciesMatch() => dependencies.All(input => File.Exists(input.Path)
-        && input.Hash.AsSpan().SequenceEqual(SHA256.HashData(File.ReadAllBytes(input.Path))));
+        && input.Hash.AsSpan().SequenceEqual(HashFile(input.Path)));
 
     private CompileReset? compileReset;
     private bool previousWasCompiler;

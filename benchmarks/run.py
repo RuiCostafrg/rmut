@@ -631,7 +631,14 @@ def verify_memory_edits(log, production, downstream):
             or calls("snapshot reset") != production
             or calls("verified compile reset") + retained + 1 != production):
         raise ValueError("Incomplete in-memory production classifications or workspace checks")
-    return {"edits": edits, "materialized": materialized, "retained": retained}
+    validation = {}
+    for phase in ("pre-compile validation", "post-compile validation"):
+        rows = re.findall(rf"^Incremental phase {phase}: (\d+) calls, (\d+\.\d+) elapsed seconds\.$", log, re.M)
+        if len(rows) != 1 or calls(phase) != production:
+            raise ValueError(f"Incomplete {phase} timings")
+        validation[phase] = float(rows[0][1])
+    return {"edits": edits, "materialized": materialized, "retained": retained,
+            "validation_seconds": validation}
 
 
 def verify_snapshot_route(log, expected_downstream=0, expected_reuse=0):
