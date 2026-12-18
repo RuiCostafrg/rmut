@@ -8,6 +8,7 @@ def inventory(log):
     inputs = {}
     shapes = {}
     results = {}
+    probes = {}
     for line in log.splitlines():
         if line.startswith("Classification input "):
             match = re.fullmatch(rf"Classification input (\d+) {digest} {digest}", line)
@@ -19,21 +20,22 @@ def inventory(log):
             if not match or match[1] not in inputs or match[1] in shapes:
                 raise ValueError("Invalid or repeated message shape")
             shapes[match[1]] = match[2]
-        elif line.startswith("Classification evidence "):
-            match = re.fullmatch(rf"Classification evidence {digest} {digest} "
+        elif line.startswith(("Classification evidence ", "Probe evidence ")):
+            target = probes if line.startswith("Probe ") else results
+            match = re.fullmatch(rf"(?:Classification|Probe) evidence {digest} {digest} "
                                  r"(compiled|CS\d+(?:,CS\d+)*) (\d+\.\d+)", line)
-            if not match or (match[1], match[2]) in results:
+            if not match or (match[1], match[2]) in target:
                 raise ValueError("Missing or repeated isolated build result")
-            results[match[1], match[2]] = (match[3], float(match[4]))
+            target[match[1], match[2]] = (match[3], float(match[4]))
     files = {path: (content, shapes.get(index)) for index, (path, content) in inputs.items()}
-    if not files or len(files) != len(inputs) or any(path not in files for path, _ in results):
+    if not files or len(files) != len(inputs) or any(path not in files for path, _ in results.keys() | probes.keys()):
         raise ValueError("Ambiguous source inventory")
-    return files, results
+    return files, results, probes
 
 
 def compare_builds(seed_log, edited_log, changed_path):
-    before, seed = inventory(seed_log)
-    after, current = inventory(edited_log)
+    before, seed, seed_probes = inventory(seed_log)
+    after, current, probes = inventory(edited_log)
     changed = hashlib.sha256(changed_path.encode()).hexdigest().upper()
     if (before.keys() != after.keys() or {p for p in before if before[p] != after[p]} != {changed}
             or not before[changed][1] or before[changed][1] != after[changed][1]):
@@ -44,7 +46,16 @@ def compare_builds(seed_log, edited_log, changed_path):
     for key, (status, _) in eligible.items():
         if seed[key][0] != status:
             raise ValueError(f"Changed compiler result for {key}")
-    return {"unchanged_edits": len(eligible),
+    if edited_log.splitlines().count("Classification seed fingerprint reconstructed.") != 1:
+        raise ValueError("Missing or repeated reconstructed seed fingerprint")
+    if (not probes or probes.keys() != seed_probes.keys()
+            or any(key[0] == changed or seed_probes[key][0] != status
+                   for key, (status, _) in probes.items())):
+        raise ValueError("Changed probe inputs or compiler diagnostics")
+    return {"unchanged_probes": len(probes),
+            "rejected_probes": sum(status != "compiled" for status, _ in probes.values()),
+            "probe_seconds": round(sum(ms for _, ms in probes.values()) / 1000, 4),
+            "unchanged_edits": len(eligible),
             "rejected": sum(status != "compiled" for status, _ in eligible.values()),
             "selected_edits": len(current) - len(eligible),
             "unchanged_request_seconds": round(sum(ms for _, ms in eligible.values()) / 1000, 4)}

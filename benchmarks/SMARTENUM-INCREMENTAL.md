@@ -954,3 +954,28 @@ across the 260 production requests, including the 19 strict probes.
 A follow-up with the explicit per-request flag again matched all 241
 cases and took the early path 36 times. It used 89.33 compiler CPU seconds
 and 56.98 seconds elapsed. The variation warrants an installed comparison.
+
+[Installed early rejection](https://github.com/RuiCostafrg/rmut/actions/runs/50332802957)
+matched all 396 reported edits and all eight selected results (three killed,
+five survived). It rejected 36 bodies in 149 ms total. The remaining 224
+emission attempts took 15.05 seconds. Rmut used 35.35 vs 25.96 seconds,
+60.68 vs 39.06 CPU seconds and 306,814,976 vs 390,397,952 bytes peak.
+Only memory passed in this single pair. Keep the option experimental.
+
+### Check the rest of the compilation inputs
+
+[Initial audit](https://github.com/RuiCostafrg/rmut/actions/runs/50331461406)
+matched all 396 reported edits with zero test outcome hits. The 233
+unchanged-file requests (177 successful and 56 rejected) consumed 18.695
+of 34.612 seconds. Even removing those requests entirely leaves 15.917
+seconds against a 12.076-second target. Another 3.754 seconds went into 19
+strict probes. The same groups passed ten times and failed nine times in
+both runs. Group IDs alone cannot prove identical generated source.
+
+The extended audit hashes probe source after normalizing the random block
+selector, then compares every probe and its C# error IDs. It also recomputes
+the seed fingerprint with just the changed C# file's original byte digest.
+The current file mode, workspace, SDK, packages, manifest, restore graph,
+environment and execution settings still participate. Both launches use
+the same shell so the working directory is reflected consistently in PWD.
+A reconstructed fingerprint grants no cache hits. Every compilation runs.

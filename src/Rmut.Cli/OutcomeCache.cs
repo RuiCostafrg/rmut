@@ -9,7 +9,8 @@ namespace Rmut.Cli;
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null, string? XunitInventory = null);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null, string? XunitInventory = null,
+        Dictionary<string, string>? SourceDigests = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -25,6 +26,8 @@ internal sealed class OutcomeCache
     private Entry? previous;
     internal string? ProjectInventory { get; set; }
     internal string? SeedInventory => ReadEntry()?.XunitInventory;
+    private Dictionary<string, string>? sourceDigests;
+    internal bool AuditInputsMatched { get; private set; }
     private bool reused;
     private string? fingerprint;
     private string? inputPrefix;
@@ -55,7 +58,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation, CompilerReplay.Evaluation? captured = null, bool rejectChangedInputs = false)
+        CancellationToken cancellation, CompilerReplay.Evaluation? captured = null, bool rejectChangedInputs = false, IReadOnlySet<string>? auditChanges = null)
     {
         try
         {
@@ -118,7 +121,18 @@ internal sealed class OutcomeCache
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
             var entry = ReadEntry();
             var expected = rejectChangedInputs && entry?.InputPrefix is { Length: 64 } prefix ? prefix : null;
-            var current = Fingerprint(snapshot, cancellation, out inputPrefix, expected);
+            if (auditChanges is { Count: 0 })
+                sourceDigests = new(StringComparer.Ordinal);
+            var current = Fingerprint(snapshot, cancellation, out inputPrefix, expected, collect: sourceDigests);
+            // Shadow check only. Reconstruct the seed with its original file bytes'
+            // digest, preserving current paths, file modes and every other input.
+            if (current is null && auditChanges is { Count: 1 } && entry?.SourceDigests is { } digests &&
+                digests.TryGetValue(auditChanges.Single(), out var old) && old is { Length: 64 } &&
+                old.All(Uri.IsHexDigit))
+            {
+                AuditInputsMatched = Fingerprint(snapshot, cancellation, out _, expected,
+                    replace: (auditChanges.Single(), Convert.FromHexString(old))) == entry.Fingerprint;
+            }
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
             if (current is null)
@@ -202,7 +216,7 @@ internal sealed class OutcomeCache
             if (!AuthoredInputsStillMatch(cancellation))
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory, sourceDigests));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -233,12 +247,13 @@ internal sealed class OutcomeCache
         return Fingerprint(current.Root, cancellation, out _) == fingerprint;
     }
 
-    private string? Fingerprint(string snapshot, CancellationToken cancellation, out string prefix, string? expected = null)
+    private string? Fingerprint(string snapshot, CancellationToken cancellation, out string prefix, string? expected = null,
+        Dictionary<string, string>? collect = null, (string Path, byte[] Digest)? replace = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
 
-        void AddTree(string name, string file)
+        void AddTree(string name, string file, bool workspace = false)
         {
             cancellation.ThrowIfCancellationRequested();
             if (Directory.Exists(file))
@@ -251,7 +266,7 @@ internal sealed class OutcomeCache
                 if (!OperatingSystem.IsWindows())
                     Add(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(entry => entry.Name, StringComparer.Ordinal))
-                    AddTree(child.Name, child.FullName);
+                    AddTree(child.Name, child.FullName, workspace);
                 Add("end");
                 return;
             }
@@ -262,7 +277,17 @@ internal sealed class OutcomeCache
                 Add(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
             var target = new FileInfo(file).LinkTarget;
             Add(target ?? "");
-            hash.AppendData(FileDigest(file));
+            var digest = FileDigest(file);
+            if (workspace && target is null && (collect is not null || replace.HasValue) &&
+                file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
+            {
+                var relative = Path.GetRelativePath(snapshot, file).Replace(Path.DirectorySeparatorChar, '/');
+                if (collect is not null)
+                    collect[relative] = Convert.ToHexString(digest);
+                if (replace is { } seed && seed.Path == relative && !digest.AsSpan().SequenceEqual(seed.Digest))
+                    digest = seed.Digest;
+            }
+            hash.AppendData(digest);
         }
 
         Add("rmut-outcomes-v2");
@@ -272,7 +297,7 @@ internal sealed class OutcomeCache
         Add(testProject);
         Add(RuntimeInformation.OSDescription);
         Add(RuntimeInformation.RuntimeIdentifier);
-        AddTree("workspace", snapshot);
+        AddTree("workspace", snapshot, true);
         prefix = Convert.ToHexString(hash.GetCurrentHash());
         if (expected is not null && prefix != expected)
             return null;

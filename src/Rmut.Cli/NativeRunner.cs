@@ -106,6 +106,7 @@ internal static class NativeRunner
             var sourceCount = 0;
             var audit = Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1";
             IReadOnlyList<SourceFile> inventory = [];
+            string? probeSelector = null;
             var loggedClientFailure = false;
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
@@ -131,6 +132,8 @@ internal static class NativeRunner
                             log(cache.SnapshotMatched ? "Outcome cache: matched." :
                                 cache.SnapshotInvalidated ? "Outcome cache: invalidated." :
                                 cache.SnapshotPresent ? "Outcome cache: unreadable." : "Outcome cache: empty.");
+                        if (audit && session.OutcomeCache is { AuditInputsMatched: true })
+                            log("Classification seed fingerprint reconstructed.");
                         await ReplyAsync(baseline);
                         break;
                     case Sources:
@@ -145,6 +148,7 @@ internal static class NativeRunner
                         if (audit)
                         {
                             inventory = sources.Paths;
+                            probeSelector = sources.BlockProbeSelector;
                             for (int i = 0; i < inventory.Count; i++)
                             {
                                 var file = inventory[i];
@@ -212,6 +216,13 @@ internal static class NativeRunner
                         var probeStarted = Stopwatch.GetTimestamp();
                         var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
                         session.RecordPhase("block probe", probeStarted);
+                        if (audit && probeSelector is { Length: > 0 })
+                        {
+                            var file = inventory[probe.Index];
+                            var normalized = probe.Content.Replace(probeSelector, "RMUT_BLOCK_<selector>", StringComparison.Ordinal);
+                            var status = BuildEvidence(probeResult, false);
+                            log($"Probe evidence {Digest(file.Path)} {Digest(normalized)} {status} {Stopwatch.GetElapsedTime(probeStarted).TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
+                        }
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
                             log($"Block probe compiler pipe: {pipe}");
                         if (priorFreshPipe is null && session.FreshCompilerPipe is { } probeFreshPipe)

@@ -230,7 +230,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
                 timeout, cancellation, seedEvaluation,
                 rejectChangedInputs: seedEvaluation is not null && changedSources is not null &&
-                    Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1");
+                    Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1",
+                auditChanges: Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1"
+                    ? changedSources ?? new HashSet<string>() : null);
         }
         RecordPhase("baseline cache", cacheStarted);
         return baseline;

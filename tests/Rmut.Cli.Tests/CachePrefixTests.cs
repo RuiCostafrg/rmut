@@ -35,12 +35,12 @@ public sealed class CachePrefixTests
             var target = FileAt("input/bin/Tests.dll");
             var production = FileAt("input/bin/Subject.dll");
             var evaluation = new CompilerReplay.Evaluation(new("", "", "", "", []), sdk, assets, target, production);
-            async Task<OutcomeCache> Load()
+            async Task<OutcomeCache> Load(params string[] changes)
             {
                 var cache = OutcomeCache.Open(new(cachePath, manifest), root, project, tests, "trial")!;
                 using var snapshot = new Workspace(root, default);
                 await cache.LoadAsync(snapshot.Root, root, tests, project, target, TimeSpan.FromSeconds(5),
-                    default, evaluation, rejectChangedInputs: true);
+                    default, evaluation, rejectChangedInputs: true, auditChanges: changes.ToHashSet());
                 return cache;
             }
 
@@ -51,7 +51,18 @@ public sealed class CachePrefixTests
             seed.Save(report, default);
             var bytes = File.ReadAllBytes(cachePath);
             Assert.Equal(Outcome.Passed, (await Load()).Find("edit")?.Outcome);
+            File.WriteAllText(source, "edited");
+            var audit = await Load("Subject.cs");
+            Assert.True(audit.AuditInputsMatched);
+            Assert.False(audit.InputsVerified);
+            Assert.Null(audit.Find("edit"));
+            Assert.False((await Load("Other.cs")).AuditInputsMatched);
+            File.WriteAllText(tests, "other change");
+            Assert.False((await Load("Subject.cs")).AuditInputsMatched);
+            File.WriteAllText(tests, "");
             File.WriteAllText(dotnet, "changed SDK");
+            Assert.False((await Load("Subject.cs")).AuditInputsMatched);
+            File.WriteAllText(source, "original");
             var dependency = await Load();
             Assert.True(dependency.SnapshotInvalidated);
             Assert.False(dependency.RejectedBeforeDependencies);

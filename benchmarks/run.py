@@ -130,6 +130,10 @@ def profile_intervals(samples, total_cpu_seconds):
 
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
+        # Keep shell-derived environment (including PWD) identical to the
+        # measured cgroup launcher when auditing the seed fingerprint.
+        if ENV.get("RMUT_CLASSIFICATION_AUDIT") == "1":
+            command = ["/bin/sh", "-c", 'exec "$@"', "attach-cgroup", *command]
         with log.open("w") as stream:
             with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
                                   stderr=subprocess.STDOUT, start_new_session=True) as process:
@@ -321,6 +325,8 @@ def run_tool(tool, args, spec, run_dir):
                     audit = compare_builds((seed_dir / "tool.log").read_text(),
                                            (run_dir / "tool.log").read_text(), changed[0])
                     result["classification_audit"] = audit
+                    if (audit["unchanged_probes"], audit["rejected_probes"]) != (19, 9):
+                        raise ValueError("Unexpected strict probe inventory")
                     if (audit["unchanged_edits"], audit["rejected"], audit["selected_edits"]) != (233, 56, 8):
                         raise ValueError("Unexpected isolated classification inventory")
                 if sample["mutant_ids"] != control["mutant_ids"]:

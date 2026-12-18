@@ -14,13 +14,16 @@ class ClassificationAuditTests(unittest.TestCase):
                        f"Exception message shape 1 {self.shape}\n")
         self.edits = (f"Classification evidence {self.stable} {'E'*64} compiled 100.000\n"
                       f"Classification evidence {self.stable} {'F'*64} CS0161,CS0177 20.000\n")
-        self.seed = self.inputs + self.edits
+        self.probe = f"Probe evidence {self.stable} {'8'*64} CS0019,CS0173 45.000\n"
+        self.seed = self.inputs + self.edits + self.probe
         self.current = (self.seed.replace("D"*64, "0"*64)
+                        + "Classification seed fingerprint reconstructed.\n"
                         + f"Classification evidence {self.changed} {'1'*64} compiled 50.000\n")
 
     def test_only_unchanged_files_contribute_to_projected_savings(self):
         self.assertEqual(compare_builds(self.seed, self.current, "Message.cs"),
-                         dict(unchanged_edits=2, rejected=1, selected_edits=1,
+                         dict(unchanged_probes=1, rejected_probes=1, probe_seconds=0.045,
+                              unchanged_edits=2, rejected=1, selected_edits=1,
                               unchanged_request_seconds=0.12))
 
     def test_rejects_missing_duplicate_or_mismatched_evidence(self):
@@ -30,3 +33,12 @@ class ClassificationAuditTests(unittest.TestCase):
                     self.seed.replace("E"*64, "4"*64), self.inputs, self.current]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 compare_builds(bad, self.current, "Message.cs")
+
+
+    def test_requires_matching_probe_sources_diagnostics_and_dependency_guard(self):
+        marker = "Classification seed fingerprint reconstructed."
+        for bad in [self.current.replace(marker, ""), self.current + marker,
+                    self.current.replace(self.probe, ""), self.current + self.probe,
+                    self.current.replace("8"*64, "9"*64), self.current.replace("CS0019,CS0173", "CS0019")]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                compare_builds(self.seed, bad, "Message.cs")
