@@ -10,7 +10,8 @@ internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
     private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null, string? XunitInventory = null,
-        Dictionary<string, string>? SourceDigests = null);
+        Dictionary<string, string>? SourceDigests = null, Dictionary<string, string>? Shapes = null,
+        HashSet<string>? Compiled = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -28,7 +29,37 @@ internal sealed class OutcomeCache
     internal string? SeedInventory => ReadEntry()?.XunitInventory;
     private Dictionary<string, string>? sourceDigests;
     internal bool AuditInputsMatched { get; private set; }
+    private readonly Dictionary<string, string> shapes = new(StringComparer.Ordinal);
+    private readonly HashSet<string> compiled = new(StringComparer.Ordinal);
+    private Entry? candidate;
+    private (string Path, byte[] Digest)? original;
+    private bool shapeMatched;
+    private bool reusedCompilation;
     private bool reused;
+
+    internal void MessageShape(SourceFile file, string digest)
+    {
+        if (sourceDigests is not null)
+            shapes[file.Path] = digest;
+        if (file.Selected && original is { } seed && file.Path == seed.Path &&
+            candidate?.Shapes?.GetValueOrDefault(file.Path) == digest)
+            shapeMatched = true;
+    }
+
+    internal void RememberCompilation(string key)
+    {
+        if (sourceDigests is not null)
+            compiled.Add(key);
+    }
+
+    internal bool TryReuseCompilation(SourceFile file, string key, bool compileOnly, bool downstream)
+    {
+        if (!shapeMatched || !compileOnly || downstream || file.Selected || original is not { } seed ||
+            file.Path == seed.Path || candidate?.Compiled?.Contains(key) != true)
+            return false;
+        reusedCompilation = true;
+        return true;
+    }
     private string? fingerprint;
     private string? inputPrefix;
     public bool RejectedBeforeDependencies { get; private set; }
@@ -124,14 +155,15 @@ internal sealed class OutcomeCache
             if (auditChanges is { Count: 0 })
                 sourceDigests = new(StringComparer.Ordinal);
             var current = Fingerprint(snapshot, cancellation, out inputPrefix, expected, collect: sourceDigests);
-            // Shadow check only. Reconstruct the seed with its original file bytes'
+            // Reconstruct the seed with its original file bytes'
             // digest, preserving current paths, file modes and every other input.
             if (current is null && auditChanges is { Count: 1 } && entry?.SourceDigests is { } digests &&
                 digests.TryGetValue(auditChanges.Single(), out var old) && old is { Length: 64 } &&
                 old.All(Uri.IsHexDigit))
             {
+                original = (auditChanges.Single(), Convert.FromHexString(old));
                 AuditInputsMatched = Fingerprint(snapshot, cancellation, out _, expected,
-                    replace: (auditChanges.Single(), Convert.FromHexString(old))) == entry.Fingerprint;
+                    replace: original) == entry.Fingerprint;
             }
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
@@ -139,6 +171,8 @@ internal sealed class OutcomeCache
             {
                 // A prefix mismatch can only reject. Leave the cache read-only:
                 // no dependency fingerprint means no hits and no publication.
+                if (AuditInputsMatched)
+                    candidate = entry;
                 SnapshotInvalidated = RejectedBeforeDependencies = true;
                 return;
             }
@@ -188,6 +222,15 @@ internal sealed class OutcomeCache
     {
         try
         {
+            if (reusedCompilation)
+            {
+                using var current = new Workspace(root, cancellation);
+                Fingerprint(current.Root, cancellation, out var prefix, prefixOnly: true);
+                if (prefix != inputPrefix)
+                    return false;
+                return Fingerprint(current.Root, cancellation, out _, candidate!.InputPrefix, replace: original)
+                    == candidate.Fingerprint;
+            }
             return !reused || AuthoredInputsStillMatch(cancellation);
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -216,7 +259,8 @@ internal sealed class OutcomeCache
             if (!AuthoredInputsStillMatch(cancellation))
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory, sourceDigests));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory, sourceDigests,
+                sourceDigests is null ? null : shapes, sourceDigests is null ? null : compiled));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -248,7 +292,7 @@ internal sealed class OutcomeCache
     }
 
     private string? Fingerprint(string snapshot, CancellationToken cancellation, out string prefix, string? expected = null,
-        Dictionary<string, string>? collect = null, (string Path, byte[] Digest)? replace = null)
+        Dictionary<string, string>? collect = null, (string Path, byte[] Digest)? replace = null, bool prefixOnly = false)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
@@ -299,7 +343,7 @@ internal sealed class OutcomeCache
         Add(RuntimeInformation.RuntimeIdentifier);
         AddTree("workspace", snapshot, true);
         prefix = Convert.ToHexString(hash.GetCurrentHash());
-        if (expected is not null && prefix != expected)
+        if (prefixOnly || (expected is not null && prefix != expected))
             return null;
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
                      .OrderBy(entry => (string)entry.Key, StringComparer.Ordinal))

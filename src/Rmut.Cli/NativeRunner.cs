@@ -23,6 +23,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(CompileBlockProbe), "compileBlockProbe")]
+    [JsonDerivedType(typeof(MessageShape), "messageShape")]
     [JsonDerivedType(typeof(Log), "log")]
     [JsonDerivedType(typeof(Finish), "finish")]
     private abstract record Request;
@@ -32,6 +33,7 @@ internal static class NativeRunner
     private sealed record EvaluateSwitched(string[] Ids) : Request;
     private sealed record CompileBlockProbe(int Index, string Content) : Request;
     private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly, bool CheckDownstream) : Request;
+    private sealed record MessageShape(int Index, string Digest) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
     private sealed class OutcomeInputsChanged : IOException;
@@ -105,6 +107,7 @@ internal static class NativeRunner
             // Each line is one request. Only requests that invoke the SDK receive a reply.
             var sourceCount = 0;
             var audit = Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1";
+            var reuseBuilds = audit && Environment.GetEnvironmentVariable("RMUT_TRUST_MESSAGE_EDITS") == "1";
             IReadOnlyList<SourceFile> inventory = [];
             string? probeSelector = null;
             var loggedClientFailure = false;
@@ -156,6 +159,12 @@ internal static class NativeRunner
                             }
                         }
                         await ReplyAsync(sources);
+                        break;
+                    case MessageShape shape when audit && (uint)shape.Index < (uint)sourceCount &&
+                        shape.Digest is { Length: 64 } && shape.Digest.All(Uri.IsHexDigit):
+                        log($"Exception message shape {shape.Index} {shape.Digest}");
+                        if (reuseBuilds)
+                            session.OutcomeCache?.MessageShape(inventory[shape.Index], shape.Digest);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
                         (preparation.FirstMutant is null ||
@@ -215,13 +224,14 @@ internal static class NativeRunner
                         var priorFreshPipe = session.FreshCompilerPipe;
                         var probeStarted = Stopwatch.GetTimestamp();
                         var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
+                        var probeElapsed = Stopwatch.GetElapsedTime(probeStarted);
                         session.RecordPhase("block probe", probeStarted);
                         if (audit && probeSelector is { Length: > 0 })
                         {
                             var file = inventory[probe.Index];
                             var normalized = probe.Content.Replace(probeSelector, "RMUT_BLOCK_<selector>", StringComparison.Ordinal);
                             var status = BuildEvidence(probeResult, false);
-                            log($"Probe evidence {Digest(file.Path)} {Digest(normalized)} {status} {Stopwatch.GetElapsedTime(probeStarted).TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
+                            log($"Probe evidence {Digest(file.Path)} {Digest(normalized)} {status} {probeElapsed.TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
                         }
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)
                             log($"Block probe compiler pipe: {pipe}");
@@ -232,6 +242,16 @@ internal static class NativeRunner
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
                         var freshStarted = Stopwatch.GetTimestamp();
+                        var buildKey = reuseBuilds
+                            ? $"{Digest(inventory[evaluation.Index].Path)} {Digest(evaluation.MutatedSource)}" : null;
+                        if (buildKey is not null && session.UsedCapturedDiscovery &&
+                            session.OutcomeCache?.TryReuseCompilation(inventory[evaluation.Index], buildKey,
+                                evaluation.CompileOnly, evaluation.CheckDownstream) == true)
+                        {
+                            log($"Reused compilation {buildKey}");
+                            await ReplyAsync(new RunResult(Outcome.Passed));
+                            break;
+                        }
                         var cacheKey = session.OutcomeCache is null || evaluation.CompileOnly ? null :
                             $"{evaluation.Index}:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(evaluation.MutatedSource)))}";
                         var fresh = cacheKey is null ? null : session.OutcomeCache?.Find(cacheKey);
@@ -245,6 +265,8 @@ internal static class NativeRunner
                             {
                                 var file = inventory[evaluation.Index];
                                 var status = BuildEvidence(fresh, session.LastEditBuilt);
+                                if (buildKey is not null && status == "compiled" && !evaluation.CheckDownstream)
+                                    session.OutcomeCache?.RememberCompilation(buildKey);
                                 log($"Classification evidence {Digest(file.Path)} {Digest(evaluation.MutatedSource)} {status} {Stopwatch.GetElapsedTime(freshStarted).TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
                             }
                             if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)

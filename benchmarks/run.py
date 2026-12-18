@@ -322,8 +322,12 @@ def run_tool(tool, args, spec, run_dir):
                     raise ValueError("Stryker fresh control unexpectedly reused a baseline")
             else:
                 if ENV.get("RMUT_CLASSIFICATION_AUDIT") == "1":
+                    trusted = ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1"
                     audit = compare_builds((seed_dir / "tool.log").read_text(),
-                                           (run_dir / "tool.log").read_text(), changed[0])
+                                           (run_dir / "tool.log").read_text(), changed[0],
+                                           (control_dir / "tool.log").read_text() if trusted else None)
+                    if audit["reused_compilations"] != (166 if trusted else 0):
+                        raise ValueError("Unexpected compilation reuse count")
                     result["classification_audit"] = audit
                     if (audit["unchanged_probes"], audit["rejected_probes"]) != (19, 9):
                         raise ValueError("Unexpected strict probe inventory")
@@ -795,6 +799,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 scoped = args.scenario == "incremental" and not seed and not fresh
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
+                reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                if log.count("Reused compilation ") != reused:
+                    raise ValueError("Incomplete or unexpected compilation reuse")
                 replay = False
                 if ENV.get("RMUT_MEMORY_EDITS") == "1":
                     replay = verify_switched_replay(log, scoped)
@@ -831,7 +838,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
-                        emissions = spec["expected_incremental_emissions"] if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
+                        emissions = spec["expected_incremental_emissions"] - reused if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
                         rejections = spec["expected_incremental_rejections"] if emissions else 0
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
@@ -862,7 +869,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_client_seconds"] = compiler_client_seconds(
                                 log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
-                                log, spec["expected_production_compiles"], spec["expected_downstream_replays"], body_rejections)
+                                log, spec["expected_production_compiles"] - reused, spec["expected_downstream_replays"], body_rejections)
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:

@@ -33,13 +33,26 @@ def inventory(log):
     return files, results, probes
 
 
-def compare_builds(seed_log, edited_log, changed_path):
+def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
     before, seed, seed_probes = inventory(seed_log)
     after, current, probes = inventory(edited_log)
     changed = hashlib.sha256(changed_path.encode()).hexdigest().upper()
     if (before.keys() != after.keys() or {p for p in before if before[p] != after[p]} != {changed}
             or not before[changed][1] or before[changed][1] != after[changed][1]):
         raise ValueError("Expected only a case change in exception message text")
+    hits = [line for line in edited_log.splitlines() if line.startswith("Reused compilation ")]
+    if fresh_log is not None:
+        fresh_files, fresh, _ = inventory(fresh_log)
+        if fresh_files != after or not hits:
+            raise ValueError("Missing unchanged compilation hits or different fresh inputs")
+        for line in hits:
+            key = tuple(line.split()[2:])
+            if (len(key) != 2 or key[0] == changed or key in current
+                    or seed.get(key, (None,))[0] != "compiled" or fresh.get(key, (None,))[0] != "compiled"):
+                raise ValueError("Reused compilation lacks independent successful builds")
+            current[key] = ("compiled", 0)
+    elif hits:
+        raise ValueError("Unexpected compilation reuse")
     eligible = {key: value for key, value in current.items() if key[0] != changed}
     if not eligible or not eligible.keys() <= seed.keys():
         raise ValueError("Missing isolated seed compilation")
@@ -55,7 +68,8 @@ def compare_builds(seed_log, edited_log, changed_path):
     def seconds(rows, rejected):
         return round(sum(ms for status, ms in rows.values() if (status != "compiled") == rejected) / 1000, 4)
 
-    return {"compiled_edit_seconds": seconds(eligible, False),
+    return {"reused_compilations": len(hits),
+            "compiled_edit_seconds": seconds(eligible, False),
             "rejected_edit_seconds": seconds(eligible, True),
             "compiled_probe_seconds": seconds(probes, False),
             "rejected_probe_seconds": seconds(probes, True),

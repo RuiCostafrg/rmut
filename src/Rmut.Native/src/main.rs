@@ -109,6 +109,10 @@ enum Request<'a> {
         compile_only: bool,
         check_downstream: bool,
     },
+    MessageShape {
+        index: usize,
+        digest: &'a str,
+    },
     Log {
         text: String,
     },
@@ -410,8 +414,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     if std::env::var("RMUT_CLASSIFICATION_AUDIT").as_deref() == Ok("1") {
         for (index, file) in candidates.iter().enumerate() {
             if let Some(shape) = &file.message_shape {
-                host.send(Request::Log {
-                    text: format!("Exception message shape {index} {shape}"),
+                host.send(Request::MessageShape {
+                    index,
+                    digest: shape,
                 })?;
             }
         }

@@ -47,6 +47,10 @@ public sealed class CachePrefixTests
             var seed = await Load();
             var report = new RunReport(new(Outcome.Passed), []);
             seed.ProjectInventory = new string('A', 64);
+            var selected = new SourceFile("Subject.cs", "original", true);
+            var unselected = new SourceFile("Other.cs", "same", false);
+            seed.MessageShape(selected, "shape");
+            seed.RememberCompilation("successful");
             seed.Remember("edit", new(Outcome.Passed));
             seed.Save(report, default);
             var bytes = File.ReadAllBytes(cachePath);
@@ -56,6 +60,19 @@ public sealed class CachePrefixTests
             Assert.True(audit.AuditInputsMatched);
             Assert.False(audit.InputsVerified);
             Assert.Null(audit.Find("edit"));
+            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, false));
+            audit.MessageShape(selected, "wrong");
+            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, false));
+            audit.MessageShape(selected, "shape");
+            Assert.False(audit.TryReuseCompilation(selected, "successful", true, false));
+            Assert.False(audit.TryReuseCompilation(unselected, "successful", false, false));
+            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, true));
+            Assert.False(audit.TryReuseCompilation(unselected, "missing", true, false));
+            Assert.True(audit.TryReuseCompilation(unselected, "successful", true, false));
+            Assert.True(audit.ReusedOutcomesStillValid(default));
+            File.WriteAllText(source, "second edit");
+            Assert.False(audit.ReusedOutcomesStillValid(default));
+            File.WriteAllText(source, "edited");
             Assert.False((await Load("Other.cs")).AuditInputsMatched);
             File.WriteAllText(tests, "other change");
             Assert.False((await Load("Subject.cs")).AuditInputsMatched);
@@ -63,6 +80,7 @@ public sealed class CachePrefixTests
             File.WriteAllText(dotnet, "changed SDK");
             Assert.False((await Load("Subject.cs")).AuditInputsMatched);
             File.WriteAllText(source, "original");
+            Assert.False(audit.ReusedOutcomesStillValid(default));
             var dependency = await Load();
             Assert.True(dependency.SnapshotInvalidated);
             Assert.False(dependency.RejectedBeforeDependencies);

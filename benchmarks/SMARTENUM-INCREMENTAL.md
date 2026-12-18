@@ -998,3 +998,33 @@ was 73.80 vs 73.57 seconds and process peak RSS rose from 213,244 to
 215,900 KiB. Elapsed time was 53.30 vs 51.01 seconds in one pair. Retain
 debug emission to preserve symbol-related diagnostics. This trial cannot
 explain the remaining process-tree CPU gap.
+
+[Extended audit](https://github.com/RuiCostafrg/rmut/actions/runs/50385647182)
+reconstructed the full seed fingerprint and matched all 233 unchanged
+requests and 19 strict probes, including their C# error IDs. All 396
+reported results agreed. The installed pair used 30.480 vs 22.995 seconds,
+52.390 vs 32.631 CPU seconds and 304,869,376 vs 379,027,456 peak bytes.
+All three targets failed. Successful unchanged edits accounted for 13.473
+seconds, including 2.220 seconds for 11 downstream checks. Rejections took
+3.230 seconds. The 2.991-second probe phase excluded 2.2 ms of per-probe
+audit overhead that the individual timers included. The next revision
+stops individual timers before computing audit hashes.
+
+### Trusted message-only trial
+
+Use `trust_message_edits=true`, `memory_edits=true` and `compact_build=true`
+for one incremental diagnostic pair. This assumes changing only ASCII case
+in the eligible exception message cannot change compilation elsewhere.
+A custom analyzer or generator can violate that assumption. Keep this
+experiment disabled for general projects.
+
+After verifying the seed fingerprint and Rust message shape, the host
+can reuse isolated build successes keyed by path and entire mutated
+source for unselected files. It still executes all 19 probes, 56
+rejections, 11 downstream checks and eight selected classifications
+and suites. It rechecks the changed workspace and seed dependencies
+before returning, retrying without the cache on mismatch. The benchmark
+requires 166 distinct hits, each independently compiled successfully in
+both seed and fresh controls. The 94 remaining production compilations
+and nine downstream replays must use the verified client. Reused
+compilations never count as test results.
