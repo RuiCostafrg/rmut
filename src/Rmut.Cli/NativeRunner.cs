@@ -28,7 +28,7 @@ internal static class NativeRunner
     private sealed record Sources : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource) : Request;
+    private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly = false) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
 
@@ -107,7 +107,7 @@ internal static class NativeRunner
                     case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
                         await ReplyAsync(await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation));
+                            evaluation.Index, evaluation.MutatedSource, cancellation, evaluation.CompileOnly));
                         break;
                     case Log message when message.Text is not null:
                         log(message.Text);
