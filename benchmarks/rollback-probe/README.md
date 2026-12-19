@@ -24,3 +24,16 @@ The other 19 ignored edits compiled in isolation. All 24 disputed
 edits that Rmut tested also compiled in isolation. This identifies
 which ignored edits need a compiler check before the enclosing-block
 filter can be evaluated against the reference.
+
+The full outcome diagnostic now builds a skipped block's reported
+deletion before marking it ignored. It preserves compiler failures and
+timeouts from that build. A successful build still requires the
+existing enclosed-edit witness for the ignored outcome. Four disputed
+blocks receive a default return in the executable mutation path, so the
+compiler-only request uses the reported deletion directly.
+
+A targeted protocol replay fed the independent compiler results back
+to the updated Rust driver for the 30 disputed ignored edits. All 11
+failed builds retained their diagnostics, and all 19 compiling controls
+remained ignored. The replay used recorded compiler results. A fresh
+full-project run through the SDK-backed protocol is still pending.

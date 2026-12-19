@@ -85,13 +85,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let resumed = prior.remove(&mutant.id);
             let result = if let Some(row) = &resumed {
                 row.clone()
-            } else if let Some((_, _, witness)) = covered_by {
-                json!({"outcome": "ignored", "details": format!("Enclosed executable mutant: {witness}")})
             } else {
-                request(&mut input, json!({
-                    "command": "evaluate", "index": index,
-                    "mutatedSource": mutant.apply(&source.content),
-                }))
+                if let Some((_, _, witness)) = covered_by {
+                    // Evaluate the reported deletion itself. The executable edit
+                    // can supply an epilogue for a whole value-returning body.
+                    let mut remaining = mutant.offset;
+                    let start = source.content.char_indices().find_map(|(index, ch)| {
+                        if remaining == 0 {
+                            return Some(index);
+                        }
+                        remaining -= ch.len_utf16();
+                        None
+                    }).expect("Block start must be a source position");
+                    let stop = start + mutant.original.len();
+                    assert_eq!(&source.content[start..stop], mutant.original);
+                    let edited = format!("{}{}{}", &source.content[..start],
+                                         mutant.replacement, &source.content[stop..]);
+                    let build = request(&mut input, json!({
+                        "command": "evaluate", "index": index,
+                        "mutatedSource": edited, "compileOnly": true,
+                    }));
+                    if build["outcome"] == "passed" {
+                        json!({
+                            "outcome": "ignored",
+                            "details": format!("Direct build passed; enclosed executable mutant: {witness}")
+                        })
+                    } else {
+                        build
+                    }
+                } else {
+                    request(&mut input, json!({
+                        "command": "evaluate", "index": index,
+                        "mutatedSource": mutant.apply(&source.content),
+                    }))
+                }
             };
             let outcome = match result["outcome"].as_str() {
                 Some("passed") => "survived",

@@ -95,16 +95,20 @@ internal sealed class EvaluationSession : IDisposable
         return new SourceList(result, files, selector);
     }
 
-    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
+    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation,
+        bool compileOnly = false)
     {
         cancellation.ThrowIfCancellationRequested();
         try
         {
             using var workspace = new Workspace(root, cancellation);
             var path = workspace.Map(originals[index]);
-            var original = useStrykerReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
+            var original = !compileOnly && useStrykerReturns ? await File.ReadAllTextAsync(path, cancellation) : null;
             await File.WriteAllTextAsync(path, mutatedSource, cancellation);
             var test = workspace.Map(testProject);
+            if (compileOnly)
+                return await BuildMutationAsync(test, cancellation);
+
             var direct = await EvaluateAsync(test, cancellation);
             if (original is null || direct.Outcome != Outcome.BuildFailed ||
                 direct.Details is not { } diagnostics ||
@@ -278,13 +282,18 @@ internal sealed class EvaluationSession : IDisposable
 
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
+        var build = await BuildMutationAsync(testProject, cancellation);
+        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+    }
+
+    private Task<RunResult> BuildMutationAsync(string testProject, CancellationToken cancellation)
+    {
         // The stock Stryker 5.1 comparator omits blanket warning promotion
         // when constructing its mutation compilation. Keep the SDK baseline strict.
         string[]? compilerArguments = Environment.GetEnvironmentVariable("RMUT_BENCHMARK_STRYKER_WARNING_POLICY") == "1"
             ? ["-p:TreatWarningsAsErrors=false"]
             : null;
-        var build = await BuildAsync(testProject, cancellation, additionalArguments: compilerArguments);
-        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+        return BuildAsync(testProject, cancellation, additionalArguments: compilerArguments);
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
