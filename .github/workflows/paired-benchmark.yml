@@ -6,10 +6,30 @@ on:
       workload:
         description: Switched execution path
         type: choice
-        options: [switched-operators, switched-assembly]
+        options: [switched-operators, switched-assembly, switched-incremental, switched-parallel, switched-compiler-server, switched-separate-restore, switched-compiler-replay, switched-captured-discovery, switched-guarded-baseline-test]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
+        type: boolean
+        default: false
+      trace_paired_phases:
+        description: Log SDK child timings inside each measured Rmut pair
+        type: boolean
+        default: false
+      diag_original_vstest:
+        description: Capture original VSTest diagnostic logs in paired runs
+        type: boolean
+        default: false
+      probe_compiler_phases:
+        description: Collect a separate compiler evaluation and execution diagnostic
+        type: boolean
+        default: false
+      probe_vstest_controller:
+        description: Run only the VSTest controller comparison
+        type: boolean
+        default: false
+      probe_vstest_project_test:
+        description: Run only the original project test comparison
         type: boolean
         default: false
   push:
@@ -26,6 +46,7 @@ permissions:
 
 jobs:
   measure:
+    if: ${{ !inputs.probe_vstest_controller && !inputs.probe_vstest_project_test }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -38,6 +59,7 @@ jobs:
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: Install and verify benchmark tools
+        id: install
         run: |
           test "$(dotnet --version)" = 10.0.404
           rustc --version
@@ -48,9 +70,18 @@ jobs:
             --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" \
             --add-source "$RUNNER_TEMP/feed"
+      - name: Verify guarded original baseline against project execution
+        if: ${{ inputs.workload == 'switched-guarded-baseline-test' }}
+        env:
+          RMUT_REQUIRE_GUARDED_BASELINE_TEST: '1'
+        run: dotnet test tests/Rmut.Cli.Tests --filter FullyQualifiedName~GuardedOriginalBaseline
       - name: Run paired benchmark
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           WORKLOAD: ${{ inputs.workload || 'switched-operators' }}
+          RMUT_DIAG_ORIGINAL_VSTEST: ${{ inputs.diag_original_vstest && '1' || '0' }}
+          RMUT_TRACE_PHASES: ${{ inputs.trace_paired_phases && '1' || '0' }}
+          PROBE_COMPILER_PHASES: ${{ inputs.probe_compiler_phases }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -72,17 +103,26 @@ jobs:
           (
             # Sibling groups share the delegated parent as their migration boundary.
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
+            status=0
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" \
               --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
-              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results"
+              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results" || status=$?
+            if [ "$PROBE_COMPILER_PHASES" = true ]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/probe_compiler_phases.py \
+                "$report/compiler-phases" "$parent" || status=$?
+            fi
+            exit "$status"
           )
       - name: Profile switched process tree
         if: ${{ !cancelled() && inputs.profile }}
         env:
           WORKLOAD: ${{ inputs.workload }}
         run: |
+          mkdir -p "$RUNNER_TEMP/benchmark-evidence"
           command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
+            "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/untraced" "$WORKLOAD" --untraced
           taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
             "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/profile" "$WORKLOAD"
       - name: Save benchmark evidence
@@ -101,3 +141,43 @@ jobs:
             ${{ runner.temp }}/benchmark-evidence/results/pair-*/stryker/reports/*.json
             ${{ runner.temp }}/benchmark-evidence/profile/*.log
             ${{ runner.temp }}/benchmark-evidence/profile/*.json*
+            ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.log
+            ${{ runner.temp }}/benchmark-evidence/compiler-phases/*.json
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.log
+            ${{ runner.temp }}/benchmark-evidence/untraced/*.json*
+
+  vstest-controller:
+    if: ${{ inputs.probe_vstest_controller || inputs.probe_vstest_project_test }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Run VSTest probe
+        env:
+          PROBE_PROJECT_TEST: ${{ inputs.probe_vstest_project_test }}
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          evidence="$RUNNER_TEMP/vstest-controller"
+          mkdir -p "$evidence"
+          lscpu > "$evidence/cpu.log"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          probe_args=()
+          if [ "$PROBE_PROJECT_TEST" = true ]; then
+            probe_args+=(--project-test)
+          fi
+          VSTEST_DOTNET_ROOT_PATH="$(dirname "$(command -v dotnet)")" \
+            VSTEST_DOTNET_ROOT_ARCHITECTURE=X64 \
+            taskset --cpu-list "$affinity" python3 -B benchmarks/vstest-controller/run.py "$evidence" "${probe_args[@]}"
+      - name: Save controller evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vstest-controller
+          path: ${{ runner.temp }}/vstest-controller/

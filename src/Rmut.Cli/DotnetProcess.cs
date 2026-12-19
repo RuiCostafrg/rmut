@@ -11,8 +11,15 @@ internal sealed record ProcessResult(int ExitCode, string Output, string Error, 
 
 internal static class DotnetProcess
 {
+    private static readonly bool TracePhases = Environment.GetEnvironmentVariable("RMUT_TRACE_PHASES") == "1";
+
+    public static Task<ProcessResult> RunAsync(
+        string directory, TimeSpan timeout, CancellationToken cancellation, params string[] arguments) =>
+        RunAsync(directory, timeout, cancellation, null, arguments);
+
     public static async Task<ProcessResult> RunAsync(
-        string directory, TimeSpan timeout, CancellationToken cancellation, params string[] arguments)
+        string directory, TimeSpan timeout, CancellationToken cancellation,
+        IReadOnlyDictionary<string, string>? environment, string[] arguments)
     {
         cancellation.ThrowIfCancellationRequested();
         var start = new ProcessStartInfo
@@ -26,6 +33,13 @@ internal static class DotnetProcess
         foreach (var argument in arguments)
             start.ArgumentList.Add(argument);
 
+        if (environment is not null)
+        {
+            foreach (var (name, value) in environment)
+                start.Environment[name] = value;
+        }
+
+        var started = TracePhases ? Stopwatch.GetTimestamp() : 0;
         using var process = Process.Start(start) ?? throw new IOException("Could not start dotnet.");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeout);
@@ -52,6 +66,21 @@ internal static class DotnetProcess
             await process.WaitForExitAsync();
             cancellation.ThrowIfCancellationRequested();
             return new ProcessResult(-1, "", "", TimedOut: true);
+        }
+        finally
+        {
+            if (TracePhases)
+            {
+                var phase = arguments is ["exec", var assembly, ..]
+                    ? Path.GetFileNameWithoutExtension(assembly)
+                    : arguments[0];
+                if (phase == "vstest.console" && arguments.Contains("--artifactsProcessingMode-collect"))
+                    phase = "original-vstest";
+                var finished = Stopwatch.GetTimestamp();
+                var milliseconds = Stopwatch.GetElapsedTime(started, finished).TotalMilliseconds;
+                Console.Error.WriteLine(FormattableString.Invariant(
+                    $"Rmut phase {phase} start={started} end={finished} elapsed_ms={milliseconds:F3}"));
+            }
         }
     }
 }
