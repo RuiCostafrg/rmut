@@ -11,7 +11,7 @@ internal sealed class OutcomeCache
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
     private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? InputPrefix = null, string? XunitInventory = null,
         Dictionary<string, string>? SourceDigests = null, Dictionary<string, string>? Shapes = null,
-        HashSet<string>? Compiled = null);
+        HashSet<string>? Compiled = null, Dictionary<string, string>? Rejections = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -31,6 +31,7 @@ internal sealed class OutcomeCache
     internal bool AuditInputsMatched { get; private set; }
     private readonly Dictionary<string, string> shapes = new(StringComparer.Ordinal);
     private readonly HashSet<string> compiled = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> rejections = new(StringComparer.Ordinal);
     private Entry? candidate;
     private (string Path, byte[] Digest)? original;
     private bool shapeMatched;
@@ -52,14 +53,42 @@ internal sealed class OutcomeCache
             compiled.Add(key);
     }
 
-    internal bool TryReuseCompilation(SourceFile file, string key, bool compileOnly, bool downstream)
+    internal void RememberRejection(string key, SourceFile file, RunResult result)
+    {
+        if (sourceDigests is null || result is not { Outcome: Outcome.BuildFailed, Details: { } details })
+            return;
+        // Only source-local compiler errors qualify. Keep the actual messages and
+        // locations for Rust's repair logic, excluding temporary workspace paths.
+        var errors = new List<string>();
+        foreach (var line in details.Split('\n'))
+        {
+            if (!line.Contains(": error ", StringComparison.Ordinal))
+                continue;
+            var start = line.IndexOf("/" + file.Path + "(", StringComparison.Ordinal);
+            if (start < 0 || !line.Contains(": error CS", StringComparison.Ordinal))
+                return;
+            errors.Add(line[(start + 1)..].Split(" [/", 2)[0].TrimEnd());
+        }
+        if (errors.Count > 0)
+            rejections[key] = string.Join(Environment.NewLine, errors.Distinct(StringComparer.Ordinal));
+    }
+
+    internal RunResult? ReuseCompilation(SourceFile file, string key, bool compileOnly, bool downstream, bool allowErrors)
     {
         if (!shapeMatched || !compileOnly || downstream || file.Selected || original is not { } seed ||
-            file.Path == seed.Path || candidate?.Compiled?.Contains(key) != true)
-            return false;
+            file.Path == seed.Path || candidate is null)
+            return null;
+        RunResult result;
+        if (candidate.Compiled?.Contains(key) == true)
+            result = new(Outcome.Passed);
+        else if (allowErrors && candidate.Rejections?.GetValueOrDefault(key) is { Length: > 0 } errors)
+            result = new(Outcome.BuildFailed, errors);
+        else
+            return null;
         reusedCompilation = true;
-        return true;
+        return result;
     }
+
     private string? fingerprint;
     private string? inputPrefix;
     public bool RejectedBeforeDependencies { get; private set; }
@@ -260,7 +289,8 @@ internal sealed class OutcomeCache
                 return;
 
             var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, inputPrefix, ProjectInventory, sourceDigests,
-                sourceDigests is null ? null : shapes, sourceDigests is null ? null : compiled));
+                sourceDigests is null ? null : shapes, sourceDigests is null ? null : compiled,
+                rejections.Count == 0 ? null : rejections));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try

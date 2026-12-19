@@ -278,6 +278,14 @@ class SnapshotRouteTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             compiler_budget(pair)
 
+    def test_cache_recheck_is_separate_from_baseline_and_nested_validation(self):
+        log = """Incremental phase baseline request: 1 calls, 3.000 elapsed seconds.
+Incremental phase baseline cache: 1 calls, 0.500 elapsed seconds.
+Incremental phase final cache validation: 1 calls, 1.250 elapsed seconds."""
+        costs = request_costs(log, 5)
+        self.assertEqual(costs["by_elapsed"], ["baseline request", "final cache validation"])
+        self.assertEqual(costs["other_seconds"], 0.75)
+
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.
 Incremental phase block probe: 3 calls, 3.000 elapsed seconds.

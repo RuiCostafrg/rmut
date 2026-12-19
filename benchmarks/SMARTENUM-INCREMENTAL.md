@@ -1028,3 +1028,39 @@ requires 166 distinct hits, each independently compiled successfully in
 both seed and fresh controls. The 94 remaining production compilations
 and nine downstream replays must use the verified client. Reused
 compilations never count as test results.
+
+[Installed trusted-message pair](https://github.com/RuiCostafrg/rmut/actions/runs/50392881101)
+verified all 166 compilation hits against the seed and fresh builds. No
+test outcomes were reused. All 396 reported outcomes matched, including
+three kills and five survivors on the changed file. Each selected edit
+ran the complete 118-test suite. All three targets failed in this pair.
+
+| Process tree | Rmut | Stryker.NET | Ratio |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 25.504 | 24.038 | 1.061 |
+| CPU seconds | 43.649 | 36.696 | 1.190 |
+| Peak bytes | 307,843,072 | 381,952,000 | 0.806 |
+
+The 103 remaining compiler requests took 9.847 seconds. The 65 rejected
+requests consumed 8.583 compiler CPU seconds, exceeding the 7.875 seconds
+for 29 successful production emits. The nine downstream requests used
+2.600 CPU seconds. Removing all client time would still leave 3.637 seconds
+above the elapsed budget. Baseline setup through cache validation took
+7.653 seconds, including 5.493 seconds for the build and 1.381 for cache
+validation. The final dependency recheck was part of process-tree elapsed
+time but had no separate timer. Subsequent runs report it independently.
+
+### Reuse source-local compiler diagnostics
+
+The additional opt-in input `trust_rejections=true` requires the trusted
+message trial and excludes early rejection. It assumes the same narrow
+message change cannot affect diagnostics in other files. The cache keeps
+the edited source's compiler messages and locations without temporary
+workspace prefixes. Rust still decides which edits need default returns.
+No selected edit, downstream check or strict probe can use these records.
+
+The harness checks all 56 reused rejection keys against independent seed
+and fresh compiler error sets, including the nine cases with both CS0161
+and CS0177. The expected live compiler workload is 38 production requests
+and nine downstream builds. This is diagnostic only and unsuitable for
+projects whose analyzers or generators can react to the literal change.

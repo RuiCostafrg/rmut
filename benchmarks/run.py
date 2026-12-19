@@ -326,6 +326,8 @@ def run_tool(tool, args, spec, run_dir):
                     audit = compare_builds((seed_dir / "tool.log").read_text(),
                                            (run_dir / "tool.log").read_text(), changed[0],
                                            (control_dir / "tool.log").read_text() if trusted else None)
+                    if audit["reused_rejections"] != (56 if ENV.get("RMUT_TRUST_REJECTIONS") == "1" else 0):
+                        raise ValueError("Unexpected rejected compilation reuse count")
                     if audit["reused_compilations"] != (166 if trusted else 0):
                         raise ValueError("Unexpected compilation reuse count")
                     result["classification_audit"] = audit
@@ -584,7 +586,7 @@ def request_costs(log, elapsed):
     # workers once. Never add nested reset/replay timers to the wall total.
     rows = {}
     for name, calls, seconds in re.findall(
-            r"^Incremental phase ((?:baseline|discovery|preparation|batch|fresh) request|block probe): "
+            r"^Incremental phase ((?:baseline|discovery|preparation|batch|fresh) request|block probe|final cache validation): "
             r"(\d+) calls, (\d+\.\d+) elapsed seconds\.$", log, re.M):
         if name in rows or not int(calls):
             raise ValueError(f"Invalid request count for {name}")
@@ -800,6 +802,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                reused_errors = 56 if scoped and ENV.get("RMUT_TRUST_REJECTIONS") == "1" else 0
+                if log.count("Reused rejection ") != reused_errors:
+                    raise ValueError("Incomplete or unexpected rejection reuse")
                 if log.count("Reused compilation ") != reused:
                     raise ValueError("Incomplete or unexpected compilation reuse")
                 replay = False
@@ -839,7 +844,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if scoped and spec.get("require_warm_compiler"):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         emissions = spec["expected_incremental_emissions"] - reused if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
-                        rejections = spec["expected_incremental_rejections"] if emissions else 0
+                        rejections = spec["expected_incremental_rejections"] - reused_errors if emissions else 0
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
                         body_rejections = 36 if ENV.get("RMUT_EMPTY_BODY_REJECTION") == "1" else 0
@@ -869,7 +874,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_client_seconds"] = compiler_client_seconds(
                                 log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
-                                log, spec["expected_production_compiles"] - reused, spec["expected_downstream_replays"], body_rejections)
+                                log, spec["expected_production_compiles"] - reused - reused_errors, spec["expected_downstream_replays"], body_rejections)
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:

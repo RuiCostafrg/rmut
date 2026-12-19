@@ -51,6 +51,11 @@ public sealed class CachePrefixTests
             var unselected = new SourceFile("Other.cs", "same", false);
             seed.MessageShape(selected, "shape");
             seed.RememberCompilation("successful");
+            const string errors = "/tmp/example/Other.cs(1,2): error CS0161: return [/tmp/a.csproj]\n" +
+                "/tmp/example/Other.cs(1,2): error CS0177: out";
+            seed.RememberRejection("bad", unselected, new(Outcome.BuildFailed, errors));
+            seed.RememberRejection("foreign", selected, new(Outcome.BuildFailed, errors));
+            seed.RememberRejection("timeout", unselected, new(Outcome.TimedOut, errors));
             seed.Remember("edit", new(Outcome.Passed));
             seed.Save(report, default);
             var bytes = File.ReadAllBytes(cachePath);
@@ -60,15 +65,24 @@ public sealed class CachePrefixTests
             Assert.True(audit.AuditInputsMatched);
             Assert.False(audit.InputsVerified);
             Assert.Null(audit.Find("edit"));
-            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, false));
+            Assert.Null(audit.ReuseCompilation(unselected, "successful", true, false, true));
             audit.MessageShape(selected, "wrong");
-            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, false));
+            Assert.Null(audit.ReuseCompilation(unselected, "successful", true, false, true));
             audit.MessageShape(selected, "shape");
-            Assert.False(audit.TryReuseCompilation(selected, "successful", true, false));
-            Assert.False(audit.TryReuseCompilation(unselected, "successful", false, false));
-            Assert.False(audit.TryReuseCompilation(unselected, "successful", true, true));
-            Assert.False(audit.TryReuseCompilation(unselected, "missing", true, false));
-            Assert.True(audit.TryReuseCompilation(unselected, "successful", true, false));
+            Assert.Null(audit.ReuseCompilation(selected, "successful", true, false, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "successful", false, false, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "successful", true, true, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "missing", true, false, true));
+            Assert.Equal(Outcome.Passed, audit.ReuseCompilation(unselected, "successful", true, false, true)?.Outcome);
+            foreach (var key in new[] { "foreign", "timeout" })
+                Assert.Null(audit.ReuseCompilation(unselected, key, true, false, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "bad", true, false, false));
+            Assert.Null(audit.ReuseCompilation(unselected, "bad", true, true, true));
+            var rejection = audit.ReuseCompilation(unselected, "bad", true, false, true);
+            Assert.NotNull(rejection);
+            Assert.Equal(Outcome.BuildFailed, rejection.Outcome);
+            Assert.Equal("CS0161,CS0177", NativeRunner.BuildEvidence(rejection, false));
+            Assert.DoesNotContain("/tmp", rejection.Details!);
             Assert.True(audit.ReusedOutcomesStillValid(default));
             File.WriteAllText(source, "second edit");
             Assert.False(audit.ReusedOutcomesStillValid(default));

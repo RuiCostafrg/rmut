@@ -41,6 +41,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
             or not before[changed][1] or before[changed][1] != after[changed][1]):
         raise ValueError("Expected only a case change in exception message text")
     hits = [line for line in edited_log.splitlines() if line.startswith("Reused compilation ")]
+    errors = [line for line in edited_log.splitlines() if line.startswith("Reused rejection ")]
     if fresh_log is not None:
         fresh_files, fresh, _ = inventory(fresh_log)
         if fresh_files != after or not hits:
@@ -51,7 +52,15 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
                     or seed.get(key, (None,))[0] != "compiled" or fresh.get(key, (None,))[0] != "compiled"):
                 raise ValueError("Reused compilation lacks independent successful builds")
             current[key] = ("compiled", 0)
-    elif hits:
+        for line in errors:
+            parts = line.split()
+            key = tuple(parts[2:4])
+            if (len(parts) != 5 or key[0] == changed or key in current
+                    or not re.fullmatch(r"CS\d+(?:,CS\d+)*", parts[4])
+                    or seed.get(key, (None,))[0] != parts[4] or fresh.get(key, (None,))[0] != parts[4]):
+                raise ValueError("Reused rejection differs from independent builds")
+            current[key] = (parts[4], 0)
+    elif hits or errors:
         raise ValueError("Unexpected compilation reuse")
     eligible = {key: value for key, value in current.items() if key[0] != changed}
     if not eligible or not eligible.keys() <= seed.keys():
@@ -68,7 +77,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
     def seconds(rows, rejected):
         return round(sum(ms for status, ms in rows.values() if (status != "compiled") == rejected) / 1000, 4)
 
-    return {"reused_compilations": len(hits),
+    return {"reused_compilations": len(hits), "reused_rejections": len(errors),
             "compiled_edit_seconds": seconds(eligible, False),
             "rejected_edit_seconds": seconds(eligible, True),
             "compiled_probe_seconds": seconds(probes, False),

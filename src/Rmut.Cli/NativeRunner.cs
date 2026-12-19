@@ -108,6 +108,7 @@ internal static class NativeRunner
             var sourceCount = 0;
             var audit = Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1";
             var reuseBuilds = audit && Environment.GetEnvironmentVariable("RMUT_TRUST_MESSAGE_EDITS") == "1";
+            var reuseErrors = reuseBuilds && Environment.GetEnvironmentVariable("RMUT_TRUST_REJECTIONS") == "1";
             IReadOnlyList<SourceFile> inventory = [];
             string? probeSelector = null;
             var loggedClientFailure = false;
@@ -245,11 +246,12 @@ internal static class NativeRunner
                         var buildKey = reuseBuilds
                             ? $"{Digest(inventory[evaluation.Index].Path)} {Digest(evaluation.MutatedSource)}" : null;
                         if (buildKey is not null && session.UsedCapturedDiscovery &&
-                            session.OutcomeCache?.TryReuseCompilation(inventory[evaluation.Index], buildKey,
-                                evaluation.CompileOnly, evaluation.CheckDownstream) == true)
+                            session.OutcomeCache?.ReuseCompilation(inventory[evaluation.Index], buildKey,
+                                evaluation.CompileOnly, evaluation.CheckDownstream, reuseErrors) is { } cachedBuild)
                         {
-                            log($"Reused compilation {buildKey}");
-                            await ReplyAsync(new RunResult(Outcome.Passed));
+                            log(cachedBuild.Outcome == Outcome.Passed ? $"Reused compilation {buildKey}" :
+                                $"Reused rejection {buildKey} {BuildEvidence(cachedBuild, false)}");
+                            await ReplyAsync(cachedBuild);
                             break;
                         }
                         var cacheKey = session.OutcomeCache is null || evaluation.CompileOnly ? null :
@@ -267,6 +269,8 @@ internal static class NativeRunner
                                 var status = BuildEvidence(fresh, session.LastEditBuilt);
                                 if (buildKey is not null && status == "compiled" && !evaluation.CheckDownstream)
                                     session.OutcomeCache?.RememberCompilation(buildKey);
+                                else if (reuseErrors && buildKey is not null && !evaluation.CheckDownstream)
+                                    session.OutcomeCache?.RememberRejection(buildKey, file, fresh);
                                 log($"Classification evidence {Digest(file.Path)} {Digest(evaluation.MutatedSource)} {status} {Stopwatch.GetElapsedTime(freshStarted).TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
                             }
                             if (previousCompiler is null && session.FreshCompilerPipe is { } freshPipe)
@@ -307,8 +311,6 @@ internal static class NativeRunner
                             log("Compile-only replay omitted verified warning-only SonarAnalyzer.CSharp.");
                         if (session.UsedCapturedFreshOutputs)
                             log("Fresh snapshot used output paths captured during compilation.");
-                        foreach (var phase in session.PhaseTimings)
-                            log(phase);
                         engine.StandardInput.Close();
                         await engine.WaitForExitAsync(cancellation);
                         cancellation.ThrowIfCancellationRequested();
@@ -316,10 +318,14 @@ internal static class NativeRunner
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
                         if (session.OutcomeCache is { } outcomes)
                         {
+                            var validationStarted = Stopwatch.GetTimestamp();
                             if (!outcomes.ReusedOutcomesStillValid(cancellation))
                                 throw new OutcomeInputsChanged();
+                            session.RecordPhase("final cache validation", validationStarted);
                             outcomes.Save(finish.Report, cancellation);
                         }
+                        foreach (var phase in session.PhaseTimings)
+                            log(phase);
                         return finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
