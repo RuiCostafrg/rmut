@@ -449,6 +449,33 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
+def verify_selected_server(log, calls, profile=None):
+    pipe = verify_warm_compiler(log)
+    if (calls != 8 or "Incremental phase pre-control compiler shutdown:" in log
+            or "Incremental production emissions:" in log
+            or log.splitlines().count("Fresh compile-only classification reused the verified test reference.") != calls):
+        raise ValueError("Expected eight isolated SDK builds with unchanged references")
+    for phase, count in (("snapshot reset", calls), ("verified compile reset", calls - 1),
+                         ("pre-compile validation", calls), ("post-compile validation", calls)):
+        if re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M) != [str(count)]:
+            raise ValueError(f"Unexpected {phase} count")
+    result = {"pipe": pipe, "request_seconds": compiler_client_seconds(log, calls)}
+    if profile is not None:
+        build, client = set(), set()
+        for row in profile["intervals"]:
+            commands = [p["command"] for p in row["processes"]]
+            servers = {p["pid"] for p in row["processes"]
+                       if p["command"] == ["VBCSCompiler", "-pipename:" + pipe]}
+            if any(cmd[:2] == ["dotnet", "build"] for cmd in commands):
+                build.update(servers)
+            if ["dotnet", "exec", "Rmut.Cli.dll"] in commands:
+                client.update(servers)
+        if len(build) != 1 or client != build:
+            raise ValueError("Missing or restarted private build server during classification")
+        result["sampled_server_pid"] = next(iter(build))
+    return result
+
+
 def verify_xunit_baseline(log, expected, seed, fresh):
     inventory = log.splitlines().count("Recorded xUnit project inventory from baseline TRX.")
     runs = re.findall(r"^Fresh xUnit baseline matched (\d+) seed project tests\.$", log, re.M)
@@ -891,7 +918,14 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                         log, spec.get("expected_downstream_replays", 0),
                         spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)
                 if scoped and spec.get("require_warm_compiler"):
-                    if ENV.get("RMUT_LOCAL_COMPILER") == "1":
+                    if ENV.get("RMUT_WARM_SELECTED") == "1":
+                        profile = (json.loads((directory / "process-intervals.json").read_text())
+                                   if getattr(args, "memory_profile", False) else None)
+                        result["selected_server"] = verify_selected_server(log, result["persistent_compilations"], profile)
+                        result["prefix_rejection"] = verify_prefix_rejection(log)
+                        result["direct_xunit_control"] = verify_direct_xunit_control(log)
+                        result["classifications_before_batches"] = selected_batch_positions(log, spec["expected_xunit_runs"])
+                    elif ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         emissions = spec["expected_incremental_emissions"] - reused if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
                         rejections = spec["expected_incremental_rejections"] - reused_errors if emissions else 0
                         if cached_probes:
@@ -1115,7 +1149,13 @@ def main():
             args.measure or args.pair_index is not None or args.scenario != "incremental"
             or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
         parser.error("Compiler auditing requires a standalone SmartEnum incremental local host comparison")
-    if ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_INCREMENTAL_EMIT") != "1":
+    if ENV.get("RMUT_WARM_SELECTED") == "1":
+        if (ENV.get("RMUT_TRUST_PROJECT_BUILDS") != "1" or ENV.get("RMUT_MEMORY_EDITS") != "1"
+                or ENV.get("RMUT_LOCAL_COMPILER") == "1" or ENV.get("RMUT_INCREMENTAL_EMIT") == "1"
+                or args.measure or args.pair_index is not None or args.scenario != "incremental"
+                or args.workload != "smart-enum-matched-incremental"):
+            parser.error("Warm selected builds require a standalone incremental project reuse comparison")
+    elif ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_INCREMENTAL_EMIT") != "1":
         parser.error("In-memory edits require incremental emission")
     if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" and (
             ENV.get("RMUT_COMPILER_AUDIT") == "1" or args.scenario != "incremental"
@@ -1184,7 +1224,8 @@ def main():
         "memory_profile": args.memory_profile,
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
-        "memory_edits": ENV.get("RMUT_MEMORY_EDITS") == "1",
+        "warm_selected": ENV.get("RMUT_WARM_SELECTED") == "1",
+        "memory_edits": ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_WARM_SELECTED") != "1",
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,
         "tool_payload_sha256": {
             "stryker": package_payload_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),

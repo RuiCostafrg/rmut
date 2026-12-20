@@ -24,6 +24,9 @@ on:
       overlap_audit:
         type: boolean
         default: false
+      warm_selected:
+        type: boolean
+        default: false
       trust_project_builds:
         type: boolean
         default: false
@@ -123,6 +126,7 @@ jobs:
           WORKLOAD: ${{ matrix.workload }}
           PAIR: ${{ matrix.pair }}
           RMUT_BASELINE_CLASSIFICATION: ${{ (inputs.reuse_classification_seed || inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
+          RMUT_WARM_SELECTED: ${{ inputs.warm_selected && '1' || '0' }}
           RMUT_MEMORY_EDITS: ${{ inputs.memory_edits && '1' || '0' }}
           RMUT_INCREMENTAL_EMIT: ${{ (inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_EMPTY_BODY_REJECTION: ${{ inputs.empty_body_rejection && '1' || '0' }}
@@ -141,6 +145,13 @@ jobs:
           if [[ "$RMUT_OVERLAP_AUDIT" == 1 && "$RMUT_CLASSIFICATION_AUDIT" != 1 ]]; then
             echo "Concurrent validation requires the classification audit."
             exit 1
+          fi
+          if [[ "$RMUT_WARM_SELECTED" == 1 ]]; then
+            if [[ "$RMUT_TRUST_PROJECT_BUILDS" != 1 || "$RMUT_MEMORY_EDITS" != 1 || "$RMUT_COMPILER_AUDIT" == 1 ]]; then
+              echo "Warm selected builds require project reuse and the direct baseline."
+              exit 1
+            fi
+            export RMUT_LOCAL_COMPILER=0 RMUT_INCREMENTAL_EMIT=0
           fi
           if [[ "$RMUT_TRUST_PROJECT_BUILDS" == 1 && "$RMUT_TRUST_PROBES" != 1 ]]; then
             echo "Project build reuse requires the strict probe experiment."

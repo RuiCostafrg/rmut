@@ -1165,3 +1165,27 @@ seed. A production-only success cannot qualify. Only compile-only requests
 outside the selected file may use it. The benchmark requires 11 unique
 hits matching independent seed and fresh project builds. It still requires
 eight live production compilations and eight isolated xUnit executions.
+
+### Profile the compiler lifetime
+
+The [overlap profile](https://github.com/RuiCostafrg/rmut/actions/runs/50582743968)
+matched all 396 reported results, the earlier raw incremental outcomes and
+all eight selected fresh controls. This diagnostic pair used 20.404 vs
+25.919 seconds, 32.106 vs 36.257 CPU seconds and 304,480,256 vs 381,145,088
+peak bytes. Sampling was enabled, so exclude it from acceptance evidence.
+
+The baseline build took 6.014 seconds. Its two Csc tasks accounted for
+4.255 seconds, restore 0.440 and packing 0.131. The highest sample
+(303,185,920 bytes) included MSBuild and VBCSCompiler together. The
+subsequent local compiler had already spent 1.927 CPU seconds through
+its first response, including 1.060 seconds of overlapping JIT work.
+
+Add `warm_selected=true` and `memory_profile=true` to the project build
+reuse trial. Keep the direct xUnit baseline and switched control but route
+the eight selected classifications to the existing SDK server. Each
+classification writes its edit into a restored workspace and compares
+the emitted reference bytes with the original. Require eight client
+responses, seven verified resets after the initial copy and the same
+private server PID sampled during the build and client phases. The pipe
+name alone cannot establish that the process survived. Process-tree
+accounting includes the server throughout the test batches and shutdown.

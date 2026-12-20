@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -359,6 +359,29 @@ Incremental phase persistent compiler client: 3 calls, 2.500 elapsed seconds.
                     control + execution + host.replace("A", "B"), control + (execution + host) * 2):
             with self.assertRaises(ValueError):
                 verify_xunit_inventory(log, 118, 8)
+
+    def test_warm_selected_requires_same_server_and_eight_independent_references(self):
+        pipe = "rmut-" + "c" * 32
+        log = (f"Transferred baseline compiler pipe: {pipe}\nFresh compiler pipe: {pipe}\n" +
+               "Fresh compile-only classification reused the verified test reference.\n" * 8 +
+               "Incremental phase persistent compiler client: 8 calls, 1.200 elapsed seconds.\n")
+        for phase in ("snapshot reset", "verified compile reset", "pre-compile validation", "post-compile validation"):
+            n = 7 if phase == "verified compile reset" else 8
+            log += f"Incremental phase {phase}: {n} calls, 0.100 elapsed seconds.\n"
+        def window(pid, command):
+            return {"processes": [{"pid": pid, "command": ["VBCSCompiler", "-pipename:" + pipe]},
+                                  {"pid": 42, "command": command}]}
+        build = window(13, ["dotnet", "build", "test.csproj"])
+        client = ["dotnet", "exec", "Rmut.Cli.dll"]
+        profile = {"intervals": [build, window(13, client)]}
+        self.assertEqual(verify_selected_server(log, 8, profile)["sampled_server_pid"], 13)
+        for bad in (log.replace("7 calls", "6 calls"), log.replace("reference.", "reference!", 1),
+                    log + "Incremental phase pre-control compiler shutdown: 1 calls, 0.020 elapsed seconds."):
+            with self.assertRaises(ValueError):
+                verify_selected_server(bad, 8, profile)
+        for intervals in ([build], [build, window(99, client)]):
+            with self.assertRaises(ValueError):
+                verify_selected_server(log, 8, {"intervals": intervals})
 
     def test_local_compiler_requires_every_response_and_no_fresh_pipe(self):
         pipe = "rmut-" + "c" * 32
