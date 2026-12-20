@@ -135,7 +135,22 @@ jobs:
           dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
           dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-smartmatched --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-smartmatched --tool-path "$RUNNER_TEMP/rmut" --source "$RUNNER_TEMP/feed"
-          git clone https://github.com/ardalis/SmartEnum.git "$RUNNER_TEMP/smartenum"
+      - name: Resolve frozen SmartEnum revision
+        id: upstream
+        env:
+          WORKLOAD: ${{ matrix.workload }}
+        run: |
+          revision=$(jq -er --arg workload "$WORKLOAD" '.[$workload].revision' benchmarks/workloads.json)
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - name: Fetch frozen SmartEnum source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ardalis/SmartEnum
+          ref: ${{ steps.upstream.outputs.revision }}
+          path: .benchmark-smartenum
+          fetch-depth: 1
+          persist-credentials: false
       - name: Measure complete parity-gated runs
         env:
           WORKLOAD: ${{ matrix.workload }}
@@ -236,7 +251,7 @@ jobs:
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py "$mode" "$WORKLOAD" \
-              --checkout "$RUNNER_TEMP/smartenum" --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" \
+              --checkout "$GITHUB_WORKSPACE/.benchmark-smartenum" --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" \
               --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --pairs 5 --warmups 1 \
               --scenario "$scenario" --timeout 7200 --output "$RUNNER_TEMP/matched" "${pair_args[@]}"
           )
