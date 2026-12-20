@@ -358,6 +358,8 @@ internal static class NativeRunner
                             if (!outcomes.ReusedOutcomesStillValid(cancellation))
                                 throw new OutcomeInputsChanged();
                             session.RecordPhase("final cache validation", validationStarted);
+                            if (outcomes.ParallelDependencyPasses > 0)
+                                log($"Parallel dependency fingerprints: {outcomes.ParallelDependencyPasses}");
                             outcomes.Save(finish.Report, cancellation);
                         }
                         foreach (var phase in session.PhaseTimings)

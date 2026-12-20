@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -286,6 +286,17 @@ class SnapshotRouteTests(unittest.TestCase):
         for bad in (compiler, restore, log + compiler, log.replace("2 calls", "1 calls")):
             with self.assertRaises(ValueError):
                 baseline_tasks(bad)
+
+    def test_parallel_digest_trial_requires_both_passes_and_final_timing(self):
+        marker = "Parallel dependency fingerprints: 2\n"
+        timing = "Incremental phase final cache validation: 1 calls, 0.310 elapsed seconds.\n"
+        self.assertEqual(verify_dependency_passes(marker + timing, True), {"passes": 2, "final_seconds": .31})
+        self.assertIsNone(verify_dependency_passes(timing, False))
+        for bad in (marker, timing, marker * 2 + timing, marker + timing * 2, marker.replace("2", "1") + timing):
+            with self.assertRaises(ValueError):
+                verify_dependency_passes(bad, True)
+        with self.assertRaises(ValueError):
+            verify_dependency_passes(marker + timing, False)
 
     def test_concurrent_audit_requires_one_verified_load(self):
         combined = "Incremental phase concurrent tests and audit: 1 calls, 1.500 elapsed seconds.\n"

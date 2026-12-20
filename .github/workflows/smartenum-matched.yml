@@ -24,6 +24,9 @@ on:
       overlap_audit:
         type: boolean
         default: false
+      parallel_digests:
+        type: boolean
+        default: false
       stage_selected:
         type: boolean
         default: false
@@ -129,6 +132,7 @@ jobs:
           WORKLOAD: ${{ matrix.workload }}
           PAIR: ${{ matrix.pair }}
           RMUT_BASELINE_CLASSIFICATION: ${{ (inputs.reuse_classification_seed || inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
+          RMUT_PARALLEL_DIGESTS: ${{ inputs.parallel_digests && '1' || '0' }}
           RMUT_STAGE_SELECTED: ${{ inputs.stage_selected && '1' || '0' }}
           RMUT_WARM_SELECTED: ${{ inputs.warm_selected && '1' || '0' }}
           RMUT_MEMORY_EDITS: ${{ inputs.memory_edits && '1' || '0' }}
@@ -148,6 +152,10 @@ jobs:
         run: |
           if [[ "$RMUT_OVERLAP_AUDIT" == 1 && "$RMUT_CLASSIFICATION_AUDIT" != 1 ]]; then
             echo "Concurrent validation requires the classification audit."
+            exit 1
+          fi
+          if [[ "$RMUT_PARALLEL_DIGESTS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || "$RMUT_OVERLAP_AUDIT" != 1 ) ]]; then
+            echo "Parallel dependency hashing requires the staged comparison with concurrent validation."
             exit 1
           fi
           if [[ "$RMUT_STAGE_SELECTED" == 1 && "$RMUT_WARM_SELECTED" != 1 ]]; then

@@ -19,6 +19,7 @@ internal sealed class OutcomeCache
     private readonly string project;
     private readonly string testProject;
     private readonly string execution;
+    internal int ParallelDependencyPasses { get; private set; }
     public bool InputsVerified => fingerprint is not null;
     public bool SnapshotMatched => previous is not null;
     public bool SnapshotPresent { get; private set; }
@@ -257,7 +258,7 @@ internal sealed class OutcomeCache
         return new RunResult(outcome);
     }
 
-    public bool ReusedOutcomesStillValid(CancellationToken cancellation)
+    public bool ReusedOutcomesStillValid(CancellationToken cancellation, bool? parallelDependencies = null)
     {
         try
         {
@@ -267,7 +268,8 @@ internal sealed class OutcomeCache
                 Fingerprint(current.Root, cancellation, out var prefix, prefixOnly: true);
                 if (prefix != inputPrefix)
                     return false;
-                return Fingerprint(current.Root, cancellation, out _, candidate!.InputPrefix, replace: original)
+                return Fingerprint(current.Root, cancellation, out _, candidate!.InputPrefix, replace: original,
+                    parallelDependencies: parallelDependencies)
                     == candidate.Fingerprint;
             }
             return !reused || AuthoredInputsStillMatch(cancellation);
@@ -332,35 +334,42 @@ internal sealed class OutcomeCache
     }
 
     private string? Fingerprint(string snapshot, CancellationToken cancellation, out string prefix, string? expected = null,
-        Dictionary<string, string>? collect = null, (string Path, byte[] Digest)? replace = null, bool prefixOnly = false)
+        Dictionary<string, string>? collect = null, (string Path, byte[] Digest)? replace = null, bool prefixOnly = false,
+        bool? parallelDependencies = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
 
-        void AddTree(string name, string file, bool workspace = false)
+        void AddTree(string name, string file, bool workspace = false, MemoryStream? buffer = null)
         {
+            void Append(byte[] bytes)
+            {
+                if (buffer is null) hash.AppendData(bytes);
+                else buffer.Write(bytes);
+            }
+            void Field(string value) => Append(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
             cancellation.ThrowIfCancellationRequested();
             if (Directory.Exists(file))
             {
                 var directory = new DirectoryInfo(file);
                 if (directory.LinkTarget is not null)
                     throw new IOException("Linked directory in outcome inputs.");
-                Add("directory");
-                Add(name);
+                Field("directory");
+                Field(name);
                 if (!OperatingSystem.IsWindows())
-                    Add(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    Field(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(entry => entry.Name, StringComparer.Ordinal))
-                    AddTree(child.Name, child.FullName, workspace);
-                Add("end");
+                    AddTree(child.Name, child.FullName, workspace, buffer);
+                Field("end");
                 return;
             }
 
-            Add("file");
-            Add(name);
+            Field("file");
+            Field(name);
             if (!OperatingSystem.IsWindows())
-                Add(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Field(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
             var target = new FileInfo(file).LinkTarget;
-            Add(target ?? "");
+            Field(target ?? "");
             var digest = FileDigest(file);
             if (workspace && target is null && (collect is not null || replace.HasValue) &&
                 file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))
@@ -371,7 +380,7 @@ internal sealed class OutcomeCache
                 if (replace is { } seed && seed.Path == relative && !digest.AsSpan().SequenceEqual(seed.Digest))
                     digest = seed.Digest;
             }
-            hash.AppendData(digest);
+            Append(digest);
         }
 
         Add("rmut-outcomes-v2");
@@ -393,8 +402,40 @@ internal sealed class OutcomeCache
         }
         Add("dependencies");
         Add(restoreGraph);
-        foreach (var dependency in dependencies.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
-            AddTree(dependency, dependency);
+        var ordered = dependencies.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (replace.HasValue && (parallelDependencies ?? Environment.GetEnvironmentVariable("RMUT_PARALLEL_DIGESTS") == "1"))
+        {
+            // Buffer only the 32-byte field digests. Each worker owns a tree,
+            // and the parent feeds the original byte sequence to the final hash.
+            var trees = new MemoryStream[ordered.Length];
+            try
+            {
+                Parallel.For(0, ordered.Length, new ParallelOptions
+                {
+                    MaxDegreeOfParallelism = 2,
+                    CancellationToken = cancellation
+                }, i =>
+                {
+                    var buffer = trees[i] = new MemoryStream();
+                    AddTree(ordered[i], ordered[i], buffer: buffer);
+                });
+            }
+            catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
+                Unavailable(e) || e is OperationCanceledException))
+            {
+                cancellation.ThrowIfCancellationRequested();
+                throw new IOException("Unable to read dependency inputs.", ex);
+            }
+            foreach (var tree in trees)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                hash.AppendData(tree.GetBuffer().AsSpan(0, checked((int)tree.Length)));
+            }
+            ParallelDependencyPasses++;
+        }
+        else
+            foreach (var dependency in ordered)
+                AddTree(dependency, dependency);
 
         return Convert.ToHexString(hash.GetHashAndReset());
     }

@@ -1217,3 +1217,28 @@ execution. The CLI closes the client and shuts down the private server
 before the first mutant batch. Later fallback requests can restart it.
 The profile requires eight distinct mutant host PIDs and rejects sampled
 compiler overlap. Check the cgroup peak separately.
+
+The [staged profile](https://github.com/RuiCostafrg/rmut/actions/runs/50589967543)
+matched all 396 reported outcomes and the prior raw incremental results.
+The eight selected edits matched both fresh controls, with three kills and
+five survivors. The same compiler PID handled the build and classification.
+All eight xUnit host PIDs were sampled after compiler shutdown without any
+observed compiler overlap. The largest sample was during classification.
+
+Elapsed was 10.842 vs 19.818 seconds (0.547), CPU was 17.018 vs 25.478
+seconds (0.668) and peak memory was 321,630,208 vs 439,545,856 bytes
+(0.732). Elapsed missed by 0.933 seconds. This single profiled comparison
+is diagnostic only. The baseline build took 4.533 seconds, concurrent
+testing and input validation took 1.001 seconds, and the final input
+validation took 0.698 seconds.
+
+### Verify dependency trees in parallel
+
+Add `parallel_digests=true` to the staged comparison with
+`overlap_audit=true`. Keep the initial seed fingerprint serial. For both
+the reconstructed fingerprint and the final recheck, process at most two
+independent dependency trees concurrently. Buffer the 32-byte field digests
+and feed them to SHA-256 in the original sorted order. Read every file on
+both passes. Missing or changed dependencies still invalidate reuse.
+The harness checks for exactly two passes and records final validation time
+in `rmut.parallel_digests`. No test outcomes may be reused.

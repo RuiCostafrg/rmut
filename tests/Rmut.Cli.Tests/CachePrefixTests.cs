@@ -97,7 +97,16 @@ public sealed class CachePrefixTests
             Assert.Equal(Outcome.BuildFailed, rejection.Outcome);
             Assert.Equal("CS0161,CS0177", NativeRunner.BuildEvidence(rejection, false));
             Assert.DoesNotContain("/tmp", rejection.Details!);
-            Assert.True(audit.ReusedOutcomesStillValid(default));
+            Assert.True(audit.ReusedOutcomesStillValid(default, parallelDependencies: false));
+            var passes = audit.ParallelDependencyPasses;
+            Assert.True(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
+            Assert.Equal(passes + 1, audit.ParallelDependencyPasses);
+            File.WriteAllText(dotnet, "other SDK");
+            Assert.False(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
+            File.Delete(dotnet);
+            Assert.False(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
+            File.WriteAllText(dotnet, "");
+            Assert.True(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
             File.WriteAllText(source, "second edit");
             Assert.False(audit.ReusedOutcomesStillValid(default));
             File.WriteAllText(source, "edited");

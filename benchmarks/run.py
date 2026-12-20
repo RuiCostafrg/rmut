@@ -643,6 +643,18 @@ def baseline_tasks(log):
     return dict(sorted(tasks.items(), key=lambda item: -item[1]["elapsed_ms"]))
 
 
+def verify_dependency_passes(log, expected):
+    counts = re.findall(r"^Parallel dependency fingerprints: (.*)$", log, re.M)
+    if counts != (["2"] if expected else []):
+        raise ValueError("Expected both the initial and final parallel dependency checks")
+    if not expected:
+        return None
+    final = re.findall(r"^Incremental phase final cache validation: 1 calls, (\d+\.\d+) elapsed seconds\.$", log, re.M)
+    if len(final) != 1 or float(final[0]) <= 0:
+        raise ValueError("Missing or repeated final cache validation")
+    return {"passes": 2, "final_seconds": float(final[0])}
+
+
 def verify_concurrent_audit(log, expected):
     windows = {}
     for name in ("concurrent tests and audit", "accepted concurrent audit"):
@@ -883,6 +895,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                result["parallel_digests"] = verify_dependency_passes(log, scoped and ENV.get("RMUT_PARALLEL_DIGESTS") == "1")
                 result["concurrent_audit"] = verify_concurrent_audit(log, scoped and ENV.get("RMUT_OVERLAP_AUDIT") == "1")
                 cached_probes = scoped and ENV.get("RMUT_TRUST_PROBES") == "1"
                 if log.count("Reused strict ") != (19 if cached_probes else 0):
@@ -1245,6 +1258,7 @@ def main():
         "memory_profile": args.memory_profile,
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
+        "parallel_digests": ENV.get("RMUT_PARALLEL_DIGESTS") == "1",
         "stage_selected": ENV.get("RMUT_STAGE_SELECTED") == "1",
         "warm_selected": ENV.get("RMUT_WARM_SELECTED") == "1",
         "memory_edits": ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_WARM_SELECTED") != "1",
