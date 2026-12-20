@@ -558,13 +558,15 @@ def verify_baseline_mode(log, mode):
     return True
 
 
-def verify_switched_replay(log, scoped):
+def verify_switched_replay(log, scoped, *, trimmed=False):
     lines = log.splitlines()
     marker = "Switched compilation replayed the full baseline production plan."
-    if lines.count(marker) != int(scoped) or (scoped and (
+    trial = "Switched compilation omitted the verified pinned warning analyzer."
+    if (lines.count(marker) != int(scoped and not trimmed)
+            or lines.count(trial) != int(scoped and trimmed) or (scoped and (
             lines.count("Incremental compiler replay ready.") != 1 or
             lines.count("Incremental switched build ready.") != 1 or
-            "Compiler replay skipped." in log)):
+            "Compiler replay skipped." in log))):
         raise ValueError("Expected the captured production compiler plan for the incremental switched build")
     return scoped
 
@@ -924,7 +926,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     spec = dict(spec, expected_downstream_replays=0, expected_local_reference_matches=0)
                 replay = False
                 if ENV.get("RMUT_MEMORY_EDITS") == "1":
-                    replay = verify_switched_replay(log, scoped)
+                    trimmed = scoped and ENV.get("RMUT_TRIM_SWITCHED_WARNINGS") == "1"
+                    replay = verify_switched_replay(log, scoped, trimmed=trimmed)
+                    result["trimmed_switched_warnings"] = trimmed
                     result["switched_production_replay"] = replay
                 if ENV.get("RMUT_COMPACT_INCREMENTAL_BUILD") == "1":
                     marker = "Private incremental build requested GCConserveMemory=9."

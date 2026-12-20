@@ -27,6 +27,9 @@ on:
       parallel_digests:
         type: boolean
         default: false
+      trim_switched_warnings:
+        type: boolean
+        default: false
       trim_baseline_warnings:
         type: boolean
         default: false
@@ -136,6 +139,7 @@ jobs:
           PAIR: ${{ matrix.pair }}
           RMUT_BASELINE_CLASSIFICATION: ${{ (inputs.reuse_classification_seed || inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_PARALLEL_DIGESTS: ${{ inputs.parallel_digests && '1' || '0' }}
+          RMUT_TRIM_SWITCHED_WARNINGS: ${{ inputs.trim_switched_warnings && '1' || '0' }}
           RMUT_TRIM_BASELINE_WARNINGS: ${{ inputs.trim_baseline_warnings && '1' || '0' }}
           RMUT_STAGE_SELECTED: ${{ inputs.stage_selected && '1' || '0' }}
           RMUT_WARM_SELECTED: ${{ inputs.warm_selected && '1' || '0' }}
@@ -160,6 +164,10 @@ jobs:
           fi
           if [[ "$RMUT_PARALLEL_DIGESTS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || "$RMUT_OVERLAP_AUDIT" != 1 ) ]]; then
             echo "Parallel dependency hashing requires the staged comparison with concurrent validation."
+            exit 1
+          fi
+          if [[ "$RMUT_TRIM_SWITCHED_WARNINGS" == 1 && "$RMUT_TRIM_BASELINE_WARNINGS" != 1 ]]; then
+            echo "Switched warning trial requires verified private baseline plans."
             exit 1
           fi
           if [[ "$RMUT_TRIM_BASELINE_WARNINGS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || "$PAIR" != 0 ) ]]; then

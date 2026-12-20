@@ -1282,3 +1282,32 @@ and PDBs. Promoting S3993 to an error in the captured test plan correctly
 invalidated the trial. A separate four-build ABBA experiment delaying JIT
 optimization retained all warnings but did not consistently improve elapsed
 time, so the trial retains the existing JIT settings.
+
+[Staged comparison with all baseline and switched analyzers](https://github.com/RuiCostafrg/rmut/actions/runs/50613766764)
+on `4075496` passed parity on all 396 edits for the warmup and five
+measured pairs. No test outcomes were reused. The combined job failed its
+performance gate.
+
+| Metric | Ratio of medians | Measured pair range | Verdict |
+| --- | ---: | ---: | --- |
+| Elapsed | 0.595 | 0.531–0.603 | Fail |
+| CPU seconds | 0.677 | 0.617–0.692 | Pass |
+| Peak memory | 0.844 | 0.697–0.857 | Inconclusive |
+
+Three pairs missed memory by up to 21.67 MB. Elapsed needs savings of
+0.722–2.517 seconds. The median baseline request cost 7.292 seconds,
+including 5.528 seconds of build time. Test batches took 2.245 seconds,
+independent classifications 1.734 and switched preparation 1.721.
+
+[Private baseline trial](https://github.com/RuiCostafrg/rmut/actions/runs/50614895835)
+on `5a0f709` matched all reported edits and the prior raw Rmut outcomes.
+The eight selected edits yielded three kills and five survivors. This
+single pair measured 0.560 elapsed, 0.638 CPU and 0.755 peak memory.
+The build took 2.932 seconds but switched compilation took 1.467 seconds.
+Elapsed missed by 1.188 seconds. Different runners prevent attributing
+the difference to one optimization.
+
+Add `trim_switched_warnings=true` to that diagnostic run to repeat
+the binary and compiler configuration checks immediately before switched
+compilation. The verifier rejects either missing or mixed plan markers.
+Seed and fresh controls retain the original analyzers.

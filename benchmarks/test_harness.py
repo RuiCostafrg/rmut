@@ -95,6 +95,11 @@ class SnapshotRouteTests(unittest.TestCase):
         build = "Incremental switched build ready.\n"
         log = plan + ready + build
         self.assertTrue(verify_switched_replay(log, True))
+        trial = "Switched compilation omitted the verified pinned warning analyzer.\n" + ready + build
+        self.assertTrue(verify_switched_replay(trial, True, trimmed=True))
+        for bad, trimmed in ((trial, False), (log, True), (trial + plan, True), (trial + plan, False)):
+            with self.assertRaises(ValueError):
+                verify_switched_replay(bad, True, trimmed=trimmed)
         self.assertFalse(verify_switched_replay("", False))
         for bad in (ready + build, plan + build, plan + ready, plan + log, log + ready,
                     log + build, log + "Compiler replay skipped."):

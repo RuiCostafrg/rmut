@@ -520,7 +520,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return;
             var original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             seedServer = server;
-            // Keep the unfiltered production arguments for the executable build.
+            // Revalidate the full plan before any experimental switched omission.
             switchedPlan = compilation;
             baselineSeed = new FreshBuildSnapshot(baselineWorkspace, original, fingerprint, paths.Intermediate,
                 copy, dependencies, packages)
@@ -969,12 +969,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
             // The baseline snapshot was restored at the captured absolute paths.
             // A failed replay may have overwritten outputs. Discard that workspace
             // and let PrepareSwitchedAsync perform a clean project build.
+            var arguments = VerifiedWarningPlans &&
+                Environment.GetEnvironmentVariable("RMUT_TRIM_SWITCHED_WARNINGS") == "1"
+                ? ClassificationAnalyzers.Select(plan.Directory, plan.Arguments, privateServer.IsSdkAnalyzer)
+                : plan.Arguments;
             replaySetupRejection = await CompilerReplay.ReplayProductionAsync(privateServer, plan.Directory,
-                plan.Arguments, plan.Assembly, plan.Reference, plan.BaselineReference, evaluation.Production,
+                arguments, plan.Assembly, plan.Reference, plan.BaselineReference, evaluation.Production,
                 seed.TestProductionAssembly, timeout, cancellation);
             replayed = replaySetupRejection is null && seed.DependenciesMatch() && seed.PackageFilesMatch();
             if (replayed == true)
-                SwitchedPreparationDiagnostics.Add("Switched compilation replayed the full baseline production plan.");
+                SwitchedPreparationDiagnostics.Add(arguments.Length == plan.Arguments.Length
+                    ? "Switched compilation replayed the full baseline production plan."
+                    : "Switched compilation omitted the verified pinned warning analyzer.");
         }
         if (replayed is null)
         {
