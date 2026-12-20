@@ -1362,3 +1362,29 @@ independent classifications. Retain the reference, symbol, output and
 control checks. The measured edited run must report exactly nine responses
 from one client before shutdown. Seed and fresh controls must report none.
 The client experiment is independent of the two warning filters.
+
+[Shared SDK client with both warning filters](https://github.com/RuiCostafrg/rmut/actions/runs/50638735107)
+on `7031cd3` passed the diagnostic thresholds across one warmup and five
+measured pairs. Pair 5 was retried after an upstream checkout failed before
+measurement. Re-aggregating the downloaded pair artifacts reproduced the
+hosted summary exactly.
+
+| Process-tree metric | Rmut median | Stryker median | Ratio of medians | Measured ratio range |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed seconds | 14.064 | 30.324 | 0.464 | 0.433–0.490 |
+| CPU seconds | 24.048 | 46.902 | 0.513 | 0.513–0.541 |
+| Peak bytes | 276,303,872 | 382,070,784 | 0.723 | 0.576–0.730 |
+
+Each edited run matched all 396 reported identities and outcomes. Eight
+selected edits independently compiled and ran the 118-case xUnit suite
+(three kills, five survivors). The raw incremental report also contains 56
+build failures and 332 edits marked not run. Each pair logged nine responses
+from a single SDK client and zero reused test outcomes. The full fresh
+controls still contain one test-host crash and one timeout. This result
+does not establish clean performance or general equivalence.
+
+The [single pair retaining baseline and switched analyzers](https://github.com/RuiCostafrg/rmut/actions/runs/50638765405)
+matched the raw and reported incremental outcomes of all six diagnostic
+pairs. Its ratios were 0.636 elapsed, 0.686 CPU and 0.856 peak memory.
+The baseline build alone took 8.987 seconds. The diagnostic filters remove
+14 warnings in the local baseline, so keep the two configurations separate.

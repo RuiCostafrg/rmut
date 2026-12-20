@@ -4,8 +4,9 @@
 import argparse
 import json
 import math
-from statistics import median
+from collections import Counter
 from pathlib import Path
+from statistics import median
 
 from run import GATES, TOOLS, summarize, write_json
 
@@ -130,6 +131,16 @@ def aggregate(root):
         "errors": errors,
         "warmup_pairs": len(pairs) - len(measured),
         "measured_pairs": len(measured),
+        # Inventories are identical across accepted pairs. Count each edit
+        # once and expose unfinished controls alongside the projected report.
+        "outcomes_per_run": None if errors else {
+            stage: {
+                "reported": dict(Counter(reference_outcomes["rmut", stage].values())),
+                "raw_rmut": dict(Counter(reference_outcomes["raw", stage].values()))
+                            if ("raw", stage) in reference_outcomes else None,
+            }
+            for stage in ("seed", "measured", "fresh")
+        },
         "performance": None if errors else summarize(measured),
         "bottlenecks": bottlenecks(measured) if not errors and all(
             "request_costs" in p["rmut"] for p in measured) else None,

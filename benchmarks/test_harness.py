@@ -763,6 +763,8 @@ class ShardedBenchmarkTests(unittest.TestCase):
             self.assertEqual(summary["measured_pairs"], 5)
             self.assertEqual(summary["performance"]["elapsed_seconds"]["verdict"], "pass")
 
+            self.assertEqual(summary["outcomes_per_run"]["measured"],
+                             {"reported": {"killed": 1}, "raw_rmut": {"killed": 1}})
             costs = summary["bottlenecks"]
             self.assertEqual(costs["by_median_seconds"], ["baseline request", "batch request"])
             self.assertEqual(costs["requests"]["batch request"]["median_seconds"], 4)
@@ -789,6 +791,7 @@ class ShardedBenchmarkTests(unittest.TestCase):
             summary = aggregate(root)
             self.assertFalse(summary["equivalent"])
             self.assertIsNone(summary["performance"])
+            self.assertIsNone(summary["outcomes_per_run"])
             self.assertIn("reported outcomes changed", summary["errors"][0])
 
             pair["rmut"]["fresh"] = report
