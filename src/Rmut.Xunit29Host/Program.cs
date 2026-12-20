@@ -25,7 +25,20 @@ sink.Done.Wait();
 if (sink.Error || !sink.Finished)
     return 2;
 
-File.WriteAllText(args[1], JsonSerializer.Serialize(sink.Results));
+// This process emits one fixed schema and exits. Avoid constructing a
+// reflection-based serializer contract for every isolated mutant.
+using var report = File.Create(args[1]);
+using var writer = new Utf8JsonWriter(report);
+writer.WriteStartArray();
+foreach (var row in sink.Results)
+{
+    writer.WriteStartObject();
+    writer.WriteString(nameof(Row.Display), row.Display);
+    writer.WriteString(nameof(Row.Method), row.Method);
+    writer.WriteBoolean(nameof(Row.Passed), row.Passed);
+    writer.WriteEndObject();
+}
+writer.WriteEndArray();
 return 0;
 
 sealed class RunnerOptions : ITestFrameworkDiscoveryOptions, ITestFrameworkExecutionOptions

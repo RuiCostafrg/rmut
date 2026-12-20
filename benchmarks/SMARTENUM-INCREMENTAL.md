@@ -1323,3 +1323,26 @@ With both warning flags set, `measure_incremental=true` now repeats the
 diagnostic across six jobs. The aggregate labels this configuration
 `diagnostic_warning_trial` and checks that only the measured edited route
 reported both omissions. Keep this evidence separate from standard builds.
+
+[Repeated warning diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/50623050475)
+on `8fdd30a` matched all 396 reported edits and stable raw Rmut outcomes
+across one warmup and five measured pairs. The local aggregate reproduced
+the hosted verdict. CPU and memory passed in every pair. Elapsed was
+inconclusive. Three pairs needed to save 1.261, 0.206 and 0.005 seconds.
+
+| Metric | Ratio of medians | Measured pair range |
+| --- | ---: | ---: |
+| Elapsed | 0.5002 | 0.425–0.541 |
+| CPU seconds | 0.541 | 0.521–0.584 |
+| Peak memory | 0.685 | 0.594–0.725 |
+
+The worst pair spent 7.482 seconds in baseline setup, build and testing,
+3.163 in four xUnit batches, 2.804 in eight independent classifications,
+1.540 in switched preparation and 0.931 in final cache validation.
+
+The next trial writes xUnit results directly with Utf8JsonWriter in each
+fresh process and splits dependency roots into immediate children for
+two-worker verification. All files are still hashed in both passes and
+the parent consumes the digests in serial traversal order. On local ARM64
+all 14 launches returned the same 118 passing tests. The direct writer
+was faster in four of six post-warmup comparisons.

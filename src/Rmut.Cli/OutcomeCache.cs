@@ -340,6 +340,21 @@ internal sealed class OutcomeCache
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
 
+        void AddDirectoryHeader(DirectoryInfo directory, string name, MemoryStream? buffer)
+        {
+            if (directory.LinkTarget is not null)
+                throw new IOException("Linked directory in outcome inputs.");
+            void Field(string value)
+            {
+                if (buffer is null) Add(value);
+                else buffer.Write(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
+            }
+            Field("directory");
+            Field(name);
+            if (!OperatingSystem.IsWindows())
+                Field(((int)File.GetUnixFileMode(directory.FullName)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+        }
+
         void AddTree(string name, string file, bool workspace = false, MemoryStream? buffer = null)
         {
             void Append(byte[] bytes)
@@ -352,12 +367,7 @@ internal sealed class OutcomeCache
             if (Directory.Exists(file))
             {
                 var directory = new DirectoryInfo(file);
-                if (directory.LinkTarget is not null)
-                    throw new IOException("Linked directory in outcome inputs.");
-                Field("directory");
-                Field(name);
-                if (!OperatingSystem.IsWindows())
-                    Field(((int)File.GetUnixFileMode(file)).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                AddDirectoryHeader(directory, name, buffer);
                 foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(entry => entry.Name, StringComparer.Ordinal))
                     AddTree(child.Name, child.FullName, workspace, buffer);
                 Field("end");
@@ -405,20 +415,40 @@ internal sealed class OutcomeCache
         var ordered = dependencies.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         if (replace.HasValue && (parallelDependencies ?? Environment.GetEnvironmentVariable("RMUT_PARALLEL_DIGESTS") == "1"))
         {
-            // Buffer only the 32-byte field digests. Each worker owns a tree,
-            // and the parent feeds the original byte sequence to the final hash.
-            var trees = new MemoryStream[ordered.Length];
+            // Split large SDK roots into immediate children so a single
+            // worker does not own the entire SDK. Commit the field digests in
+            // serial traversal order, regardless of completion order.
+            var entries = new List<(string Name, string Path, MemoryStream Buffer)>();
+            var trees = new List<MemoryStream>();
+            void QueueTree(string name, string path)
+            {
+                var buffer = new MemoryStream();
+                entries.Add((name, path, buffer));
+                trees.Add(buffer);
+            }
+            foreach (var dependency in ordered)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (!Directory.Exists(dependency))
+                {
+                    QueueTree(dependency, dependency);
+                    continue;
+                }
+                var header = new MemoryStream();
+                trees.Add(header);
+                var directory = new DirectoryInfo(dependency);
+                AddDirectoryHeader(directory, dependency, header);
+                foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(entry => entry.Name, StringComparer.Ordinal))
+                    QueueTree(child.Name, child.FullName);
+                var footer = new MemoryStream();
+                footer.Write(SHA256.HashData("end"u8));
+                trees.Add(footer);
+            }
             try
             {
-                Parallel.For(0, ordered.Length, new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = 2,
-                    CancellationToken = cancellation
-                }, i =>
-                {
-                    var buffer = trees[i] = new MemoryStream();
-                    AddTree(ordered[i], ordered[i], buffer: buffer);
-                });
+                Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(entries, loadBalance: true),
+                    new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellation },
+                    entry => AddTree(entry.Name, entry.Path, buffer: entry.Buffer));
             }
             catch (AggregateException ex) when (ex.Flatten().InnerExceptions.All(e =>
                 Unavailable(e) || e is OperationCanceledException))

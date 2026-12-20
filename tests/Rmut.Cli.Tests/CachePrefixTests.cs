@@ -27,6 +27,9 @@ public sealed class CachePrefixTests
             var dotnet = FileAt(OperatingSystem.IsWindows() ? "sdk/dotnet.exe" : "sdk/dotnet");
             foreach (var name in new[] { "host", "shared", "packs" }) temp.CreateSubdirectory("sdk/" + name);
             var sdk = temp.CreateSubdirectory("sdk/sdk/10/Sdks").FullName;
+            var nested = FileAt("sdk/sdk/10/Sdks/Example/targets/build.targets", "original");
+            FileAt("sdk/sdk/10/Compiler.dll", "compiler");
+            FileAt("sdk/sdk/10/z/ü.cs", "unicode");
             var assets = FileAt("input/obj/assets.json", """
                 {"project":{"restore":{"projectPath":"Tests.csproj"}},"packageFolders":{},
                  "libraries":{"Subject":{"type":"project","path":"Subject.csproj"}},
@@ -101,6 +104,10 @@ public sealed class CachePrefixTests
             var passes = audit.ParallelDependencyPasses;
             Assert.True(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
             Assert.Equal(passes + 1, audit.ParallelDependencyPasses);
+            File.WriteAllText(nested, "modified");
+            Assert.False(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
+            File.WriteAllText(nested, "original");
+            Assert.True(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
             File.WriteAllText(dotnet, "other SDK");
             Assert.False(audit.ReusedOutcomesStillValid(default, parallelDependencies: true));
             File.Delete(dotnet);
