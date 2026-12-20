@@ -6,6 +6,23 @@ namespace Rmut.Cli.Tests;
 public sealed class BaselineEvaluationTests
 {
     [Fact]
+    public void BuildProfileExcludesNestedTargetsAndProjectMessages()
+    {
+        var rows = EvaluationSession.BaselineTasks("""
+            Target Performance Summary:
+              2000 ms  Csc  2 calls
+            Task Performance Summary:
+              5000 ms  MSBuild  12 calls
+               314 ms  RestoreTask  1 calls
+              1000 ms  Csc  2 calls
+                99 ms  Copy  0 calls
+
+              9999 ms  Csc  2 calls
+            """);
+        Assert.Equal(["Baseline task RestoreTask: 1 calls, 314 ms.", "Baseline task Csc: 2 calls, 1000 ms."], rows);
+    }
+
+    [Fact]
     public async Task SwitchedReplayPublishesOnlyWhenTheProductionReferenceIsUnchanged()
     {
         if (!OperatingSystem.IsLinux()) return;

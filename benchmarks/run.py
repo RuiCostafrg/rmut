@@ -583,6 +583,18 @@ def verify_baseline_seed(log, scoped):
     return scoped
 
 
+def baseline_tasks(log):
+    tasks = {}
+    for name, count, milliseconds in re.findall(
+            r"^Baseline task (\w+): (\d+) calls, (\d+) ms\.$", log, re.M):
+        if name in tasks or not int(count):
+            raise ValueError(f"Invalid baseline task count for {name}")
+        tasks[name] = {"calls": int(count), "elapsed_ms": int(milliseconds)}
+    if tasks.get("Csc", {}).get("calls") != 2 or tasks.get("RestoreTask", {}).get("calls") != 1:
+        raise ValueError("Missing baseline compiler or restore profile")
+    return dict(sorted(tasks.items(), key=lambda item: -item[1]["elapsed_ms"]))
+
+
 def verify_concurrent_audit(log, expected):
     windows = {}
     for name in ("concurrent tests and audit", "accepted concurrent audit"):
@@ -861,6 +873,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["isolated_xunit_runs"] = verify_xunit_inventory(log, spec["require_xunit_inventory"], spec["expected_xunit_runs"])
                 if scoped and spec.get("require_captured_snapshot"):
                     result["request_costs"] = request_costs(log, result["elapsed_seconds"])
+                    if ENV.get("RMUT_PROFILE_BUILD") == "1":
+                        result["baseline_tasks"] = baseline_tasks(log)
                     result["persistent_compilations"] = verify_snapshot_route(
                         log, spec.get("expected_downstream_replays", 0),
                         spec.get("expected_local_reference_matches", 0) if ENV.get("RMUT_LOCAL_COMPILER") == "1" else 0)

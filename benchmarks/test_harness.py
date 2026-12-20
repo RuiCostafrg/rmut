@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -277,6 +277,15 @@ class SnapshotRouteTests(unittest.TestCase):
         candidate["classification_audit"]["probe_seconds"] = 2
         with self.assertRaises(ValueError):
             compiler_budget(pair)
+
+    def test_baseline_profile_requires_two_compiles_and_restore(self):
+        compiler = "Baseline task Csc: 2 calls, 800 ms.\n"
+        restore = "Baseline task RestoreTask: 1 calls, 320 ms.\n"
+        log = restore + compiler
+        self.assertEqual(list(baseline_tasks(log)), ["Csc", "RestoreTask"])
+        for bad in (compiler, restore, log + compiler, log.replace("2 calls", "1 calls")):
+            with self.assertRaises(ValueError):
+                baseline_tasks(bad)
 
     def test_concurrent_audit_requires_one_verified_load(self):
         combined = "Incremental phase concurrent tests and audit: 1 calls, 1.500 elapsed seconds.\n"

@@ -1115,3 +1115,29 @@ unchanged build evaluation and reconstructed fingerprint allow adoption.
 The final dependency check still runs. Seed and fresh controls stay serial.
 The pair's `concurrent_audit` records the combined interval and the remaining
 post-test validation time. Both are nested within the baseline request.
+
+### Private baseline task profile
+
+For an incremental diagnostic run, `memory_profile=true` also requests
+MSBuild's performance summary. The pair stores task counts and milliseconds
+in `rmut.baseline_tasks`, sorted by elapsed time. Expect two Csc invocations
+and one restore. Task durations are nested within the baseline build and
+must not be added to the total. Keep profiling off for acceptance runs.
+
+A Linux ARM64 SDK 10.0.404 local probe rebuilt SmartEnum.UnitTests four
+times in the same directory with one MSBuild node, no restore and build
+servers disabled. The two middle builds removed only the known Sonar
+binary after checking its SHA-256 before CoreCompile in both projects.
+The first and last builds kept every analyzer.
+
+| Build order | Csc total (s) | MSBuild elapsed (s) | Warnings |
+| --- | ---: | ---: | ---: |
+| Full | 14.993 | 27.56 | 14 |
+| Without Sonar | 8.356 | 19.50 | 0 |
+| Without Sonar | 7.981 | 18.95 | 0 |
+| Full | 15.498 | 23.60 | 14 |
+
+All four builds produced byte-identical production and test DLLs and PDBs.
+The warning difference rules out claiming equivalent diagnostics. The
+installed baseline retains the analyzer. The local timing excludes restore
+and uses a different compiler lifetime from the hosted benchmark.

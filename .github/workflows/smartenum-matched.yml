@@ -131,6 +131,7 @@ jobs:
           RMUT_COMPILER_AUDIT: ${{ inputs.compiler_audit && '1' || '0' }}
           RMUT_LOCAL_COMPILER: ${{ (inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_COMPACT_INCREMENTAL_BUILD: ${{ inputs.compact_build && '1' || '0' }}
+          RMUT_PROFILE_BUILD: ${{ inputs.memory_profile && '1' || '0' }}
           MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |
           if [[ "$RMUT_OVERLAP_AUDIT" == 1 && "$RMUT_CLASSIFICATION_AUDIT" != 1 ]]; then

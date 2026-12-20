@@ -64,8 +64,31 @@ internal sealed class EvaluationSession : IAsyncDisposable
         phaseTimings[phase] = (prior.Count + count, prior.Elapsed + Stopwatch.GetElapsedTime(started));
     }
 
+    private IEnumerable<string> baselineTasks = [];
+
+    internal static IEnumerable<string> BaselineTasks(string output)
+    {
+        // MSBuild includes nested tasks and targets. Only report leaf task totals.
+        var tasks = false;
+        foreach (var line in output.Split('\n'))
+        {
+            if (line.Trim() == "Task Performance Summary:")
+            {
+                tasks = true;
+                continue;
+            }
+            if (!tasks) continue;
+            if (string.IsNullOrWhiteSpace(line)) yield break;
+            var parts = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (parts is [var ms, "ms", "Csc" or "RestoreTask" or "PackTask" or "ResolveAssemblyReference" or "Copy", var calls, "calls"]
+                && uint.TryParse(ms, out _) && uint.TryParse(calls, out var count) && count > 0)
+                yield return $"Baseline task {parts[2]}: {calls} calls, {ms} ms.";
+        }
+    }
+
     public IEnumerable<string> PhaseTimings => phaseTimings.Select(entry =>
         FormattableString.Invariant($"Incremental phase {entry.Key}: {entry.Value.Count} calls, {entry.Value.Elapsed.TotalSeconds:F3} elapsed seconds."))
+        .Concat(baselineTasks)
         .Concat(freshCompilerServer?.EmissionMetrics() ?? []);
 
     private readonly List<string> originals = [];
@@ -1304,7 +1327,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
+        var profile = compactPhase == "baseline" && changedSources is not null &&
+            Environment.GetEnvironmentVariable("RMUT_PROFILE_BUILD") == "1";
+        if (profile)
+            arguments = [.. arguments, "-clp:PerformanceSummary", "--tl:off"];
         var build = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment, arguments);
+        if (profile && build.ExitCode == 0)
+            baselineTasks = BaselineTasks(build.Output).ToArray();
         if (build.TimedOut)
             return new RunResult(Outcome.TimedOut, "Build timed out.");
         return build.ExitCode == 0 ? new RunResult(Outcome.Passed) : new RunResult(Outcome.BuildFailed, build.Diagnostics);
