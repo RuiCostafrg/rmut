@@ -78,6 +78,15 @@ internal static class NativeRunner
 
     private static string Digest(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
+    internal static string? ProbeKey(SourceFile file, string content, string selector)
+    {
+        const string marker = "RMUT_BLOCK_<selector>";
+        if (selector.Length == 0 || file.Content.Contains(selector, StringComparison.Ordinal) ||
+            content.Contains(marker, StringComparison.Ordinal))
+            return null;
+        return $"strict {Digest(file.Path)} {Digest(content.Replace(selector, marker, StringComparison.Ordinal))}";
+    }
+
     internal static string BuildEvidence(RunResult result, bool built)
     {
         if (result.Outcome == Outcome.BuildFailed)
@@ -109,6 +118,7 @@ internal static class NativeRunner
             var audit = Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1";
             var reuseBuilds = audit && Environment.GetEnvironmentVariable("RMUT_TRUST_MESSAGE_EDITS") == "1";
             var reuseErrors = reuseBuilds && Environment.GetEnvironmentVariable("RMUT_TRUST_REJECTIONS") == "1";
+            var reuseProbes = reuseErrors && Environment.GetEnvironmentVariable("RMUT_TRUST_PROBES") == "1";
             IReadOnlyList<SourceFile> inventory = [];
             string? probeSelector = null;
             var loggedClientFailure = false;
@@ -224,7 +234,12 @@ internal static class NativeRunner
                         var previousPipe = session.BlockProbeCompilerPipe;
                         var priorFreshPipe = session.FreshCompilerPipe;
                         var probeStarted = Stopwatch.GetTimestamp();
-                        var probeResult = await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
+                        var probeKey = reuseProbes && probeSelector is not null
+                            ? ProbeKey(inventory[probe.Index], probe.Content, probeSelector) : null;
+                        var cachedProbe = probeKey is not null && session.UsedCapturedDiscovery
+                            ? session.OutcomeCache?.ReuseCompilation(inventory[probe.Index], probeKey,
+                                compileOnly: true, downstream: false, allowErrors: true) : null;
+                        var probeResult = cachedProbe ?? await session.CompileBlockProbeAsync(probe.Index, probe.Content, cancellation);
                         var probeElapsed = Stopwatch.GetElapsedTime(probeStarted);
                         session.RecordPhase("block probe", probeStarted);
                         if (audit && probeSelector is { Length: > 0 })
@@ -232,6 +247,12 @@ internal static class NativeRunner
                             var file = inventory[probe.Index];
                             var normalized = probe.Content.Replace(probeSelector, "RMUT_BLOCK_<selector>", StringComparison.Ordinal);
                             var status = BuildEvidence(probeResult, false);
+                            if (cachedProbe is not null)
+                                log($"Reused {probeKey} {status}");
+                            else if (probeKey is not null && probeResult.Outcome == Outcome.Passed)
+                                session.OutcomeCache?.RememberCompilation(probeKey);
+                            else if (probeKey is not null)
+                                session.OutcomeCache?.RememberRejection(probeKey, file, probeResult);
                             log($"Probe evidence {Digest(file.Path)} {Digest(normalized)} {status} {probeElapsed.TotalMilliseconds.ToString("F3", System.Globalization.CultureInfo.InvariantCulture)}");
                         }
                         if (previousPipe is null && session.BlockProbeCompilerPipe is { } pipe)

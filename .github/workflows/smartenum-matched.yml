@@ -21,6 +21,9 @@ on:
       empty_body_rejection:
         type: boolean
         default: false
+      trust_probes:
+        type: boolean
+        default: false
       trust_rejections:
         type: boolean
         default: false
@@ -117,6 +120,7 @@ jobs:
           RMUT_MEMORY_EDITS: ${{ inputs.memory_edits && '1' || '0' }}
           RMUT_INCREMENTAL_EMIT: ${{ (inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_EMPTY_BODY_REJECTION: ${{ inputs.empty_body_rejection && '1' || '0' }}
+          RMUT_TRUST_PROBES: ${{ inputs.trust_probes && '1' || '0' }}
           RMUT_TRUST_REJECTIONS: ${{ inputs.trust_rejections && '1' || '0' }}
           RMUT_TRUST_MESSAGE_EDITS: ${{ inputs.trust_message_edits && '1' || '0' }}
           RMUT_CLASSIFICATION_AUDIT: ${{ (inputs.classification_audit || inputs.trust_message_edits) && '1' || '0' }}
@@ -125,6 +129,10 @@ jobs:
           RMUT_COMPACT_INCREMENTAL_BUILD: ${{ inputs.compact_build && '1' || '0' }}
           MEMORY_PROFILE: ${{ inputs.memory_profile }}
         run: |
+          if [[ "$RMUT_TRUST_PROBES" == 1 && "$RMUT_TRUST_REJECTIONS" != 1 ]]; then
+            echo "Strict probe reuse requires the trusted rejection trial."
+            exit 1
+          fi
           if [[ "$RMUT_TRUST_REJECTIONS" == 1 && ( "$RMUT_TRUST_MESSAGE_EDITS" != 1 || "$RMUT_EMPTY_BODY_REJECTION" == 1 ) ]]; then
             echo "Rejection reuse requires trusted message edits with early rejection disabled."
             exit 1

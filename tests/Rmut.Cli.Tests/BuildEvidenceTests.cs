@@ -6,6 +6,20 @@ namespace Rmut.Cli.Tests;
 public sealed class BuildEvidenceTests
 {
     [Fact]
+    public void StrictProbeKeyNormalizesOnlyTheGeneratedSelector()
+    {
+        var file = new SourceFile("A.cs", "original", false);
+        var key = NativeRunner.ProbeKey(file, "choose(ONE)", "ONE");
+        Assert.NotNull(key);
+        Assert.StartsWith("strict ", key);
+        Assert.Equal(key, NativeRunner.ProbeKey(file, "choose(TWO)", "TWO"));
+        Assert.NotEqual(key, NativeRunner.ProbeKey(file, "different(TWO)", "TWO"));
+        Assert.NotEqual(key, NativeRunner.ProbeKey(file with { Path = "B.cs" }, "choose(ONE)", "ONE"));
+        Assert.Null(NativeRunner.ProbeKey(file, "choose(original)", "original"));
+        Assert.Null(NativeRunner.ProbeKey(file, "RMUT_BLOCK_<selector>", "ONE"));
+    }
+
+    [Fact]
     public void DifferentiatesTimeoutDuringBuildFromTimeoutInTests()
     {
         Assert.Equal("unknown", NativeRunner.BuildEvidence(new(Outcome.TimedOut), false));

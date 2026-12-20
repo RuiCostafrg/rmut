@@ -22,7 +22,7 @@ class ClassificationAuditTests(unittest.TestCase):
 
     def test_only_unchanged_files_contribute_to_projected_savings(self):
         self.assertEqual(compare_builds(self.seed, self.current, "Message.cs"),
-                         dict(reused_compilations=0, reused_rejections=0, compiled_edit_seconds=0.1, rejected_edit_seconds=0.02,
+                         dict(reused_probes=0, reused_compilations=0, reused_rejections=0, compiled_edit_seconds=0.1, rejected_edit_seconds=0.02,
                               compiled_probe_seconds=0, rejected_probe_seconds=0.045,
                               unchanged_probes=1, rejected_probes=1, probe_seconds=0.045,
                               unchanged_edits=2, rejected=1, selected_edits=1,
@@ -72,3 +72,15 @@ class ClassificationAuditTests(unittest.TestCase):
                             (self.seed, self.current.replace(",CS0177", ""))):
             with self.assertRaises(ValueError):
                 compare_builds(seed, edited, "Message.cs", fresh)
+
+    def test_strict_hits_require_unique_matching_fresh_evidence(self):
+        hit = f"Reused compilation {self.stable} {'E'*64}"
+        marker = f"Reused strict {self.stable} {'8'*64} CS0019,CS0173"
+        edited = self.current.replace(self.edits.splitlines()[0], hit) + marker + "\n"
+        self.assertEqual(compare_builds(self.seed, edited, "Message.cs", self.current)["reused_probes"], 1)
+        for bad in (edited + marker, edited.replace(marker, marker.replace(",CS0173", ""))):
+            with self.assertRaises(ValueError):
+                compare_builds(self.seed, bad, "Message.cs", self.current)
+        for fresh in (self.current.replace(self.probe, ""), self.current.replace(",CS0173", "")):
+            with self.assertRaises(ValueError):
+                compare_builds(self.seed, edited, "Message.cs", fresh)

@@ -522,7 +522,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         initializeFreshBuild = false;
         var started = Stopwatch.GetTimestamp();
-        if (forProbe && captureCompileOnly && TryUseBaselineSeed(cancellation))
+        // An entirely cached probe set leaves the first isolated edit
+        // responsible for moving the validated baseline into the fresh workspace.
+        if (captureCompileOnly && (forProbe || (changedSources is not null &&
+            Environment.GetEnvironmentVariable("RMUT_TRUST_PROBES") == "1")) && TryUseBaselineSeed(cancellation))
         {
             RecordPhase("baseline seed reuse", started);
             if (Environment.GetEnvironmentVariable("RMUT_LOCAL_COMPILER") == "1")

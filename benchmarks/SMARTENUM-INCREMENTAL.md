@@ -1064,3 +1064,20 @@ and fresh compiler error sets, including the nine cases with both CS0161
 and CS0177. The expected live compiler workload is 38 production requests
 and nine downstream builds. This is diagnostic only and unsuitable for
 projects whose analyzers or generators can react to the literal change.
+
+### Strict probe trial
+
+Add `trust_probes=true` to the trusted rejection experiment. A separate
+key identifies each strict compilation by source path and complete
+instrumented content, normalizing the per-run selector. A collision with
+authored selector text or the normalization marker disables reuse.
+This additionally assumes the random selector spelling cannot influence
+analyzer or generator behavior. Keep the experiment opt-in.
+
+The harness requires all 19 records to agree with the independent seed
+and fresh builds, including ten successes and nine sets of C# errors.
+The first live classification takes ownership of the validated baseline
+snapshot when no probe needs a compiler. The installed run must still
+perform eight selected classifications, 11 downstream-sensitive repairs
+and nine downstream builds. Reused probes are excluded from live compiler
+counts but their lookup time remains in the process-tree measurement.

@@ -42,10 +42,18 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
         raise ValueError("Expected only a case change in exception message text")
     hits = [line for line in edited_log.splitlines() if line.startswith("Reused compilation ")]
     errors = [line for line in edited_log.splitlines() if line.startswith("Reused rejection ")]
+    reused_probes = [line for line in edited_log.splitlines() if line.startswith("Reused strict ")]
     if fresh_log is not None:
-        fresh_files, fresh, _ = inventory(fresh_log)
+        fresh_files, fresh, fresh_probes = inventory(fresh_log)
         if fresh_files != after or not hits:
             raise ValueError("Missing unchanged compilation hits or different fresh inputs")
+        if reused_probes:
+            expected = {f"Reused strict {path} {digest} {status}"
+                        for (path, digest), (status, _) in probes.items()}
+            if (len(reused_probes) != len(expected) or set(reused_probes) != expected
+                    or probes.keys() != fresh_probes.keys()
+                    or any(fresh_probes[key][0] != status for key, (status, _) in probes.items())):
+                raise ValueError("Reused strict probes differ from independent builds")
         for line in hits:
             key = tuple(line.split()[2:])
             if (len(key) != 2 or key[0] == changed or key in current
@@ -60,7 +68,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
                     or seed.get(key, (None,))[0] != parts[4] or fresh.get(key, (None,))[0] != parts[4]):
                 raise ValueError("Reused rejection differs from independent builds")
             current[key] = (parts[4], 0)
-    elif hits or errors:
+    elif hits or errors or reused_probes:
         raise ValueError("Unexpected compilation reuse")
     eligible = {key: value for key, value in current.items() if key[0] != changed}
     if not eligible or not eligible.keys() <= seed.keys():
@@ -77,7 +85,8 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
     def seconds(rows, rejected):
         return round(sum(ms for status, ms in rows.values() if (status != "compiled") == rejected) / 1000, 4)
 
-    return {"reused_compilations": len(hits), "reused_rejections": len(errors),
+    return {"reused_probes": len(reused_probes),
+            "reused_compilations": len(hits), "reused_rejections": len(errors),
             "compiled_edit_seconds": seconds(eligible, False),
             "rejected_edit_seconds": seconds(eligible, True),
             "compiled_probe_seconds": seconds(probes, False),

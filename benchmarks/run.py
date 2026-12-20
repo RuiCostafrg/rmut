@@ -326,6 +326,8 @@ def run_tool(tool, args, spec, run_dir):
                     audit = compare_builds((seed_dir / "tool.log").read_text(),
                                            (run_dir / "tool.log").read_text(), changed[0],
                                            (control_dir / "tool.log").read_text() if trusted else None)
+                    if audit["reused_probes"] != (19 if ENV.get("RMUT_TRUST_PROBES") == "1" else 0):
+                        raise ValueError("Unexpected strict probe reuse count")
                     if audit["reused_rejections"] != (56 if ENV.get("RMUT_TRUST_REJECTIONS") == "1" else 0):
                         raise ValueError("Unexpected rejected compilation reuse count")
                     if audit["reused_compilations"] != (166 if trusted else 0):
@@ -695,7 +697,7 @@ def verify_downstream_analyzers(log, expected):
     return expected
 
 
-def verify_memory_edits(log, production, downstream, body_rejections=0):
+def verify_memory_edits(log, production, downstream, body_rejections=0, cached_probes=False):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
         if len(counts) != 1:
@@ -707,7 +709,8 @@ def verify_memory_edits(log, production, downstream, body_rejections=0):
     phases = []
     for line in log.splitlines():
         if re.match(r"^(Block probe|Mixed block probe|Isolated pattern probe|Mixed binary probe) .*\]:", line):
-            phases.append("probe")
+            if not cached_probes:
+                phases.append("probe")
         elif line.startswith("Fresh compile-only classification "):
             phases.append("disk" if "changed reference" in line else "ordinary")
     expected = sum(a == b and a != "disk" for a, b in zip(phases, phases[1:]))
@@ -802,6 +805,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                cached_probes = scoped and ENV.get("RMUT_TRUST_PROBES") == "1"
+                if log.count("Reused strict ") != (19 if cached_probes else 0):
+                    raise ValueError("Incomplete or unexpected strict probe reuse")
                 reused_errors = 56 if scoped and ENV.get("RMUT_TRUST_REJECTIONS") == "1" else 0
                 if log.count("Reused rejection ") != reused_errors:
                     raise ValueError("Incomplete or unexpected rejection reuse")
@@ -845,6 +851,9 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     if ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         emissions = spec["expected_incremental_emissions"] - reused if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
                         rejections = spec["expected_incremental_rejections"] - reused_errors if emissions else 0
+                        if cached_probes:
+                            emissions -= 10
+                            rejections -= 9
                         result["local_compilations"] = verify_local_compiler(
                             log, result["persistent_compilations"], emissions, rejections)
                         body_rejections = 36 if ENV.get("RMUT_EMPTY_BODY_REJECTION") == "1" else 0
@@ -874,7 +883,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                             result["compiler_client_seconds"] = compiler_client_seconds(
                                 log, result["persistent_compilations"])
                             result["memory_edits"] = verify_memory_edits(
-                                log, spec["expected_production_compiles"] - reused - reused_errors, spec["expected_downstream_replays"], body_rejections)
+                                log, spec["expected_production_compiles"] - reused - reused_errors - (19 if cached_probes else 0),
+                                spec["expected_downstream_replays"], body_rejections, cached_probes)
                         if ENV.get("RMUT_COMPILER_AUDIT") == "1":
                             result["compiler_audit"] = verify_compiler_audit(log, spec["expected_production_compiles"])
                     else:
