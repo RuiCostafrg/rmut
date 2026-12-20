@@ -185,8 +185,8 @@ jobs:
             echo "Empty-body checks require the incremental memory-edits experiment."
             exit 1
           fi
-          if [[ "$RMUT_CLASSIFICATION_AUDIT" == 1 && ( "$PAIR" != 0 || "$WORKLOAD" != smart-enum-matched-incremental || "$RMUT_MEMORY_EDITS" != 1 ) ]]; then
-            echo "Classification audit requires a single incremental memory-edits comparison."
+          if [[ "$RMUT_CLASSIFICATION_AUDIT" == 1 && ( ( "$PAIR" != 0 && "$RMUT_STAGE_SELECTED" != 1 ) || "$WORKLOAD" != smart-enum-matched-incremental || "$RMUT_MEMORY_EDITS" != 1 ) ]]; then
+            echo "Repeated classification audits require staged incremental execution."
             exit 1
           fi
           parent="/sys/fs/cgroup/rmut-matched-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"

@@ -1186,9 +1186,10 @@ def main():
     if ENV.get("RMUT_WARM_SELECTED") == "1":
         if (ENV.get("RMUT_TRUST_PROJECT_BUILDS") != "1" or ENV.get("RMUT_MEMORY_EDITS") != "1"
                 or ENV.get("RMUT_LOCAL_COMPILER") == "1" or ENV.get("RMUT_INCREMENTAL_EMIT") == "1"
-                or args.measure or args.pair_index is not None or args.scenario != "incremental"
+                or args.measure or args.scenario != "incremental"
+                or (args.pair_index is not None and ENV.get("RMUT_STAGE_SELECTED") != "1")
                 or args.workload != "smart-enum-matched-incremental"):
-            parser.error("Warm selected builds require a standalone incremental project reuse comparison")
+            parser.error("Warm selected builds require incremental project reuse and staging for repeated pairs")
     elif ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_INCREMENTAL_EMIT") != "1":
         parser.error("In-memory edits require incremental emission")
     if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" and (
@@ -1256,6 +1257,8 @@ def main():
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
         "memory_profile": args.memory_profile,
+        "experiment_flags": {key: value for key, value in ENV.items() if key.startswith("RMUT_")
+                             and value in ("0", "1")},
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
         "parallel_digests": ENV.get("RMUT_PARALLEL_DIGESTS") == "1",

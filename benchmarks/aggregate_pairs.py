@@ -4,11 +4,33 @@
 import argparse
 import json
 import math
+from statistics import median
 from pathlib import Path
 
 from run import GATES, TOOLS, summarize, write_json
 
 PAIR_COUNT = 6
+
+
+def bottlenecks(pairs):
+    """Rank disjoint request times and show the savings needed on the slowest pair."""
+    budgets = [p["rmut"]["elapsed_seconds"] - GATES["elapsed_seconds"] * p["stryker"]["elapsed_seconds"]
+               for p in pairs]
+    requests = [p["rmut"]["request_costs"]["requests"] for p in pairs]
+    costs = {}
+    for phase in sorted(set().union(*requests)):
+        times = [r.get(phase, {}).get("elapsed_seconds", 0) for r in requests]
+        costs[phase] = {
+            "median_seconds": median(times),
+            "median_share": median(t / p["rmut"]["elapsed_seconds"] for t, p in zip(times, pairs)),
+            "max_seconds": max(times),
+        }
+    return {
+        "worst_elapsed_gap_seconds": max(0, max(budgets)),
+        "elapsed_gap_seconds_by_pair": {str(p["index"]): max(0, b) for p, b in zip(pairs, budgets)},
+        "by_median_seconds": sorted(costs, key=lambda k: -costs[k]["median_seconds"]),
+        "requests": costs,
+    }
 
 
 def aggregate(root):
@@ -37,6 +59,25 @@ def aggregate(root):
                 "spec", "source_sha256", "tool_payload_sha256", "dotnet_environment",
             )}
             identity["edited_sha256"] = edited_hash
+            if environment.get("memory_profile"):
+                raise ValueError("profiled pairs cannot establish performance")
+            identity["flags"] = environment.get("experiment_flags", {})
+            identity["runtime"] = environment.get("dotnet_runtime_overrides", {})
+            identity["staged"] = environment.get("stage_selected", False)
+            if identity["staged"] != (identity["flags"].get("RMUT_STAGE_SELECTED") == "1"):
+                raise ValueError("inconsistent staging configuration")
+            if identity["staged"]:
+                sample = pair["rmut"]
+                if (any(identity["flags"].get("RMUT_" + flag) != "1" for flag in (
+                        "WARM_SELECTED", "MEMORY_EDITS", "CLASSIFICATION_AUDIT", "TRUST_MESSAGE_EDITS",
+                        "TRUST_REJECTIONS", "TRUST_PROBES", "TRUST_PROJECT_BUILDS"))
+                        or sample["classifications_before_batches"] != [8] * 4
+                        or sample["persistent_compilations"] != 8 or sample["isolated_xunit_runs"] != 8
+                        or sample["classification_audit"]["reused_projects"] != 11
+                        or sample["selected_server"]["shutdown_seconds"] < 0
+                        or any(sample["selected_raw_differential"].values())
+                        or pair["reused_outcomes"] != {"rmut": 0, "stryker": 0}):
+                    raise ValueError("incomplete staged compilation or control evidence")
             if reference_environment is not None and identity != reference_environment:
                 raise ValueError("source, tool payload or execution configuration differs")
             if not pair["equivalent"] or any(pair["differential"].values()) or any(pair["fresh_control_differential"].values()):
@@ -51,24 +92,36 @@ def aggregate(root):
                     raise ValueError(f"{tool} has incomplete cgroup metrics")
                 for stage, report in (("measured", result), ("seed", result["seed"]), ("fresh", result["fresh"])):
                     rows = {tuple(row["identity"]): row["outcome"] for row in report["mutants"]}
-                    if len(rows) != environment["spec"]["expected_edits"]:
+                    if len(report["mutants"]) != len(rows) or len(rows) != environment["spec"]["expected_edits"]:
                         raise ValueError(f"{tool} {stage} has an incomplete edit inventory")
                     outcomes[tool, stage] = rows
+                    if identity["staged"] and tool == "rmut":
+                        raw = report["raw_mutants"]
+                        raw_rows = {tuple(row["identity"]): row["outcome"] for row in raw}
+                        if len(raw) != len(rows) or raw_rows.keys() != rows.keys():
+                            raise ValueError(f"{stage} has an incomplete raw inventory")
+                        outcomes["raw", stage] = raw_rows
+            for stage in ("seed", "measured", "fresh"):
+                if outcomes["rmut", stage] != outcomes["stryker", stage]:
+                    raise ValueError(f"{stage} reported outcomes changed between tools")
             if reference_outcomes is not None and outcomes != reference_outcomes:
                 raise ValueError("reported outcomes changed across pairs")
             reference_environment = identity
             reference_outcomes = outcomes
             pairs.append(pair)
-        except (OSError, ValueError, TypeError, KeyError) as error:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             errors.append(f"Pair {index}: {error}")
 
     measured = [pair for pair in pairs if not pair["warmup"]]
     return {
         "equivalent": not errors,
+        "experiment_flags": reference_environment["flags"] if reference_environment else None,
         "errors": errors,
         "warmup_pairs": len(pairs) - len(measured),
         "measured_pairs": len(measured),
         "performance": None if errors else summarize(measured),
+        "bottlenecks": bottlenecks(measured) if not errors and all(
+            "request_costs" in p["rmut"] for p in measured) else None,
         "outcome_agreement_by_pair": [
             {"pair": pair["index"], "warmup": pair["warmup"], **pair["outcome_agreement"]} for pair in pairs
         ],

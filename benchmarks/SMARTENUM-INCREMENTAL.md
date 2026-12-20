@@ -1242,3 +1242,25 @@ and feed them to SHA-256 in the original sorted order. Read every file on
 both passes. Missing or changed dependencies still invalidate reuse.
 The harness checks for exactly two passes and records final validation time
 in `rmut.parallel_digests`. No test outcomes may be reused.
+
+[Serial verification](https://github.com/RuiCostafrg/rmut/actions/runs/50608677529)
+and [parallel verification](https://github.com/RuiCostafrg/rmut/actions/runs/50608901889)
+each matched all 396 reported edits, with three kills and five survivors
+among the eight selected edits. Neither reused test outcomes. These were
+individual unprofiled comparisons on different runners.
+
+| Verification | Elapsed ratio | CPU ratio | Peak memory ratio | Seconds over elapsed budget |
+| --- | ---: | ---: | ---: | ---: |
+| Serial | 0.582 | 0.683 | 0.852 | 2.138 |
+| Parallel | 0.598 | 0.672 | 0.785 | 2.391 |
+
+Both missed elapsed, and serial also missed memory. The parallel run spent
+5.673 of 14.563 seconds on its baseline build and 0.762 on final verification.
+Even eliminating the final check would leave a substantial elapsed gap.
+
+For repeated staged comparisons set `measure_incremental=true` and leave
+profiling off. The aggregate checks one warmup and five alternating measured
+pairs for stable inputs, configuration, raw Rmut outcomes and reported parity.
+The summary ranks top-level requests by median seconds and records the
+elapsed savings needed per measured pair. Nested phases such as the build
+are already included in their parent request.

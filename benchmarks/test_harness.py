@@ -709,12 +709,18 @@ class ShardedBenchmarkTests(unittest.TestCase):
                     "scenario": "incremental", "workload": "smart-enum-matched-incremental",
                     "cgroup": "/test", "affinity": [0, 1], "spec": {"expected_edits": 1},
                     "source_sha256": "source", "tool_payload_sha256": {},
-                    "dotnet_environment": {},
+                    "dotnet_environment": {}, "stage_selected": True,
+                    "experiment_flags": dict.fromkeys((
+                        "RMUT_STAGE_SELECTED", "RMUT_WARM_SELECTED", "RMUT_MEMORY_EDITS",
+                        "RMUT_CLASSIFICATION_AUDIT", "RMUT_TRUST_MESSAGE_EDITS",
+                        "RMUT_TRUST_REJECTIONS", "RMUT_TRUST_PROBES", "RMUT_TRUST_PROJECT_BUILDS"), "1"),
                 }
                 (directory / "environment.json").write_text(json.dumps(environment))
                 (directory / "edited-source.json").write_text('{"sha256":"edited"}')
                 report = {"mutants": [{"identity": ["A.cs", 0, "x", "y"], "outcome": "killed"}]}
+                report["raw_mutants"] = report["mutants"]
                 pair = {
+                    "reused_outcomes": {"rmut": 0, "stryker": 0},
                     "index": index, "warmup": index == 1, "equivalent": True,
                     "order": ["stryker", "rmut"] if index % 2 else ["rmut", "stryker"],
                     "differential": {}, "fresh_control_differential": {},
@@ -723,6 +729,11 @@ class ShardedBenchmarkTests(unittest.TestCase):
                 for tool, cost in (("stryker", 100), ("rmut", 40)):
                     pair[tool] = {**report, **dict.fromkeys(GATES, cost), "seed": report,
                                   "fresh": report, "selected_control_differential": {}}
+                pair["rmut"]["request_costs"] = {"requests": {
+                    "baseline request": {"elapsed_seconds": 20}, "batch request": {"elapsed_seconds": index}}}
+                pair["rmut"].update(classifications_before_batches=[8] * 4, persistent_compilations=8,
+                                    isolated_xunit_runs=8, classification_audit={"reused_projects": 11},
+                                    selected_server={"shutdown_seconds": 0.1}, selected_raw_differential={})
                 pair_file = pair_dir / "pair.json"
                 pair_file.write_text(json.dumps(pair))
             summary = aggregate(root)
@@ -730,7 +741,28 @@ class ShardedBenchmarkTests(unittest.TestCase):
             self.assertEqual(summary["measured_pairs"], 5)
             self.assertEqual(summary["performance"]["elapsed_seconds"]["verdict"], "pass")
 
-            pair["rmut"]["fresh"] = {"mutants": [{**report["mutants"][0], "outcome": "survived"}]}
+            costs = summary["bottlenecks"]
+            self.assertEqual(costs["by_median_seconds"], ["baseline request", "batch request"])
+            self.assertEqual(costs["requests"]["batch request"]["median_seconds"], 4)
+            self.assertEqual(costs["requests"]["baseline request"]["median_share"], 0.5)
+            self.assertEqual(costs["worst_elapsed_gap_seconds"], 0)
+
+            for change in ({"memory_profile": True}, {"stage_selected": False},
+                           {"experiment_flags": {**environment["experiment_flags"], "RMUT_PARALLEL_DIGESTS": "1"}},
+                           {"dotnet_runtime_overrides": {"DOTNET_PROCESSOR_COUNT": "4"}}):
+                with self.subTest(change=change):
+                    (directory / "environment.json").write_text(json.dumps({**environment, **change}))
+                    self.assertIsNone(aggregate(root)["performance"])
+            (directory / "environment.json").write_text(json.dumps(environment))
+            for change in ({"persistent_compilations": 7}, {"isolated_xunit_runs": 7},
+                           {"raw_mutants": []}, {"raw_mutants": report["mutants"] * 2},
+                           {"raw_mutants": [{**report["mutants"][0], "outcome": "survived"}]},
+                           {"selected_raw_differential": {"outcome_mismatches": [1]}}):
+                with self.subTest(change=change):
+                    pair_file.write_text(json.dumps({**pair, "rmut": {**pair["rmut"], **change}}))
+                    self.assertIsNone(aggregate(root)["performance"])
+
+            pair["rmut"]["fresh"] = {**report, "mutants": [{**report["mutants"][0], "outcome": "survived"}]}
             pair_file.write_text(json.dumps(pair))
             summary = aggregate(root)
             self.assertFalse(summary["equivalent"])
