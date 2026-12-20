@@ -375,6 +375,19 @@ Incremental phase persistent compiler client: 3 calls, 2.500 elapsed seconds.
         client = ["dotnet", "exec", "Rmut.Cli.dll"]
         profile = {"intervals": [build, window(13, client)]}
         self.assertEqual(verify_selected_server(log, 8, profile)["sampled_server_pid"], 13)
+        staged = (log + "Released selected compiler before mutant tests.\n" +
+                  "Switched batch completed with 2 workers.\n" * 4 +
+                  "Incremental phase selected compiler shutdown: 1 calls, 0.121 elapsed seconds.\n")
+        hosts = [{"pid": i, "command": ["dotnet", "exec", "--depsfile"]} for i in range(8)]
+        windows = [build, window(13, client)] + [{"processes": hosts[i:i+2]} for i in range(0, 8, 2)]
+        proof = verify_selected_server(staged, 8, {"intervals": windows}, staged=True)
+        self.assertEqual(proof["sampled_mutant_hosts"], 8)
+        self.assertEqual(selected_batch_positions(staged, 8, staged=True), [8] * 4)
+        for incomplete in (windows[:-1], windows + [{"processes": [hosts[0], build["processes"][0]]}]):
+            with self.assertRaises(ValueError):
+                verify_selected_server(staged, 8, {"intervals": incomplete}, staged=True)
+        with self.assertRaises(ValueError):
+            verify_selected_server(log, 8, profile, staged=True)
         for bad in (log.replace("7 calls", "6 calls"), log.replace("reference.", "reference!", 1),
                     log + "Incremental phase pre-control compiler shutdown: 1 calls, 0.020 elapsed seconds."):
             with self.assertRaises(ValueError):

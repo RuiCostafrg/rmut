@@ -273,11 +273,17 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    internal async Task ReleaseClientAsync()
     {
         client?.Dispose();
-        // An MSBuild fallback can start the pipe again during a local trial.
+        client = null;
         await ShutdownAsync();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        // An MSBuild fallback can start the pipe again during a local trial.
+        await ReleaseClientAsync();
     }
 
     internal async Task ShutdownAsync()

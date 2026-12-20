@@ -449,7 +449,7 @@ def verify_warm_compiler(log):
     return transferred[0]
 
 
-def verify_selected_server(log, calls, profile=None):
+def verify_selected_server(log, calls, profile=None, *, staged=False):
     pipe = verify_warm_compiler(log)
     if (calls != 8 or "Incremental phase pre-control compiler shutdown:" in log
             or "Incremental production emissions:" in log
@@ -460,8 +460,17 @@ def verify_selected_server(log, calls, profile=None):
         if re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M) != [str(count)]:
             raise ValueError(f"Unexpected {phase} count")
     result = {"pipe": pipe, "request_seconds": compiler_client_seconds(log, calls)}
+    marker = "Released selected compiler before mutant tests."
+    timings = re.findall(r"^Incremental phase selected compiler shutdown: 1 calls, (\d+\.\d+) elapsed seconds\.$", log, re.M)
+    if len(timings) != int(staged) or log.splitlines().count(marker) != int(staged):
+        raise ValueError("Missing or unexpected selected compiler shutdown")
+    if staged:
+        before, _, after = log.partition(marker)
+        if "Switched batch completed" in before or "Fresh compile-only classification" in after:
+            raise ValueError("Expected the compiler to stop between classification and testing")
+        result["shutdown_seconds"] = float(timings[0])
     if profile is not None:
-        build, client = set(), set()
+        build, client, mutants = set(), set(), set()
         for row in profile["intervals"]:
             commands = [p["command"] for p in row["processes"]]
             servers = {p["pid"] for p in row["processes"]
@@ -470,6 +479,15 @@ def verify_selected_server(log, calls, profile=None):
                 build.update(servers)
             if ["dotnet", "exec", "Rmut.Cli.dll"] in commands:
                 client.update(servers)
+            if staged and client:
+                hosts = {p["pid"] for p in row["processes"] if p["command"] == ["dotnet", "exec", "--depsfile"]}
+                if hosts and (servers or ["dotnet", "exec", "Rmut.Cli.dll"] in commands):
+                    raise ValueError("Compiler overlapped a staged mutant test")
+                mutants.update(hosts)
+        if staged:
+            if len(mutants) != calls:
+                raise ValueError("Incomplete staged testhost samples")
+            result["sampled_mutant_hosts"] = len(mutants)
         if len(build) != 1 or client != build:
             raise ValueError("Missing or restarted private build server during classification")
         result["sampled_server_pid"] = next(iter(build))
@@ -574,7 +592,7 @@ def verify_build_pgo(log, scoped, env, *, replay=False):
     return expected
 
 
-def selected_batch_positions(log, expected_edits):
+def selected_batch_positions(log, expected_edits, *, staged=False):
     # The pinned SmartEnum selection needs one isolated compile per edit.
     # Strict block probes are separate from these ordinary classifications.
     classified = 0
@@ -584,7 +602,8 @@ def selected_batch_positions(log, expected_edits):
             classified += 1
         elif line == "Switched batch completed with 2 workers.":
             positions.append(classified)
-    if positions != list(range(2, expected_edits + 1, 2)):
+    expected = [expected_edits] * (expected_edits // 2) if staged else list(range(2, expected_edits + 1, 2))
+    if positions != expected:
         raise ValueError("Selected batches did not precede unrelated classifications")
     return positions
 
@@ -921,10 +940,12 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     if ENV.get("RMUT_WARM_SELECTED") == "1":
                         profile = (json.loads((directory / "process-intervals.json").read_text())
                                    if getattr(args, "memory_profile", False) else None)
-                        result["selected_server"] = verify_selected_server(log, result["persistent_compilations"], profile)
+                        staged = ENV.get("RMUT_STAGE_SELECTED") == "1"
+                        result["selected_server"] = verify_selected_server(
+                            log, result["persistent_compilations"], profile, staged=staged)
                         result["prefix_rejection"] = verify_prefix_rejection(log)
                         result["direct_xunit_control"] = verify_direct_xunit_control(log)
-                        result["classifications_before_batches"] = selected_batch_positions(log, spec["expected_xunit_runs"])
+                        result["classifications_before_batches"] = selected_batch_positions(log, spec["expected_xunit_runs"], staged=staged)
                     elif ENV.get("RMUT_LOCAL_COMPILER") == "1":
                         emissions = spec["expected_incremental_emissions"] - reused if ENV.get("RMUT_INCREMENTAL_EMIT") == "1" else 0
                         rejections = spec["expected_incremental_rejections"] - reused_errors if emissions else 0
@@ -1224,6 +1245,7 @@ def main():
         "memory_profile": args.memory_profile,
         "compiler_audit": ENV.get("RMUT_COMPILER_AUDIT") == "1",
         "incremental_emit": ENV.get("RMUT_INCREMENTAL_EMIT") == "1",
+        "stage_selected": ENV.get("RMUT_STAGE_SELECTED") == "1",
         "warm_selected": ENV.get("RMUT_WARM_SELECTED") == "1",
         "memory_edits": ENV.get("RMUT_MEMORY_EDITS") == "1" and ENV.get("RMUT_WARM_SELECTED") != "1",
         "cgroup": str(args.cgroup) if args.cgroup is not None else None,

@@ -96,6 +96,7 @@ enum Request<'a> {
         files: Vec<InstrumentedSource>,
         first_mutant: Option<&'a str>,
     },
+    ReleaseCompiler,
     EvaluateSwitched {
         ids: Vec<&'a str>,
     },
@@ -550,6 +551,35 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     if selected_first {
         order.sort_by_key(|&index| !sources.paths[index].selected);
     }
+    // Keep individual compiler decisions, including rejections, in exactly
+    // the same order as the later test batches. Never share a test process.
+    let staged = selected_first
+        && first_mutant.is_none()
+        && std::env::var("RMUT_STAGE_SELECTED").as_deref() == Ok("1")
+        && std::env::var("RMUT_WARM_SELECTED").as_deref() == Ok("1");
+    let mut checks = std::collections::VecDeque::new();
+    if staged {
+        for &index in &order {
+            let source = &sources.paths[index];
+            if !source.selected {
+                break;
+            }
+            for mutant in &candidates[index].mutations {
+                if mutant.needs_isolated_compile() {
+                    let result: RunResult = host.call(Request::Evaluate {
+                        index,
+                        mutated_source: mutant.apply(&source.content),
+                        compile_only: true,
+                        check_downstream: false,
+                    })?;
+                    checks.push_back((&mutant.id, result));
+                }
+            }
+        }
+        if !checks.is_empty() {
+            host.send(Request::ReleaseCompiler)?;
+        }
+    }
     let mut mutants = order
         .into_iter()
         .flat_map(|index| {
@@ -586,12 +616,22 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         let mut rejected = Vec::new();
         for &(index, source, mutant) in batch.iter().flatten() {
             if switched && source.selected && mutant.needs_isolated_compile() {
-                let check: RunResult = host.call(Request::Evaluate {
-                    index,
-                    mutated_source: mutant.apply(&source.content),
-                    compile_only: true,
-                    check_downstream: false,
-                })?;
+                let check: RunResult = if staged {
+                    let Some((id, result)) = checks.pop_front() else {
+                        return Err("Missing staged compiler result".into());
+                    };
+                    if id != &mutant.id {
+                        return Err("Staged compiler result out of order".into());
+                    }
+                    result
+                } else {
+                    host.call(Request::Evaluate {
+                        index,
+                        mutated_source: mutant.apply(&source.content),
+                        compile_only: true,
+                        check_downstream: false,
+                    })?
+                };
                 if !matches!(check.outcome, Outcome::Passed) {
                     rejected.push((&mutant.id, check));
                 }

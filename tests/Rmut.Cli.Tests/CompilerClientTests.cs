@@ -585,11 +585,19 @@ public sealed class CompilerClientTests
                     Assert.DoesNotContain("CS0161", result.Diagnostics);
             }
             Assert.Null(server.ClientFailure);
+            if (!localHost)
+            {
+                await server.ReleaseClientAsync();
+                File.Delete(Path.Combine(directory, "Example.dll"));
+                var restarted = await server.ClassifyAsync(directory, timeout, default, arguments, false);
+                Assert.Equal(0, restarted.ExitCode);
+                Assert.True(File.Exists(Path.Combine(directory, "Example.dll")));
+            }
             var failure = await server.ClassifyAsync(Path.Combine(directory, "missing-workspace"), timeout,
                 CancellationToken.None, arguments, rejectFrameworkTypeConflicts: false);
             Assert.Equal(-1, failure.ExitCode);
             Assert.Contains("DirectoryNotFoundException", failure.Error);
-            Assert.Equal(3, server.ClientResponses);
+            Assert.Equal(localHost ? 3 : 4, server.ClientResponses);
         }
         finally
         {

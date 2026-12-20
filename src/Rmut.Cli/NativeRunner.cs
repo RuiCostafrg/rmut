@@ -20,6 +20,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(Baseline), "baseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
+    [JsonDerivedType(typeof(ReleaseCompiler), "releaseCompiler")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(CompileBlockProbe), "compileBlockProbe")]
@@ -30,6 +31,7 @@ internal static class NativeRunner
     private sealed record Baseline : Request;
     private sealed record Sources : Request;
     private sealed record Prepare(InstrumentedFile[] Files, string? FirstMutant) : Request;
+    private sealed record ReleaseCompiler : Request;
     private sealed record EvaluateSwitched(string[] Ids) : Request;
     private sealed record CompileBlockProbe(int Index, string Content) : Request;
     private sealed record Evaluate(int Index, string MutatedSource, bool CompileOnly, bool CheckDownstream) : Request;
@@ -214,6 +216,10 @@ internal static class NativeRunner
                             Ready = prepared.Build != SwitchedBuild.Unavailable,
                             prepared.FirstResult
                         });
+                        break;
+                    case ReleaseCompiler:
+                        if (await session.ReleaseSelectedCompilerAsync())
+                            log("Released selected compiler before mutant tests.");
                         break;
                     case EvaluateSwitched evaluation when evaluation.Ids is { Length: > 0 } &&
                         evaluation.Ids.Length <= session.SwitchedWorkers &&

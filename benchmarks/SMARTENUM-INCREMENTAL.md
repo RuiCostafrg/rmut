@@ -1189,3 +1189,31 @@ responses, seven verified resets after the initial copy and the same
 private server PID sampled during the build and client phases. The pipe
 name alone cannot establish that the process survived. Process-tree
 accounting includes the server throughout the test batches and shutdown.
+
+### Separate selected compilation from test execution
+
+Both diagnostic pairs matched all 396 reported outcomes and the previous
+raw incremental Rmut results. The eight changed-file edits each compiled
+independently and ran the complete 118-case xUnit suite with three kills
+and five survivors. Each of the 11 reused project builds matched its
+independent seed and fresh controls. Neither pair reused test outcomes.
+
+| Single pair | Elapsed ratio | CPU seconds ratio | Peak memory ratio |
+| --- | ---: | ---: | ---: |
+| [Project reuse with local compiler](https://github.com/RuiCostafrg/rmut/actions/runs/50586131479) | 0.645 | 0.697 | 0.652 |
+| [Warm SDK compiler with profiling](https://github.com/RuiCostafrg/rmut/actions/runs/50586584599) | 0.620 | 0.728 | 0.892 |
+
+The first pair missed elapsed by 3.917 seconds. The second missed elapsed
+by 2.202 seconds and memory by 40.64 MB. Different runners and profiling
+prevent attributing the difference to the compiler alone. The warm server
+(PID 37117) persisted through eight requests taking 0.872 seconds in total.
+The highest memory sample included both the compiler and its client
+alongside two xUnit hosts. The cgroup peak was 392,396,800 bytes.
+
+Add `stage_selected=true` to the warm server profile to run all isolated
+selected compilations first. Rust consumes each result by mutant ID in
+original order, retaining failed builds and excluding them from test
+execution. The CLI closes the client and shuts down the private server
+before the first mutant batch. Later fallback requests can restart it.
+The profile requires eight distinct mutant host PIDs and rejects sampled
+compiler overlap. Check the cgroup peak separately.

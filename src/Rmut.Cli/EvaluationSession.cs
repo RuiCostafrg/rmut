@@ -1111,6 +1111,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    internal async Task<bool> ReleaseSelectedCompilerAsync()
+    {
+        if (freshCompilerServer is not { LocalHost: false, ClientResponses: > 0 } server ||
+            server != seedServer || !ReusedClassificationSeed)
+            return false;
+        var started = Stopwatch.GetTimestamp();
+        await server.ReleaseClientAsync();
+        RecordPhase("selected compiler shutdown", started);
+        return true;
+    }
+
     private async Task StopCompilerServerAsync()
     {
         if (compilerServer is not { } server)
