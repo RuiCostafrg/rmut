@@ -161,6 +161,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
 
+    internal bool VerifiedWarningPlans { get; private set; }
+
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
     {
         var setupStarted = Stopwatch.GetTimestamp();
@@ -181,6 +183,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var build = await BuildAsync(privateProject, cancellation, server: compilerServer,
             rejectFrameworkTypeConflicts: seedCapture is not null, compactPhase: "baseline",
             mode: compilerServer is null ? BaselineBuildMode.Default : baselineBuild, capture: compilerReplay ?? seedCapture);
+        if (build.Outcome == Outcome.Passed && seedCapture is { TrimWarnings: true })
+        {
+            VerifiedWarningPlans = seedCapture.VerifyWarningPlans(compilerServer!);
+            if (!VerifiedWarningPlans)
+                build = new RunResult(Outcome.BuildFailed, "Private baseline analyzer plans could not be verified.");
+        }
         RecordPhase("baseline build", buildStarted);
         if (build.Outcome == Outcome.Passed && compilerServer is not null)
             UsedBaselineBuildMode = baselineBuild;
@@ -476,7 +484,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 FreshBuildSnapshot.UnsupportedInputs(root, project, testProject) is not null ||
                 FreshBuildSnapshot.UnsupportedInputs(baselineWorkspace.Root, production, privateTest) is not null)
                 return null;
-            return CompilerReplay.CaptureFreshBuild(production, privateTest);
+            return CompilerReplay.CaptureFreshBuild(production, privateTest,
+                trimWarnings: changedSources.Count == 1 && OutcomeCache?.SeedInventory is { Length: 64 } &&
+                    Environment.GetEnvironmentVariable("RMUT_STAGE_SELECTED") == "1" &&
+                    Environment.GetEnvironmentVariable("RMUT_TRIM_BASELINE_WARNINGS") == "1");
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {

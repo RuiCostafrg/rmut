@@ -8,11 +8,19 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_warning_plans, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_baseline_warning_trial_is_exclusive_to_the_edited_run(self):
+        marker = "Verified pinned warning analyzer omission in both private baseline projects.\n"
+        self.assertTrue(verify_warning_plans(marker, True))
+        self.assertFalse(verify_warning_plans("", False))
+        for log, expected in ((marker, False), ("", True), (marker * 2, True)):
+            with self.assertRaises(ValueError):
+                verify_warning_plans(log, expected)
+
     def test_compiler_shutdown_requires_a_separate_switched_control(self):
         marker = "Private build compiler stopped before switched control.\n"
         control = "Isolated xUnit control matched 118 project tests.\n"

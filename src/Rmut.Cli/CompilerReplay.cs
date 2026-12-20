@@ -13,7 +13,7 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string testAssembly;
     private readonly string projectContents;
 
-    private CompilerReplay(string project, string framework, string testAssembly, string? freshTestProject = null)
+    private CompilerReplay(string project, string framework, string testAssembly, string? freshTestProject = null, bool trimWarnings = false)
     {
         this.project = project;
         this.framework = framework;
@@ -55,6 +55,31 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Lines", "@(ReferencePathWithRefAssemblies->'%(FullPath)')"),
                     new XAttribute("Overwrite", "true"))));
             FreshTestProject = freshTestProject;
+            TrimWarnings = trimWarnings;
+            if (trimWarnings)
+            {
+                var filter = XElement.Parse($"""
+                    <Target Name="RmutCheckWarningAnalyzer" BeforeTargets="CoreCompile"
+                            Condition="('$(MSBuildProjectFullPath)' == '$(RmutCaptureProject)' Or '$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)') And ('$(MSBuildWarningsAsErrors)' == '' Or '$(MSBuildWarningsAsErrors)' == ';NU1605')">
+                      <ItemGroup>
+                        <RmutCandidate Include="@(Analyzer)" Condition="'%(Filename)%(Extension)' == 'SonarAnalyzer.CSharp.dll'" />
+                      </ItemGroup>
+                      <GetFileHash Files="@(RmutCandidate)" Algorithm="SHA256">
+                        <Output TaskParameter="Items" ItemName="RmutChecked" />
+                      </GetFileHash>
+                      <ItemGroup>
+                        <RmutOmitted Include="@(RmutChecked)" Condition="'%(RmutChecked.FileHash)' == '{ClassificationAnalyzers.SonarHash}'" />
+                        <Analyzer Remove="@(RmutOmitted)" />
+                      </ItemGroup>
+                    </Target>
+                    """);
+                foreach (var (property, path) in new[] { ("RmutCaptureProject", PlanPath), ("RmutCaptureTestProject", TestPlanPath) })
+                    filter.Add(new XElement("WriteLinesToFile",
+                        new XAttribute("Condition", $"'$(MSBuildProjectFullPath)' == '$({property})'"),
+                        new XAttribute("File", path + ".omitted"),
+                        new XAttribute("Lines", "@(RmutOmitted->'%(FullPath)')")));
+                target.Add(filter);
+            }
         }
         try
         {
@@ -64,6 +89,36 @@ internal sealed class CompilerReplay : IDisposable
         {
             capture.Delete(recursive: true);
             throw;
+        }
+    }
+
+    internal bool TrimWarnings { get; }
+
+    internal bool VerifyWarningPlans(CompilerServer server)
+    {
+        try
+        {
+            // Recover both original compiler plans before allowing a test or a replay.
+            // Any ambiguity discards the entire private build.
+            foreach (var (plan, directory) in new[] { (PlanPath, Path.GetDirectoryName(project)!),
+                         (TestPlanPath, Path.GetDirectoryName(FreshTestProject!)!) })
+            {
+                if (File.ReadAllLines(plan + ".omitted") is not [var path] || !Path.IsPathFullyQualified(path))
+                    return false;
+                var args = File.ReadAllLines(plan);
+                string[] full = [.. args, "/analyzer:" + path];
+                var filtered = plan == PlanPath
+                    ? ClassificationAnalyzers.Select(directory, full, server.IsSdkAnalyzer)
+                    : ClassificationAnalyzers.SelectDownstream(directory, full, server.IsSdkAnalyzer);
+                if (!filtered.SequenceEqual(args))
+                    return false;
+                File.WriteAllLines(plan, full);
+            }
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
         }
     }
 
@@ -97,7 +152,8 @@ internal sealed class CompilerReplay : IDisposable
         $"-p:RmutCaptureDiscovery={DiscoveryPath}",
         .. (FreshTestProject is { } test ? new[] { $"-p:RmutCaptureTestProject={test}" } : [])];
 
-    public static CompilerReplay CaptureFreshBuild(string project, string testProject) => new(project, "", "", testProject);
+    public static CompilerReplay CaptureFreshBuild(string project, string testProject, bool trimWarnings = false) =>
+        new(project, "", "", testProject, trimWarnings);
 
     public async Task<FreshCompilation?> ReadFreshCompilationAsync(CompilerServer server, string intermediate,
         CancellationToken cancellation)

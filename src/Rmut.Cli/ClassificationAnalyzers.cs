@@ -2,12 +2,12 @@ using System.Security.Cryptography;
 
 namespace Rmut.Cli;
 
-// Compile-only replay. Original and switched builds retain every analyzer.
+// Compile-only replay and the opt-in private baseline experiment.
 internal static class ClassificationAnalyzers
 {
     // SonarAnalyzer.CSharp 10.36.0.15337: 474 C# descriptors, no default
     // errors, generators or suppressors. Unknown binaries must run normally.
-    private const string SonarHash = "29D70EB7715C7F13F86F9A0C5E9215A0F104E4AD41B3E4CE6BF278260B2D13BB";
+    internal const string SonarHash = "29D70EB7715C7F13F86F9A0C5E9215A0F104E4AD41B3E4CE6BF278260B2D13BB";
 
     internal static string[] Select(string directory, string[] arguments, Func<string, bool> sdkAnalyzer) =>
         Select(directory, arguments, sdkAnalyzer, IsVerifiedBinary);

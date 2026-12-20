@@ -6,6 +6,34 @@ namespace Rmut.Cli.Tests;
 public sealed class ClassificationAnalyzerTests
 {
     [Fact]
+    public async Task PrivateBaselineRejectsMissingDuplicateOrUnverifiedOmissions()
+    {
+        var root = Directory.CreateTempSubdirectory("rmut-private-analyzer-");
+        try
+        {
+            var project = Path.Combine(root.FullName, "App.csproj");
+            File.WriteAllText(project, "<Project />");
+            using var capture = CompilerReplay.CaptureFreshBuild(project,
+                Path.Combine(root.FullName, "Tests.csproj"), trimWarnings: true);
+            var plan = capture.CaptureArguments.Single(arg => arg.StartsWith("-p:RmutCapturePath=")).Split('=', 2)[1];
+            var binary = Path.Combine(root.FullName, "SonarAnalyzer.CSharp.dll");
+            File.WriteAllText(binary, "different binary");
+            File.WriteAllLines(plan, ["/warnaserror-"]);
+            await using var server = new CompilerServer(Path.Combine(root.FullName, "sdk", "Roslyn", "bincore", "VBCSCompiler.dll"));
+            Assert.False(capture.VerifyWarningPlans(server));
+            File.WriteAllLines(plan + ".omitted", [binary, binary]);
+            Assert.False(capture.VerifyWarningPlans(server));
+            File.WriteAllLines(plan + ".omitted", [binary]);
+            Assert.False(capture.VerifyWarningPlans(server));
+            Assert.Equal(new[] { "/warnaserror-" }, File.ReadAllLines(plan));
+        }
+        finally
+        {
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public void OnlyVerifiedWarningAnalyzerCanBeOmitted()
     {
         var root = Directory.CreateTempSubdirectory("rmut-analyzers-");

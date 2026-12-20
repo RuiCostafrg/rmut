@@ -1264,3 +1264,21 @@ pairs for stable inputs, configuration, raw Rmut outcomes and reported parity.
 The summary ranks top-level requests by median seconds and records the
 elapsed savings needed per measured pair. Nested phases such as the build
 are already included in their parent request.
+
+### Private baseline warning experiment
+
+Use `trim_baseline_warnings=true` only with a standalone staged comparison.
+This is a diagnostic trial. It intentionally changes warning output and is
+excluded from repeated acceptance runs. Seed and fresh controls run with
+the original analyzers. The private edited baseline can omit only the
+pinned SonarAnalyzer.CSharp binary. Before testing, recover both original
+compiler plans and check the analyzer binaries, compiler flags and analyzer
+configs. Missing evidence or an unsupported plan forces a clean retry.
+The switched executable still uses the original production analyzer list.
+
+On local ARM64 the ordinary build emitted 14 Sonar warnings. The trial
+removed those warnings and produced byte-identical production and test DLLs
+and PDBs. Promoting S3993 to an error in the captured test plan correctly
+invalidated the trial. A separate four-build ABBA experiment delaying JIT
+optimization retained all warnings but did not consistently improve elapsed
+time, so the trial retains the existing JIT settings.

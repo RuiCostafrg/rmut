@@ -569,6 +569,13 @@ def verify_switched_replay(log, scoped):
     return scoped
 
 
+def verify_warning_plans(log, expected):
+    marker = "Verified pinned warning analyzer omission in both private baseline projects."
+    if log.splitlines().count(marker) != int(expected):
+        raise ValueError("Unexpected baseline analyzer configuration")
+    return expected
+
+
 def verify_private_heaps(log, scoped, env, *, replay=False):
     overrides = any(prefix + "GCHeapHardLimit" + heap + unit in env
                     for prefix in ("DOTNET_", "COMPlus_")
@@ -895,6 +902,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                result["trimmed_baseline_warnings"] = verify_warning_plans(
+                    log, scoped and ENV.get("RMUT_TRIM_BASELINE_WARNINGS") == "1")
                 result["parallel_digests"] = verify_dependency_passes(log, scoped and ENV.get("RMUT_PARALLEL_DIGESTS") == "1")
                 result["concurrent_audit"] = verify_concurrent_audit(log, scoped and ENV.get("RMUT_OVERLAP_AUDIT") == "1")
                 cached_probes = scoped and ENV.get("RMUT_TRUST_PROBES") == "1"
