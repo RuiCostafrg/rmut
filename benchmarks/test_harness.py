@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
@@ -277,6 +277,21 @@ class SnapshotRouteTests(unittest.TestCase):
         candidate["classification_audit"]["probe_seconds"] = 2
         with self.assertRaises(ValueError):
             compiler_budget(pair)
+
+    def test_concurrent_audit_requires_one_verified_load(self):
+        combined = "Incremental phase concurrent tests and audit: 1 calls, 1.500 elapsed seconds.\n"
+        accepted = "Incremental phase accepted concurrent audit: 1 calls, 0.020 elapsed seconds.\n"
+        proof = "Classification seed fingerprint reconstructed.\n"
+        log = combined + accepted + proof
+        self.assertEqual(verify_concurrent_audit(log, True),
+                         {"combined_seconds": 1.5, "post_test_validation_seconds": .02})
+        self.assertIsNone(verify_concurrent_audit("", False))
+        for marker in (combined, accepted, proof):
+            for bad in (log.replace(marker, ""), log + marker):
+                with self.assertRaises(ValueError):
+                    verify_concurrent_audit(bad, True)
+        with self.assertRaises(ValueError):
+            verify_concurrent_audit(log, False)
 
     def test_cache_recheck_is_separate_from_baseline_and_nested_validation(self):
         log = """Incremental phase baseline request: 1 calls, 3.000 elapsed seconds.

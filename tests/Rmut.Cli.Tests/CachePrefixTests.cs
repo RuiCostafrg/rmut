@@ -44,6 +44,12 @@ public sealed class CachePrefixTests
                 return cache;
             }
 
+            var clone = evaluation with { Discovery = evaluation.Discovery with { Sources = new string[0] } };
+            Assert.True(EvaluationSession.SameEvaluation(evaluation, clone));
+            Assert.False(EvaluationSession.SameEvaluation(evaluation, clone with { Test = production }));
+            Assert.False(EvaluationSession.SameEvaluation(evaluation, clone with
+                { Discovery = clone.Discovery with { Sources = ["new.cs"] } }));
+
             var seed = await Load();
             var report = new RunReport(new(Outcome.Passed), []);
             seed.ProjectInventory = new string('A', 64);
@@ -63,6 +69,7 @@ public sealed class CachePrefixTests
             File.WriteAllText(source, "edited");
             var audit = await Load("Subject.cs");
             Assert.True(audit.AuditInputsMatched);
+            Assert.False(audit.IndependentLoad().AuditInputsMatched);
             Assert.False(audit.InputsVerified);
             Assert.Null(audit.Find("edit"));
             Assert.Null(audit.ReuseCompilation(unselected, "successful", true, false, true));

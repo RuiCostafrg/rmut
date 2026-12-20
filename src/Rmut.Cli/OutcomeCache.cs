@@ -105,6 +105,9 @@ internal sealed class OutcomeCache
         this.execution = execution;
     }
 
+    // A speculative load must never publish hits into the active session.
+    internal OutcomeCache IndependentLoad() => new(path, manifestPath, root, project, testProject, execution);
+
     public static OutcomeCache? Open(OutcomeCacheOptions? options, string root, string project, string testProject, string execution)
     {
         if (options is null)

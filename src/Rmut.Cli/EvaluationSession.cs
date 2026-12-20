@@ -19,7 +19,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string project;
     private Workspace? outcomeInputs;
     private readonly HashSet<string>? changedSources;
-    public OutcomeCache? OutcomeCache { get; }
+    public OutcomeCache? OutcomeCache { get; private set; }
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
@@ -190,6 +190,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await SaveBaselineSeedAsync(seedCapture, compilerServer, cancellation);
 
         RecordPhase("baseline snapshot", snapshotStarted);
+        OutcomeCache? speculative = null;
+        CompilerReplay.Evaluation? speculativeInputs = null;
         var testStarted = Stopwatch.GetTimestamp();
         var memoryTrial = Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1";
         if (memoryTrial && useXunit29 && seedCapture is not null && baselineSeed is not null &&
@@ -204,7 +206,26 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 try
                 {
                     using var attempt = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
-                    baselineSuite = await Xunit29Launcher.TryBaselineAsync(attempt.Map(evaluated.Test), hash, timeout, cancellation);
+                    var assembly = attempt.Map(evaluated.Test);
+                    if (changedSources is { Count: 1 } && outcomeInputs is not null &&
+                        Environment.GetEnvironmentVariable("RMUT_OVERLAP_AUDIT") == "1" &&
+                        Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1")
+                    {
+                        // Only the copied test workspace is writable by the direct launcher.
+                        // Join both tasks before disposing it or attempting project fallback.
+                        speculative = OutcomeCache.IndependentLoad();
+                        speculativeInputs = evaluated;
+                        var started = Stopwatch.GetTimestamp();
+                        var tests = Xunit29Launcher.TryBaselineAsync(assembly, hash, timeout, cancellation);
+                        var audit = Task.Run(() => speculative.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root,
+                            privateProject, baselineWorkspace.Map(project), evaluated.Test, timeout, cancellation,
+                            evaluated, rejectChangedInputs: true, auditChanges: changedSources), cancellation);
+                        await Task.WhenAll(tests, audit);
+                        RecordPhase("concurrent tests and audit", started);
+                        baselineSuite = await tests;
+                    }
+                    else
+                        baselineSuite = await Xunit29Launcher.TryBaselineAsync(assembly, hash, timeout, cancellation);
                     DirectBaselineTests = baselineSuite?.Count ?? 0;
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -226,17 +247,29 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 OutcomeCache.ProjectInventory = baselineSuite?.InventoryHash;
             if (seedCapture is not null && baselineSeed is not null && compilerServer is not null)
                 seedEvaluation = await ReadSeedEvaluationAsync(seedCapture, compilerServer, cancellation);
-            await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
-                baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
-                timeout, cancellation, seedEvaluation,
-                rejectChangedInputs: seedEvaluation is not null && changedSources is not null &&
-                    Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1",
-                auditChanges: Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1"
-                    ? changedSources ?? new HashSet<string>() : null);
+            if (DirectBaselineTests > 0 && speculative is { AuditInputsMatched: true, RejectedBeforeDependencies: true }
+                && seedEvaluation is { } current && speculativeInputs is { } prior &&
+                SameEvaluation(prior, current))
+            {
+                OutcomeCache = speculative;
+                RecordPhase("accepted concurrent audit", cacheStarted);
+            }
+            else
+                await OutcomeCache.LoadAsync(outcomeInputs.Root, baselineWorkspace.Root, privateProject,
+                    baselineWorkspace.Map(project), switchedTestAssembly is null ? null : baselineWorkspace.Map(switchedTestAssembly),
+                    timeout, cancellation, seedEvaluation,
+                    rejectChangedInputs: seedEvaluation is not null && changedSources is not null &&
+                        Environment.GetEnvironmentVariable("RMUT_MEMORY_EDITS") == "1",
+                    auditChanges: Environment.GetEnvironmentVariable("RMUT_CLASSIFICATION_AUDIT") == "1"
+                        ? changedSources ?? new HashSet<string>() : null);
         }
         RecordPhase("baseline cache", cacheStarted);
         return baseline;
     }
+
+    internal static bool SameEvaluation(CompilerReplay.Evaluation prior, CompilerReplay.Evaluation current) =>
+        prior.Discovery.Sources.SequenceEqual(current.Discovery.Sources, StringComparer.Ordinal) &&
+        prior == (current with { Discovery = current.Discovery with { Sources = prior.Discovery.Sources } });
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {

@@ -1081,3 +1081,37 @@ snapshot when no probe needs a compiler. The installed run must still
 perform eight selected classifications, 11 downstream-sensitive repairs
 and nine downstream builds. Reused probes are excluded from live compiler
 counts but their lookup time remains in the process-tree measurement.
+
+### Installed trusted message experiments
+
+Each row is one diagnostic pair on a separate runner. Ratios divide installed
+Rmut by Stryker.NET 5.1.0. None qualifies for the release gate.
+
+| Trial | Live compiler calls | Elapsed | CPU seconds | Peak memory |
+| --- | ---: | ---: | ---: | ---: |
+| [Success reuse and early rejection](https://github.com/RuiCostafrg/rmut/actions/runs/50554878698) | 103 | 0.969 | 1.074 | 0.804 |
+| [Success and rejection reuse](https://github.com/RuiCostafrg/rmut/actions/runs/50556558550) | 47 | 0.811 | 0.980 | 0.779 |
+| [Also reuse strict probes](https://github.com/RuiCostafrg/rmut/actions/runs/50556782752) | 28 | 0.807 | 0.883 | 0.824 |
+
+All 396 reported identities and outcomes matched. All 396 raw Rmut outcomes
+also matched the [earlier incremental run](https://github.com/RuiCostafrg/rmut/actions/runs/49774678175).
+The eight selected edits each ran the complete 118-case xUnit suite in an
+isolated process. Three were killed and five survived, matching fresh controls.
+No test outcomes were reused.
+
+The strict probe run took 25.343 seconds against 31.410, leaving 9.638
+seconds to save. Baseline work consumed 10.497 seconds, including 7.751
+building, 0.768 testing and 1.687 validating the cache. Fresh compiler
+requests took 7.131 seconds, four two-worker batches took 3.867 seconds,
+preparation took 2.009 seconds and the final input check took 1.240 seconds.
+The 19 strict probe lookups together took 0.001 seconds.
+
+### Overlap baseline tests and dependency validation
+
+Add `overlap_audit=true` to the strict probe trial. The direct baseline
+uses a private project copy while a separate cache instance validates the
+snapshot. Both tasks finish before fallback. Only a matched inventory,
+unchanged build evaluation and reconstructed fingerprint allow adoption.
+The final dependency check still runs. Seed and fresh controls stay serial.
+The pair's `concurrent_audit` records the combined interval and the remaining
+post-test validation time. Both are nested within the baseline request.

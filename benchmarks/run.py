@@ -583,6 +583,22 @@ def verify_baseline_seed(log, scoped):
     return scoped
 
 
+def verify_concurrent_audit(log, expected):
+    windows = {}
+    for name in ("concurrent tests and audit", "accepted concurrent audit"):
+        rows = re.findall(rf"^Incremental phase {name}: (\d+) calls, (\d+\.\d+) elapsed seconds\.$", log, re.M)
+        if [calls for calls, _ in rows] != (["1"] if expected else []):
+            raise ValueError(f"Unexpected or missing phase {name}")
+        if expected:
+            windows[name] = float(rows[0][1])
+    if not expected:
+        return None
+    if not windows["concurrent tests and audit"] or log.splitlines().count("Classification seed fingerprint reconstructed.") != 1:
+        raise ValueError("Missing validation of concurrent cache load")
+    return {"combined_seconds": windows["concurrent tests and audit"],
+            "post_test_validation_seconds": windows["accepted concurrent audit"]}
+
+
 def request_costs(log, elapsed):
     # These are serial protocol requests. A batch includes its concurrent
     # workers once. Never add nested reset/replay timers to the wall total.
@@ -805,6 +821,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                result["concurrent_audit"] = verify_concurrent_audit(log, scoped and ENV.get("RMUT_OVERLAP_AUDIT") == "1")
                 cached_probes = scoped and ENV.get("RMUT_TRUST_PROBES") == "1"
                 if log.count("Reused strict ") != (19 if cached_probes else 0):
                     raise ValueError("Incomplete or unexpected strict probe reuse")
