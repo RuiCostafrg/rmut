@@ -1267,7 +1267,7 @@ are already included in their parent request.
 
 ### Private baseline warning experiment
 
-Use `trim_baseline_warnings=true` only with a standalone staged comparison.
+Use `trim_baseline_warnings=true` alone for a standalone staged comparison.
 This is a diagnostic trial. It intentionally changes warning output and is
 excluded from repeated acceptance runs. Seed and fresh controls run with
 the original analyzers. The private edited baseline can omit only the
@@ -1311,3 +1311,15 @@ Add `trim_switched_warnings=true` to that diagnostic run to repeat
 the binary and compiler configuration checks immediately before switched
 compilation. The verifier rejects either missing or mixed plan markers.
 Seed and fresh controls retain the original analyzers.
+
+[Both warning checks](https://github.com/RuiCostafrg/rmut/actions/runs/50618810638)
+on `ec95dbc` matched all 396 reported edits and the prior raw outcomes.
+The eight selected edits had three kills and five survivors. Switched
+compilation took 0.252 seconds. The single pair measured 8.191 vs 18.620
+elapsed seconds, 13.246 vs 24.692 CPU seconds and 275,161,088 vs
+422,756,352 peak bytes. All three ratios were below their thresholds.
+
+With both warning flags set, `measure_incremental=true` now repeats the
+diagnostic across six jobs. The aggregate labels this configuration
+`diagnostic_warning_trial` and checks that only the measured edited route
+reported both omissions. Keep this evidence separate from standard builds.

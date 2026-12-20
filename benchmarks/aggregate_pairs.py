@@ -66,6 +66,9 @@ def aggregate(root):
             identity["staged"] = environment.get("stage_selected", False)
             if identity["staged"] != (identity["flags"].get("RMUT_STAGE_SELECTED") == "1"):
                 raise ValueError("inconsistent staging configuration")
+            trial = identity["flags"].get("RMUT_TRIM_BASELINE_WARNINGS") == "1"
+            if trial != (identity["flags"].get("RMUT_TRIM_SWITCHED_WARNINGS") == "1") or (trial and not identity["staged"]):
+                raise ValueError("inconsistent diagnostic warning trial")
             if identity["staged"]:
                 sample = pair["rmut"]
                 if (any(identity["flags"].get("RMUT_" + flag) != "1" for flag in (
@@ -96,6 +99,9 @@ def aggregate(root):
                         raise ValueError(f"{tool} {stage} has an incomplete edit inventory")
                     outcomes[tool, stage] = rows
                     if identity["staged"] and tool == "rmut":
+                        for field in ("trimmed_baseline_warnings", "trimmed_switched_warnings"):
+                            if report.get(field, None if trial else False) is not (trial and stage == "measured"):
+                                raise ValueError(f"{stage} has unexpected warning analyzer evidence")
                         raw = report["raw_mutants"]
                         raw_rows = {tuple(row["identity"]): row["outcome"] for row in raw}
                         if len(raw) != len(rows) or raw_rows.keys() != rows.keys():
@@ -115,6 +121,8 @@ def aggregate(root):
     measured = [pair for pair in pairs if not pair["warmup"]]
     return {
         "equivalent": not errors,
+        "diagnostic_warning_trial": bool(reference_environment and
+                                         reference_environment["flags"].get("RMUT_TRIM_BASELINE_WARNINGS") == "1"),
         "experiment_flags": reference_environment["flags"] if reference_environment else None,
         "errors": errors,
         "warmup_pairs": len(pairs) - len(measured),

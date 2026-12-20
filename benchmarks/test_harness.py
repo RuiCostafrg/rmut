@@ -782,6 +782,27 @@ class ShardedBenchmarkTests(unittest.TestCase):
             self.assertIsNone(summary["performance"])
             self.assertIn("reported outcomes changed", summary["errors"][0])
 
+            pair["rmut"]["fresh"] = report
+            for index in range(1, 7):
+                directory = root / f"smart-enum-matched-incremental-pair-{index}"
+                environment["experiment_flags"].update(RMUT_TRIM_BASELINE_WARNINGS="1", RMUT_TRIM_SWITCHED_WARNINGS="1")
+                (directory / "environment.json").write_text(json.dumps(environment))
+                pair_file = directory / f"pair-{index:02d}" / "pair.json"
+                pair.update(index=index, warmup=index == 1, order=["stryker", "rmut"][::1 if index % 2 else -1])
+                report.update(trimmed_baseline_warnings=False, trimmed_switched_warnings=False)
+                pair["rmut"].update(trimmed_baseline_warnings=True, trimmed_switched_warnings=True)
+                pair_file.write_text(json.dumps(pair))
+            summary = aggregate(root)
+            self.assertTrue(summary["diagnostic_warning_trial"])
+            self.assertTrue(summary["equivalent"], summary["errors"])
+            for stage in ("seed", "fresh", "measured"):
+                for field in ("trimmed_baseline_warnings", "trimmed_switched_warnings"):
+                    bad = json.loads(json.dumps(pair))
+                    row = bad["rmut"] if stage == "measured" else bad["rmut"][stage]
+                    row[field] = not row[field]
+                    pair_file.write_text(json.dumps(bad))
+                    self.assertIsNone(aggregate(root)["performance"])
+
             pair_file.unlink()
             self.assertIsNone(aggregate(root)["performance"])
 

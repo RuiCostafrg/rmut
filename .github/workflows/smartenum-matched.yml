@@ -170,8 +170,8 @@ jobs:
             echo "Switched warning trial requires verified private baseline plans."
             exit 1
           fi
-          if [[ "$RMUT_TRIM_BASELINE_WARNINGS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || "$PAIR" != 0 ) ]]; then
-            echo "Baseline warning trial requires a standalone staged comparison."
+          if [[ "$RMUT_TRIM_BASELINE_WARNINGS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || ( "$PAIR" != 0 && "$RMUT_TRIM_SWITCHED_WARNINGS" != 1 ) ) ]]; then
+            echo "Repeated warning trials require both staged warning checks."
             exit 1
           fi
           if [[ "$RMUT_STAGE_SELECTED" == 1 && "$RMUT_WARM_SELECTED" != 1 ]]; then
