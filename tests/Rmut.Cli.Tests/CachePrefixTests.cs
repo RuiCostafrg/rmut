@@ -57,6 +57,7 @@ public sealed class CachePrefixTests
             var unselected = new SourceFile("Other.cs", "same", false);
             seed.MessageShape(selected, "shape");
             seed.RememberCompilation("successful");
+            seed.RememberCompilation("project repair");
             const string errors = "/tmp/example/Other.cs(1,2): error CS0161: return [/tmp/a.csproj]\n" +
                 "/tmp/example/Other.cs(1,2): error CS0177: out";
             seed.RememberRejection("bad", unselected, new(Outcome.BuildFailed, errors));
@@ -79,6 +80,12 @@ public sealed class CachePrefixTests
             Assert.Null(audit.ReuseCompilation(selected, "successful", true, false, true));
             Assert.Null(audit.ReuseCompilation(unselected, "successful", false, false, true));
             Assert.Null(audit.ReuseCompilation(unselected, "successful", true, true, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "successful", true, true, true, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "repair", true, true, true));
+            Assert.Null(audit.ReuseCompilation(selected, "repair", true, true, true, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "repair", false, true, true, true));
+            Assert.Null(audit.ReuseCompilation(unselected, "repair", true, false, true, true));
+            Assert.Equal(Outcome.Passed, audit.ReuseCompilation(unselected, "repair", true, true, true, true)?.Outcome);
             Assert.Null(audit.ReuseCompilation(unselected, "missing", true, false, true));
             Assert.Equal(Outcome.Passed, audit.ReuseCompilation(unselected, "successful", true, false, true)?.Outcome);
             foreach (var key in new[] { "foreign", "timeout" })

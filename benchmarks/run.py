@@ -330,6 +330,8 @@ def run_tool(tool, args, spec, run_dir):
                         raise ValueError("Unexpected strict probe reuse count")
                     if audit["reused_rejections"] != (56 if ENV.get("RMUT_TRUST_REJECTIONS") == "1" else 0):
                         raise ValueError("Unexpected rejected compilation reuse count")
+                    if audit["reused_projects"] != (11 if ENV.get("RMUT_TRUST_PROJECT_BUILDS") == "1" else 0):
+                        raise ValueError("Unexpected project build reuse count")
                     if audit["reused_compilations"] != (166 if trusted else 0):
                         raise ValueError("Unexpected compilation reuse count")
                     result["classification_audit"] = audit
@@ -434,7 +436,7 @@ def verify_local_compiler(log, expected, emissions=0, rejections=0):
     expected -= emissions + rejections
     counts = re.findall(r"^Local SDK compiler responses: (\d+)$", log, re.M)
     transfers = re.findall(r"^Transferred baseline compiler pipe: rmut-[0-9a-f]{32}$", log, re.M)
-    if expected <= 0 or counts != [str(expected)] or len(transfers) != 1 or "Fresh compiler pipe:" in log:
+    if expected < 0 or counts != ([str(expected)] if expected else []) or len(transfers) != 1 or "Fresh compiler pipe:" in log:
         raise ValueError("Expected all isolated compiler requests in the local SDK host")
     return expected
 
@@ -728,7 +730,9 @@ def verify_downstream_analyzers(log, expected):
 def verify_memory_edits(log, production, downstream, body_rejections=0, cached_probes=False):
     def calls(phase):
         counts = re.findall(rf"^Incremental phase {phase}: (\d+) calls,", log, re.M)
-        if len(counts) != 1:
+        if not counts and not downstream and cached_probes and phase in ("materialized classification", "verified compile reset"):
+            return 0
+        if len(counts) != 1 or not int(counts[0]):
             raise ValueError(f"Expected a single {phase} count")
         return int(counts[0])
 
@@ -842,6 +846,14 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Incomplete or unexpected rejection reuse")
                 if log.count("Reused compilation ") != reused:
                     raise ValueError("Incomplete or unexpected compilation reuse")
+                projects = 11 if scoped and ENV.get("RMUT_TRUST_PROJECT_BUILDS") == "1" else 0
+                if log.count("Reused project ") != projects:
+                    raise ValueError("Incomplete or unexpected downstream build reuse")
+                if projects:
+                    if spec["expected_downstream_replays"] != projects or not cached_probes:
+                        raise ValueError("Expected complete downstream reuse with strict probes")
+                    reused += projects
+                    spec = dict(spec, expected_downstream_replays=0, expected_local_reference_matches=0)
                 replay = False
                 if ENV.get("RMUT_MEMORY_EDITS") == "1":
                     replay = verify_switched_replay(log, scoped)

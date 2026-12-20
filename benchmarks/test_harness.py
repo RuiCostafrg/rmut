@@ -458,6 +458,26 @@ Incremental phase verified block probe replay: 1 calls, 1 elapsed seconds.
             with self.assertRaises(ValueError):
                 verify_downstream_analyzers(log, 9)
 
+    def test_only_selected_emissions_remain_after_project_reuse(self):
+        log = "Fresh compile-only classification reused the verified test reference.\n" * 8 + """
+Transferred baseline compiler pipe: rmut-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+Incremental production emissions: 8
+Roslyn attached analyzer requests: 8
+Incremental phase in-memory classification: 8 calls, 2.000 elapsed seconds.
+Incremental phase retained memory plan: 7 calls, 0.045 elapsed seconds.
+Incremental phase snapshot reset: 8 calls, 0.080 elapsed seconds.
+Incremental phase pre-compile validation: 8 calls, 0.125 elapsed seconds.
+Incremental phase post-compile validation: 8 calls, 0.050 elapsed seconds.
+"""
+        self.assertEqual(verify_local_compiler(log, 8, 8), 0)
+        self.assertEqual(verify_memory_edits(log, 8, 0, cached_probes=True)["retained"], 7)
+        with self.assertRaises(ValueError):
+            verify_local_compiler(log + "Local SDK compiler responses: 1\n", 8, 8)
+        for phase in ("materialized classification", "verified compile reset"):
+            with self.assertRaises(ValueError):
+                verify_memory_edits(log + f"Incremental phase {phase}: 1 calls, 0.010 elapsed seconds.\n",
+                                    8, 0, cached_probes=True)
+
     def test_memory_edits_require_eligible_cases_and_resets_at_boundaries(self):
         ordinary = "Fresh compile-only classification reused the verified test reference.\n"
         disk = "Fresh compile-only classification recompiled tests against the changed reference.\n"

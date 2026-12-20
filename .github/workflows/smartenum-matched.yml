@@ -24,6 +24,9 @@ on:
       overlap_audit:
         type: boolean
         default: false
+      trust_project_builds:
+        type: boolean
+        default: false
       trust_probes:
         type: boolean
         default: false
@@ -124,6 +127,7 @@ jobs:
           RMUT_INCREMENTAL_EMIT: ${{ (inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_EMPTY_BODY_REJECTION: ${{ inputs.empty_body_rejection && '1' || '0' }}
           RMUT_OVERLAP_AUDIT: ${{ inputs.overlap_audit && '1' || '0' }}
+          RMUT_TRUST_PROJECT_BUILDS: ${{ inputs.trust_project_builds && '1' || '0' }}
           RMUT_TRUST_PROBES: ${{ inputs.trust_probes && '1' || '0' }}
           RMUT_TRUST_REJECTIONS: ${{ inputs.trust_rejections && '1' || '0' }}
           RMUT_TRUST_MESSAGE_EDITS: ${{ inputs.trust_message_edits && '1' || '0' }}
@@ -136,6 +140,10 @@ jobs:
         run: |
           if [[ "$RMUT_OVERLAP_AUDIT" == 1 && "$RMUT_CLASSIFICATION_AUDIT" != 1 ]]; then
             echo "Concurrent validation requires the classification audit."
+            exit 1
+          fi
+          if [[ "$RMUT_TRUST_PROJECT_BUILDS" == 1 && "$RMUT_TRUST_PROBES" != 1 ]]; then
+            echo "Project build reuse requires the strict probe experiment."
             exit 1
           fi
           if [[ "$RMUT_TRUST_PROBES" == 1 && "$RMUT_TRUST_REJECTIONS" != 1 ]]; then

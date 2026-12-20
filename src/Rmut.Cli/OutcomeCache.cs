@@ -73,11 +73,18 @@ internal sealed class OutcomeCache
             rejections[key] = string.Join(Environment.NewLine, errors.Distinct(StringComparer.Ordinal));
     }
 
-    internal RunResult? ReuseCompilation(SourceFile file, string key, bool compileOnly, bool downstream, bool allowErrors)
+    internal RunResult? ReuseCompilation(SourceFile file, string key, bool compileOnly, bool downstream, bool allowErrors,
+        bool trustProjectBuild = false)
     {
-        if (!shapeMatched || !compileOnly || downstream || file.Selected || original is not { } seed ||
+        if (!shapeMatched || !compileOnly || file.Selected || original is not { } seed ||
             file.Path == seed.Path || candidate is null)
             return null;
+        if (downstream)
+        {
+            if (!trustProjectBuild) return null;
+            key = "project " + key;
+            allowErrors = false;
+        }
         RunResult result;
         if (candidate.Compiled?.Contains(key) == true)
             result = new(Outcome.Passed);

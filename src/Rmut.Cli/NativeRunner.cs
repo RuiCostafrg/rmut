@@ -119,6 +119,7 @@ internal static class NativeRunner
             var reuseBuilds = audit && Environment.GetEnvironmentVariable("RMUT_TRUST_MESSAGE_EDITS") == "1";
             var reuseErrors = reuseBuilds && Environment.GetEnvironmentVariable("RMUT_TRUST_REJECTIONS") == "1";
             var reuseProbes = reuseErrors && Environment.GetEnvironmentVariable("RMUT_TRUST_PROBES") == "1";
+            var reuseProjects = reuseProbes && Environment.GetEnvironmentVariable("RMUT_TRUST_PROJECT_BUILDS") == "1";
             IReadOnlyList<SourceFile> inventory = [];
             string? probeSelector = null;
             var loggedClientFailure = false;
@@ -268,9 +269,10 @@ internal static class NativeRunner
                             ? $"{Digest(inventory[evaluation.Index].Path)} {Digest(evaluation.MutatedSource)}" : null;
                         if (buildKey is not null && session.UsedCapturedDiscovery &&
                             session.OutcomeCache?.ReuseCompilation(inventory[evaluation.Index], buildKey,
-                                evaluation.CompileOnly, evaluation.CheckDownstream, reuseErrors) is { } cachedBuild)
+                                evaluation.CompileOnly, evaluation.CheckDownstream, reuseErrors, reuseProjects) is { } cachedBuild)
                         {
-                            log(cachedBuild.Outcome == Outcome.Passed ? $"Reused compilation {buildKey}" :
+                            log(evaluation.CheckDownstream ? $"Reused project {buildKey}" :
+                                cachedBuild.Outcome == Outcome.Passed ? $"Reused compilation {buildKey}" :
                                 $"Reused rejection {buildKey} {BuildEvidence(cachedBuild, false)}");
                             await ReplyAsync(cachedBuild);
                             break;
@@ -288,7 +290,14 @@ internal static class NativeRunner
                             {
                                 var file = inventory[evaluation.Index];
                                 var status = BuildEvidence(fresh, session.LastEditBuilt);
-                                if (buildKey is not null && status == "compiled" && !evaluation.CheckDownstream)
+                                if (reuseProjects && buildKey is not null && evaluation.CheckDownstream &&
+                                    !evaluation.CompileOnly && session.LastEditBuilt && status == "compiled")
+                                {
+                                    // Only the independent project build can witness a downstream repair.
+                                    session.OutcomeCache?.RememberCompilation("project " + buildKey);
+                                    log($"Verified project {buildKey}");
+                                }
+                                else if (buildKey is not null && status == "compiled" && !evaluation.CheckDownstream)
                                     session.OutcomeCache?.RememberCompilation(buildKey);
                                 else if (reuseErrors && buildKey is not null && !evaluation.CheckDownstream)
                                     session.OutcomeCache?.RememberRejection(buildKey, file, fresh);

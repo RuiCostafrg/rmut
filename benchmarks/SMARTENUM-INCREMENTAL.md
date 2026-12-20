@@ -1141,3 +1141,27 @@ All four builds produced byte-identical production and test DLLs and PDBs.
 The warning difference rules out claiming equivalent diagnostics. The
 installed baseline retains the analyzer. The local timing excludes restore
 and uses a different compiler lifetime from the hosted benchmark.
+
+The [installed overlap trial](https://github.com/RuiCostafrg/rmut/actions/runs/50582294618)
+matched 396 reported outcomes and the previous raw incremental Rmut results.
+All eight selected edits ran isolated suites with three kills and five
+survivors. The combined interval took 1.449 seconds, followed by 0.024
+seconds of validation. The final input check took 1.061 seconds.
+
+Elapsed time was 18.623 vs 24.787 seconds (0.751), CPU was 31.910 vs
+36.344 seconds (0.878), and peak memory was 306,515,968 vs 393,478,144
+bytes (0.779). Only memory passed in this single diagnostic pair.
+The elapsed gap was 6.230 seconds. The baseline build took 5.462 seconds
+and the 11 downstream-sensitive repairs took 2.591 seconds including
+nine test compilations and two previously verified reference matches.
+
+### Reuse successful project builds for unchanged repairs
+
+Add `trust_project_builds=true` to the strict probe experiment. This assumes
+the change in message casing cannot influence downstream compilation or
+generators. It is an opt-in diagnostic for the pinned edit. A separate cache
+key requires a successful test project build of the exact repair in the
+seed. A production-only success cannot qualify. Only compile-only requests
+outside the selected file may use it. The benchmark requires 11 unique
+hits matching independent seed and fresh project builds. It still requires
+eight live production compilations and eight isolated xUnit executions.

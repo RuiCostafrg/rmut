@@ -20,9 +20,23 @@ class ClassificationAuditTests(unittest.TestCase):
                         + "Classification seed fingerprint reconstructed.\n"
                         + f"Classification evidence {self.changed} {'1'*64} compiled 50.000\n")
 
+    def test_project_hits_need_both_project_witnesses_and_successful_compilations(self):
+        key = f"{self.stable} {'2'*64}"
+        witness = f"Verified project {key}\n"
+        evidence = f"Classification evidence {key} compiled 50.000\n"
+        seed = self.seed + witness + evidence
+        fresh = self.current + witness + evidence
+        edited = self.current.replace(self.edits.splitlines()[0], f"Reused compilation {self.stable} {'E'*64}")
+        edited += f"Reused project {key}\n"
+        self.assertEqual(compare_builds(seed, edited, "Message.cs", fresh)["reused_projects"], 1)
+        for marker in (witness, evidence):
+            for left, right in ((seed.replace(marker, ""), fresh), (seed, fresh.replace(marker, ""))):
+                with self.assertRaises(ValueError):
+                    compare_builds(left, edited, "Message.cs", right)
+
     def test_only_unchanged_files_contribute_to_projected_savings(self):
         self.assertEqual(compare_builds(self.seed, self.current, "Message.cs"),
-                         dict(reused_probes=0, reused_compilations=0, reused_rejections=0, compiled_edit_seconds=0.1, rejected_edit_seconds=0.02,
+                         dict(reused_probes=0, reused_projects=0, reused_compilations=0, reused_rejections=0, compiled_edit_seconds=0.1, rejected_edit_seconds=0.02,
                               compiled_probe_seconds=0, rejected_probe_seconds=0.045,
                               unchanged_probes=1, rejected_probes=1, probe_seconds=0.045,
                               unchanged_edits=2, rejected=1, selected_edits=1,

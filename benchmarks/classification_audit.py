@@ -41,6 +41,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
             or not before[changed][1] or before[changed][1] != after[changed][1]):
         raise ValueError("Expected only a case change in exception message text")
     hits = [line for line in edited_log.splitlines() if line.startswith("Reused compilation ")]
+    projects = [line for line in edited_log.splitlines() if line.startswith("Reused project ")]
     errors = [line for line in edited_log.splitlines() if line.startswith("Reused rejection ")]
     reused_probes = [line for line in edited_log.splitlines() if line.startswith("Reused strict ")]
     if fresh_log is not None:
@@ -54,7 +55,13 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
                     or probes.keys() != fresh_probes.keys()
                     or any(fresh_probes[key][0] != status for key, (status, _) in probes.items())):
                 raise ValueError("Reused strict probes differ from independent builds")
-        for line in hits:
+        if projects:
+            expected = {"Verified project " + line.removeprefix("Reused project ") for line in projects}
+            for control in (seed_log, fresh_log):
+                verified = [line for line in control.splitlines() if line.startswith("Verified project ")]
+                if len(verified) != len(projects) or set(verified) != expected:
+                    raise ValueError("Missing independent downstream build evidence")
+        for line in hits + projects:
             key = tuple(line.split()[2:])
             if (len(key) != 2 or key[0] == changed or key in current
                     or seed.get(key, (None,))[0] != "compiled" or fresh.get(key, (None,))[0] != "compiled"):
@@ -68,7 +75,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
                     or seed.get(key, (None,))[0] != parts[4] or fresh.get(key, (None,))[0] != parts[4]):
                 raise ValueError("Reused rejection differs from independent builds")
             current[key] = (parts[4], 0)
-    elif hits or errors or reused_probes:
+    elif hits or projects or errors or reused_probes:
         raise ValueError("Unexpected compilation reuse")
     eligible = {key: value for key, value in current.items() if key[0] != changed}
     if not eligible or not eligible.keys() <= seed.keys():
@@ -85,7 +92,7 @@ def compare_builds(seed_log, edited_log, changed_path, fresh_log=None):
     def seconds(rows, rejected):
         return round(sum(ms for status, ms in rows.values() if (status != "compiled") == rejected) / 1000, 4)
 
-    return {"reused_probes": len(reused_probes),
+    return {"reused_probes": len(reused_probes), "reused_projects": len(projects),
             "reused_compilations": len(hits), "reused_rejections": len(errors),
             "compiled_edit_seconds": seconds(eligible, False),
             "rejected_edit_seconds": seconds(eligible, True),
