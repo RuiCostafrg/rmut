@@ -33,6 +33,9 @@ on:
       trim_baseline_warnings:
         type: boolean
         default: false
+      share_switched_client:
+        type: boolean
+        default: false
       stage_selected:
         type: boolean
         default: false
@@ -141,6 +144,7 @@ jobs:
           RMUT_PARALLEL_DIGESTS: ${{ inputs.parallel_digests && '1' || '0' }}
           RMUT_TRIM_SWITCHED_WARNINGS: ${{ inputs.trim_switched_warnings && '1' || '0' }}
           RMUT_TRIM_BASELINE_WARNINGS: ${{ inputs.trim_baseline_warnings && '1' || '0' }}
+          RMUT_SHARE_SWITCHED_CLIENT: ${{ inputs.share_switched_client && '1' || '0' }}
           RMUT_STAGE_SELECTED: ${{ inputs.stage_selected && '1' || '0' }}
           RMUT_WARM_SELECTED: ${{ inputs.warm_selected && '1' || '0' }}
           RMUT_MEMORY_EDITS: ${{ inputs.memory_edits && '1' || '0' }}
@@ -172,6 +176,10 @@ jobs:
           fi
           if [[ "$RMUT_TRIM_BASELINE_WARNINGS" == 1 && ( "$RMUT_STAGE_SELECTED" != 1 || ( "$PAIR" != 0 && "$RMUT_TRIM_SWITCHED_WARNINGS" != 1 ) ) ]]; then
             echo "Repeated warning trials require both staged warning checks."
+            exit 1
+          fi
+          if [[ "$RMUT_SHARE_SWITCHED_CLIENT" == 1 && "$RMUT_STAGE_SELECTED" != 1 ]]; then
+            echo "Shared compiler client requires staged execution."
             exit 1
           fi
           if [[ "$RMUT_STAGE_SELECTED" == 1 && "$RMUT_WARM_SELECTED" != 1 ]]; then

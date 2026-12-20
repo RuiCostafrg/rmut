@@ -598,6 +598,7 @@ public sealed class CompilerClientTests
             Assert.Equal(-1, failure.ExitCode);
             Assert.Contains("DirectoryNotFoundException", failure.Error);
             Assert.Equal(localHost ? 3 : 4, server.ClientResponses);
+            Assert.Equal(localHost ? 1 : 2, server.ClientStarts);
         }
         finally
         {

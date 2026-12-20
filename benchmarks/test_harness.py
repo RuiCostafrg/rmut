@@ -8,11 +8,20 @@ from unittest.mock import patch
 
 from aggregate_pairs import aggregate
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import (GATES, verify_warning_plans, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
+from run import (GATES, verify_shared_client, verify_warning_plans, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_one_client_handles_switched_replay_and_all_selected_edits(self):
+        marker = "Shared switched and selected SDK client responses: 9\n"
+        self.assertEqual(verify_shared_client(marker, True), 9)
+        self.assertEqual(verify_shared_client("", False), 0)
+        for log, expected in ((marker, False), ("", True), (marker * 2, True),
+                              (marker.replace("9", "8"), True), (marker.replace("9", "10"), True)):
+            with self.assertRaises(ValueError):
+                verify_shared_client(log, expected)
+
     def test_baseline_warning_trial_is_exclusive_to_the_edited_run(self):
         marker = "Verified pinned warning analyzer omission in both private baseline projects.\n"
         self.assertTrue(verify_warning_plans(marker, True))
@@ -785,21 +794,22 @@ class ShardedBenchmarkTests(unittest.TestCase):
             pair["rmut"]["fresh"] = report
             for index in range(1, 7):
                 directory = root / f"smart-enum-matched-incremental-pair-{index}"
-                environment["experiment_flags"].update(RMUT_TRIM_BASELINE_WARNINGS="1", RMUT_TRIM_SWITCHED_WARNINGS="1")
+                environment["experiment_flags"].update(RMUT_TRIM_BASELINE_WARNINGS="1", RMUT_TRIM_SWITCHED_WARNINGS="1",
+                                                       RMUT_SHARE_SWITCHED_CLIENT="1")
                 (directory / "environment.json").write_text(json.dumps(environment))
                 pair_file = directory / f"pair-{index:02d}" / "pair.json"
                 pair.update(index=index, warmup=index == 1, order=["stryker", "rmut"][::1 if index % 2 else -1])
-                report.update(trimmed_baseline_warnings=False, trimmed_switched_warnings=False)
-                pair["rmut"].update(trimmed_baseline_warnings=True, trimmed_switched_warnings=True)
+                report.update(shared_client_responses=0, trimmed_baseline_warnings=False, trimmed_switched_warnings=False)
+                pair["rmut"].update(shared_client_responses=9, trimmed_baseline_warnings=True, trimmed_switched_warnings=True)
                 pair_file.write_text(json.dumps(pair))
             summary = aggregate(root)
             self.assertTrue(summary["diagnostic_warning_trial"])
             self.assertTrue(summary["equivalent"], summary["errors"])
             for stage in ("seed", "fresh", "measured"):
-                for field in ("trimmed_baseline_warnings", "trimmed_switched_warnings"):
+                for field in ("trimmed_baseline_warnings", "trimmed_switched_warnings", "shared_client_responses"):
                     bad = json.loads(json.dumps(pair))
                     row = bad["rmut"] if stage == "measured" else bad["rmut"][stage]
-                    row[field] = not row[field]
+                    row[field] = 8 if field == "shared_client_responses" else not row[field]
                     pair_file.write_text(json.dumps(bad))
                     self.assertIsNone(aggregate(root)["performance"])
 

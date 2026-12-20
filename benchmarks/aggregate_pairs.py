@@ -99,6 +99,9 @@ def aggregate(root):
                         raise ValueError(f"{tool} {stage} has an incomplete edit inventory")
                     outcomes[tool, stage] = rows
                     if identity["staged"] and tool == "rmut":
+                        shared = identity["flags"].get("RMUT_SHARE_SWITCHED_CLIENT") == "1"
+                        if report.get("shared_client_responses", None if shared else 0) != (9 if shared and stage == "measured" else 0):
+                            raise ValueError(f"{stage} has unexpected shared compiler client evidence")
                         for field in ("trimmed_baseline_warnings", "trimmed_switched_warnings"):
                             if report.get(field, None if trial else False) is not (trial and stage == "measured"):
                                 raise ValueError(f"{stage} has unexpected warning analyzer evidence")

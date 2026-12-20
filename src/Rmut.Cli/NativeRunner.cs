@@ -337,6 +337,8 @@ internal static class NativeRunner
                             log(FormattableString.Invariant($"SDK emission comparisons: {session.CompilerAudits} in {session.CompilerAuditSeconds:F3} seconds."));
                         if (session.LocalCompilerResponses > 0)
                             log($"Local SDK compiler responses: {session.LocalCompilerResponses}");
+                        if (session.SharedClientResponses > 0)
+                            log($"Shared switched and selected SDK client responses: {session.SharedClientResponses}");
                         if (session.VerifiedWarningPlans)
                             log("Verified pinned warning analyzer omission in both private baseline projects.");
                         if (session.BuildsWithoutTieredPgo > 0)

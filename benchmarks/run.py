@@ -571,6 +571,13 @@ def verify_switched_replay(log, scoped, *, trimmed=False):
     return scoped
 
 
+def verify_shared_client(log, expected):
+    counts = re.findall(r"^Shared switched and selected SDK client responses: (.*)$", log, re.M)
+    if counts != (["9"] if expected else []):
+        raise ValueError("Expected one shared client for switched replay and eight selected compilations")
+    return 9 if expected else 0
+
+
 def verify_warning_plans(log, expected):
     marker = "Verified pinned warning analyzer omission in both private baseline projects."
     if log.splitlines().count(marker) != int(expected):
@@ -904,6 +911,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 if ENV.get("RMUT_BASELINE_CLASSIFICATION") == "1":
                     result["baseline_seed"] = verify_baseline_seed(log, scoped)
                 reused = 166 if scoped and ENV.get("RMUT_TRUST_MESSAGE_EDITS") == "1" else 0
+                result["shared_client_responses"] = verify_shared_client(
+                    log, scoped and ENV.get("RMUT_SHARE_SWITCHED_CLIENT") == "1")
                 result["trimmed_baseline_warnings"] = verify_warning_plans(
                     log, scoped and ENV.get("RMUT_TRIM_BASELINE_WARNINGS") == "1")
                 result["parallel_digests"] = verify_dependency_passes(log, scoped and ENV.get("RMUT_PARALLEL_DIGESTS") == "1")

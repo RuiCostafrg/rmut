@@ -161,6 +161,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
 
+    private bool stagedClientUsed;
+    internal int SharedClientResponses { get; private set; }
     internal bool VerifiedWarningPlans { get; private set; }
 
     public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
@@ -973,10 +975,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 Environment.GetEnvironmentVariable("RMUT_TRIM_SWITCHED_WARNINGS") == "1"
                 ? ClassificationAnalyzers.Select(plan.Directory, plan.Arguments, privateServer.IsSdkAnalyzer)
                 : plan.Arguments;
+            var stagedClient = OperatingSystem.IsLinux() && !privateServer.LocalHost &&
+                Environment.GetEnvironmentVariable("RMUT_STAGE_SELECTED") == "1" &&
+                Environment.GetEnvironmentVariable("RMUT_WARM_SELECTED") == "1" &&
+                Environment.GetEnvironmentVariable("RMUT_SHARE_SWITCHED_CLIENT") == "1";
             replaySetupRejection = await CompilerReplay.ReplayProductionAsync(privateServer, plan.Directory,
                 arguments, plan.Assembly, plan.Reference, plan.BaselineReference, evaluation.Production,
-                seed.TestProductionAssembly, timeout, cancellation);
+                seed.TestProductionAssembly, timeout, cancellation, stagedClient);
             replayed = replaySetupRejection is null && seed.DependenciesMatch() && seed.PackageFilesMatch();
+            stagedClientUsed = replayed == true && stagedClient && privateServer.ClientResponses == 1;
             if (replayed == true)
                 SwitchedPreparationDiagnostics.Add(arguments.Length == plan.Arguments.Length
                     ? "Switched compilation replayed the full baseline production plan."
@@ -1134,6 +1141,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             server != seedServer || !ReusedClassificationSeed)
             return false;
         var started = Stopwatch.GetTimestamp();
+        if (stagedClientUsed && server.ClientStarts == 1 && server.ClientFailure is null)
+            SharedClientResponses = server.ClientResponses;
         await server.ReleaseClientAsync();
         RecordPhase("selected compiler shutdown", started);
         return true;

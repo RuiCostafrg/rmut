@@ -95,6 +95,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 
     private CompilerClient? client;
     private bool disableClient;
+    internal int ClientStarts { get; private set; }
     public string? ClientFailure { get; private set; }
     public int ClientResponses { get; private set; }
     public bool LocalHost { get; private set; }
@@ -211,7 +212,7 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         return true;
     }
 
-    // Fresh classifications run serially and never share this stream with switched builds.
+    // The staged switched replay and isolated classifications are strictly serial.
     public async Task<ProcessResult> ClassifyAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
         string[] arguments, bool rejectFrameworkTypeConflicts, bool production = false, CompilerClient.Edit? edit = null)
     {
@@ -224,7 +225,12 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
         deadline.CancelAfter(timeout);
         try
         {
-            client ??= new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), LocalHost ? pipe : RequestPipe(), LocalHost);
+            if (client is null)
+            {
+                client = new CompilerClient(Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"),
+                    LocalHost ? pipe : RequestPipe(), LocalHost);
+                ClientStarts++;
+            }
             var audit = LocalHost && production && Environment.GetEnvironmentVariable("RMUT_COMPILER_AUDIT") == "1";
             var emit = LocalHost && production && !audit && Environment.GetEnvironmentVariable("RMUT_INCREMENTAL_EMIT") == "1";
             var started = System.Diagnostics.Stopwatch.GetTimestamp();

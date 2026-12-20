@@ -1346,3 +1346,19 @@ two-worker verification. All files are still hashed in both passes and
 the parent consumes the digests in serial traversal order. On local ARM64
 all 14 launches returned the same 118 passing tests. The direct writer
 was faster in four of six post-warmup comparisons.
+
+[Balanced dependency checks and streamed reports](https://github.com/RuiCostafrg/rmut/actions/runs/50629127333)
+on `c891afb` retained all 396 reported outcomes and stable raw Rmut
+results. The diagnostic used both warning filters. The ratio of medians
+was 0.4581 elapsed, 0.5282 CPU seconds and 0.6861 peak memory. CPU and
+memory passed in all five pairs. Elapsed ranged from 0.4240 to 0.5112.
+Pair 3 needed to save 361 ms, so the elapsed verdict remains inconclusive.
+
+### Share the SDK client across staged compilation
+
+Set `share_switched_client=true` with the staged SDK route. Send the
+switched compiler plan through the client used for the subsequent eight
+independent classifications. Retain the reference, symbol, output and
+control checks. The measured edited run must report exactly nine responses
+from one client before shutdown. Seed and fresh controls must report none.
+The client experiment is independent of the two warning filters.

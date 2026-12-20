@@ -558,13 +558,17 @@ internal sealed class CompilerReplay : IDisposable
 
     internal static async Task<string?> ReplayProductionAsync(CompilerServer server, string directory,
         string[] arguments, string assembly, string reference, byte[] originalReference,
-        string target, string destination, TimeSpan timeout, CancellationToken cancellation)
+        string target, string destination, TimeSpan timeout, CancellationToken cancellation,
+        bool stagedClient = false)
     {
         var symbols = Path.ChangeExtension(assembly, ".pdb");
         File.Delete(assembly);
         File.Delete(reference);
         File.Delete(symbols);
-        var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments);
+        var compilation = stagedClient
+            ? await server.ClassifyAsync(directory, timeout, cancellation, arguments,
+                rejectFrameworkTypeConflicts: true, production: true)
+            : await server.ReplayAsync(directory, timeout, cancellation, arguments);
         if (compilation.TimedOut || compilation.ExitCode != 0 ||
             !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
             return "Compiler replay failed to produce the expected outputs.";
