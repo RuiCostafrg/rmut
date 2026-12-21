@@ -13,18 +13,33 @@ pub struct Mutation<'a> {
 
 impl Mutation<'_> {
     pub fn apply(&self, source: &str) -> String {
-        let rest = &source[self.end..];
-        let needs_space = match self.replacement {
-            "+" | "-" => rest.starts_with(self.replacement),
-            "/" => rest.starts_with(['/', '*']),
-            _ => false,
-        };
-        let space = if needs_space { " " } else { "" };
-        format!(
-            "{}{replacement}{space}{rest}",
-            &source[..self.start],
-            replacement = self.replacement
-        )
+        let left = &source[..self.start];
+        let right = &source[self.end..];
+        let before = separator(left, self.replacement);
+        let after = separator(self.replacement, right);
+        format!("{left}{before}{}{after}{right}", self.replacement)
+    }
+}
+
+fn separator(left: &str, right: &str) -> &'static str {
+    match (left.as_bytes().last(), right.as_bytes().first()) {
+        (Some(&left), Some(&right)) if tokens_merge(left, right) => " ",
+        _ => "",
+    }
+}
+
+/// Whether two adjacent C# tokens would be read as one operator or a comment
+/// opener. `verification/prove.sh` proves this against the C# operator table.
+fn tokens_merge(left: u8, right: u8) -> bool {
+    match right {
+        b'=' => matches!(
+            left,
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!' | b'=' | b'<' | b'>'
+        ),
+        b'>' => matches!(left, b'-' | b'='),
+        b'*' => left == b'/',
+        b'+' | b'-' | b'&' | b'|' | b'<' | b'/' | b'?' | b':' | b'.' => left == right,
+        _ => false,
     }
 }
 

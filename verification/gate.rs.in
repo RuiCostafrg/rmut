@@ -1,0 +1,80 @@
+use vstd::prelude::*;
+
+verus! {
+
+// extract.py inserts the production enum, function body and match here.
+@OUTCOME@
+
+// Every multi-character C# token and comment opener, by its first two
+// characters (C# standard, lexical structure: operators, punctuators, comments).
+// `>>` and `?.` are absent because the C# lexer reads them as two tokens.
+spec fn opens_token(l: u8, r: u8) -> bool {
+    ||| (l == b'+' && r == b'+')  // ++
+    ||| (l == b'-' && r == b'-')  // --
+    ||| (l == b'-' && r == b'>')  // ->
+    ||| (l == b'&' && r == b'&')  // &&
+    ||| (l == b'|' && r == b'|')  // ||
+    ||| (l == b'=' && r == b'=')  // ==
+    ||| (l == b'=' && r == b'>')  // =>
+    ||| (l == b'!' && r == b'=')  // !=
+    ||| (l == b'<' && r == b'=')  // <=
+    ||| (l == b'>' && r == b'=')  // >=
+    ||| (l == b'<' && r == b'<')  // << <<=
+    ||| (l == b'?' && r == b'?')  // ?? ??=
+    ||| (l == b':' && r == b':')  // ::
+    ||| (l == b'.' && r == b'.')  // ..
+    ||| (l == b'+' && r == b'=')  // +=
+    ||| (l == b'-' && r == b'=')  // -=
+    ||| (l == b'*' && r == b'=')  // *=
+    ||| (l == b'/' && r == b'=')  // /=
+    ||| (l == b'%' && r == b'=')  // %=
+    ||| (l == b'&' && r == b'=')  // &=
+    ||| (l == b'|' && r == b'=')  // |=
+    ||| (l == b'^' && r == b'=')  // ^=
+    ||| (l == b'/' && r == b'/')  // line comment
+    ||| (l == b'/' && r == b'*')  // block comment
+}
+
+@MERGE_SIGNATURE@ -> (merge: bool)
+    ensures
+        merge == opens_token(left, right),
+@MERGE_BODY@
+
+// What the host can report for one evaluation. Killed and Survived are verdicts
+// that only the engine assigns.
+spec fn evaluation(outcome: Outcome) -> bool {
+    outcome != Outcome::Killed && outcome != Outcome::Survived
+}
+
+fn verdict(result: RunResult) -> (outcome: Outcome)
+    requires
+        evaluation(result.outcome),
+    ensures
+        outcome == Outcome::Killed <==> result.outcome == Outcome::TestFailed,
+        outcome == Outcome::Survived <==> result.outcome == Outcome::Passed,
+        // Anything else is reported as it happened, never as a verdict on the tests.
+        outcome != Outcome::Killed && outcome != Outcome::Survived ==> outcome == result.outcome,
+        outcome != Outcome::Passed && outcome != Outcome::TestFailed,
+{
+    @VERDICT@
+}
+
+struct RunResult {
+    outcome: Outcome,
+}
+
+// The engine evaluates mutants only when this production guard is false.
+fn stops_at_baseline(report: Report) -> (stop: bool)
+    ensures
+        !stop <==> report.baseline.outcome == Outcome::Passed,
+{
+    @BASELINE@
+}
+
+struct Report {
+    baseline: RunResult,
+}
+
+} // verus!
+
+fn main() {}

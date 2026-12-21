@@ -65,6 +65,7 @@ public sealed class MutationEngineTests
     [InlineData("a---b", "a--+b")]
     [InlineData("a*/* keep */b", "a/ /* keep */b")]
     [InlineData("a**b", "a/ *b")]
+    [InlineData("a!!=b", "a! ==b")]
     public void PreservesAdjacentTokens(string expression, string mutatedExpression)
     {
         var mutant = Assert.Single(MutationEngine.Discover("Sample.cs", $"var result = {expression};"));
