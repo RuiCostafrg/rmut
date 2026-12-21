@@ -1,3 +1,4 @@
+import run
 import hashlib
 import json
 from pathlib import Path
@@ -13,6 +14,17 @@ from run import (GATES, verify_shared_client, verify_warning_plans, verify_depen
 
 
 class SnapshotRouteTests(unittest.TestCase):
+    def test_warning_control_restores_flags_after_failure(self):
+        def fail(tool, args, spec, directory):
+            self.assertEqual((tool, directory), ("rmut", Path("pair/standard")))
+            self.assertEqual([run.ENV[k] for k in run.WARNING_FLAGS], ["0", "0"])
+            raise OSError("control failed")
+
+        with patch.dict(run.ENV, dict.fromkeys(run.WARNING_FLAGS, "1")), patch.object(run, "run_tool", fail):
+            with self.assertRaisesRegex(OSError, "control failed"):
+                run.run_warning_control(None, {}, Path("pair"))
+            self.assertEqual([run.ENV[k] for k in run.WARNING_FLAGS], ["1", "1"])
+
     def test_one_client_handles_switched_replay_and_all_selected_edits(self):
         marker = "Shared switched and selected SDK client responses: 9\n"
         self.assertEqual(verify_shared_client(marker, True), 9)
@@ -816,6 +828,34 @@ class ShardedBenchmarkTests(unittest.TestCase):
                     pair_file.write_text(json.dumps(bad))
                     self.assertIsNone(aggregate(root)["performance"])
 
+            environment["experiment_flags"]["RMUT_VERIFY_WARNING_CONTROL"] = "1"
+            pair["rmut"].update(changed_sources=["A.cs"], reused_outcomes=0)
+            pair["standard"] = dict(pair["rmut"], trimmed_baseline_warnings=False,
+                                    trimmed_switched_warnings=False, elapsed_seconds=50)
+            for index in range(1, 7):
+                directory = root / f"smart-enum-matched-incremental-pair-{index}"
+                (directory / "environment.json").write_text(json.dumps(environment))
+                pair_file = directory / f"pair-{index:02d}" / "pair.json"
+                pair.update(index=index, warmup=index == 1, order=["stryker", "rmut"][::1 if index % 2 else -1])
+                pair_file.write_text(json.dumps(pair))
+            summary = aggregate(root)
+            self.assertTrue(summary["equivalent"], summary["errors"])
+            ratios = summary["filtered_over_standard_by_pair"]
+            self.assertNotIn("1", ratios)
+            self.assertEqual(ratios["6"]["elapsed_seconds"], 0.8)
+            for stage in ("seed", "fresh", "measured"):
+                for field in ("raw_mutants", "mutants", "trimmed_baseline_warnings", "trimmed_switched_warnings"):
+                    bad = json.loads(json.dumps(pair))
+                    row = bad["standard"] if stage == "measured" else bad["standard"][stage]
+                    if field.endswith("mutants"):
+                        row[field][0]["outcome"] = "survived"
+                    else:
+                        row[field] = True
+                    pair_file.write_text(json.dumps(bad))
+                    self.assertIsNone(aggregate(root)["performance"])
+            del pair["standard"]
+            pair_file.write_text(json.dumps(pair))
+            self.assertIsNone(aggregate(root)["performance"])
             pair_file.unlink()
             self.assertIsNone(aggregate(root)["performance"])
 

@@ -1388,3 +1388,21 @@ matched the raw and reported incremental outcomes of all six diagnostic
 pairs. Its ratios were 0.636 elapsed, 0.686 CPU and 0.856 peak memory.
 The baseline build alone took 8.987 seconds. The diagnostic filters remove
 14 warnings in the local baseline, so keep the two configurations separate.
+
+## Standard analyzer control
+
+[Six pairs with both warning filters disabled](https://github.com/RuiCostafrg/rmut/actions/runs/50671240391)
+matched the earlier diagnostic trial by identity for all 396 raw and reported
+Rmut outcomes in each seed, edited and fresh run. The package hashes differed.
+After warmup, the ratios of medians against Stryker were 0.556 elapsed
+(0.521–0.571 across pairs), 0.672 CPU (0.616–0.672) and 0.807 peak memory
+(0.715–0.816). Elapsed failed every pair, CPU passed and memory was
+inconclusive. The worst pair needed to save 2.416 seconds.
+
+Repeated filtered trials now run a second Rmut checkout with the same
+installed package after each timed pair. It uses its own seed because the
+environment participates in cache validation. Aggregation requires matching
+raw and reported outcomes at all three stages. The filtered-to-standard
+ratios exclude warmup and are diagnostic only. The standard control always
+runs last and may benefit from warm filesystem caches. Only the original
+matched pair contributes to the Stryker performance verdict.

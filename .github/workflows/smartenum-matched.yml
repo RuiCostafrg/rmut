@@ -157,6 +157,7 @@ jobs:
           PAIR: ${{ matrix.pair }}
           RMUT_BASELINE_CLASSIFICATION: ${{ (inputs.reuse_classification_seed || inputs.local_compiler || inputs.compiler_audit || inputs.incremental_emit || inputs.memory_edits) && '1' || '0' }}
           RMUT_PARALLEL_DIGESTS: ${{ inputs.parallel_digests && '1' || '0' }}
+          RMUT_VERIFY_WARNING_CONTROL: ${{ inputs.measure_incremental && inputs.trim_baseline_warnings && '1' || '0' }}
           RMUT_TRIM_SWITCHED_WARNINGS: ${{ inputs.trim_switched_warnings && '1' || '0' }}
           RMUT_TRIM_BASELINE_WARNINGS: ${{ inputs.trim_baseline_warnings && '1' || '0' }}
           RMUT_SHARE_SWITCHED_CLIENT: ${{ inputs.share_switched_client && '1' || '0' }}

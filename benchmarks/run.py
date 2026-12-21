@@ -1183,6 +1183,21 @@ def package_payload_hash(launcher, package, version):
     return hashlib.sha256(json.dumps(files).encode()).hexdigest()
 
 
+WARNING_FLAGS = ("RMUT_TRIM_BASELINE_WARNINGS", "RMUT_TRIM_SWITCHED_WARNINGS")
+
+
+def run_warning_control(args, spec, pair_dir):
+    # A different environment invalidates the seed fingerprint. Start with an
+    # independent checkout and cache, using the same installed launcher.
+    original = {key: ENV[key] for key in WARNING_FLAGS}
+    try:
+        ENV.update(dict.fromkeys(WARNING_FLAGS, "0"))
+        result, _ = run_tool("rmut", args, spec, pair_dir / "standard")
+        return result
+    finally:
+        ENV.update(original)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["compare", "measure"])
@@ -1201,6 +1216,10 @@ def main():
     parser.add_argument("--timeout", type=int, default=900)
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    verify_warnings = ENV.get("RMUT_VERIFY_WARNING_CONTROL") == "1"
+    if verify_warnings and (args.pair_index is None or args.workload != "smart-enum-matched-incremental"
+                            or any(ENV.get(key) != "1" for key in WARNING_FLAGS)):
+        parser.error("Warning control requires a matched incremental pair with both warning filters")
     if ENV.get("RMUT_COMPILER_AUDIT") == "1" and (
             args.measure or args.pair_index is not None or args.scenario != "incremental"
             or args.workload != "smart-enum-matched-incremental" or ENV.get("RMUT_LOCAL_COMPILER") != "1"):
@@ -1354,6 +1373,10 @@ def main():
                     and samples["stryker"]["changed_sources"] == samples["rmut"]["changed_sources"])
         if same and args.cgroup is not None and "compiler_client_seconds" in samples["rmut"]:
             pair["compiler_budget"] = compiler_budget(pair)
+        if same and verify_warnings:
+            pair["standard"] = run_warning_control(args, spec, pair_dir)
+            if "error" in pair["standard"]:
+                pair["equivalent"] = same = False
         write_json(pair_dir / "pair.json", pair)
         all_pairs.append(pair)
         if not same:

@@ -34,6 +34,28 @@ def bottlenecks(pairs):
     }
 
 
+def verify_standard(pair, outcomes):
+    control = pair["standard"]
+    if ("error" in control or control["changed_sources"] != pair["rmut"]["changed_sources"]
+            or control["reused_outcomes"] != 0 or any(control["selected_raw_differential"].values())
+            or any(control["selected_control_differential"].values())):
+        raise ValueError("invalid standard analyzer control")
+    for metric in GATES:
+        value = control[metric]
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"invalid standard analyzer {metric}")
+    for stage in ("seed", "measured", "fresh"):
+        report = control if stage == "measured" else control[stage]
+        if (report["trimmed_baseline_warnings"] is not False or report["trimmed_switched_warnings"] is not False
+                or report["shared_client_responses"] != (pair["rmut"] if stage == "measured"
+                                                         else pair["rmut"][stage])["shared_client_responses"]):
+            raise ValueError(f"{stage} standard analyzer route changed")
+        for field, key in (("raw_mutants", "raw"), ("mutants", "rmut")):
+            rows = {tuple(row["identity"]): row["outcome"] for row in report[field]}
+            if len(rows) != len(report[field]) or rows != outcomes[key, stage]:
+                raise ValueError(f"{stage} standard analyzer {field} changed")
+
+
 def aggregate(root):
     pairs = []
     errors = []
@@ -114,6 +136,10 @@ def aggregate(root):
             for stage in ("seed", "measured", "fresh"):
                 if outcomes["rmut", stage] != outcomes["stryker", stage]:
                     raise ValueError(f"{stage} reported outcomes changed between tools")
+            if identity["flags"].get("RMUT_VERIFY_WARNING_CONTROL") == "1":
+                if not trial:
+                    raise ValueError("warning control requires a filtered trial")
+                verify_standard(pair, outcomes)
             if reference_outcomes is not None and outcomes != reference_outcomes:
                 raise ValueError("reported outcomes changed across pairs")
             reference_environment = identity
@@ -142,6 +168,10 @@ def aggregate(root):
             for stage in ("seed", "measured", "fresh")
         },
         "performance": None if errors else summarize(measured),
+        "filtered_over_standard_by_pair": {
+            str(p["index"]): {metric: p["rmut"][metric] / p["standard"][metric] for metric in GATES}
+            for p in measured
+        } if not errors and reference_environment["flags"].get("RMUT_VERIFY_WARNING_CONTROL") == "1" else None,
         "bottlenecks": bottlenecks(measured) if not errors and all(
             "request_costs" in p["rmut"] for p in measured) else None,
         "outcome_agreement_by_pair": [
