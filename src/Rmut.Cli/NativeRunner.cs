@@ -40,8 +40,9 @@ internal static class NativeRunner
         var assembly = typeof(NativeRunner).Assembly;
         var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "RmutNativeRid").Value;
-        if (packagedRid != RuntimeInformation.RuntimeIdentifier)
-            throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {RuntimeInformation.RuntimeIdentifier}.");
+        var hostRid = PortableRid(RuntimeInformation.RuntimeIdentifier);
+        if (packagedRid != hostRid)
+            throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {hostRid}.");
 
         using var session = new EvaluationSession(options, timeout, cancellation);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
@@ -70,6 +71,17 @@ internal static class NativeRunner
         {
             directory.Delete(recursive: true);
         }
+    }
+
+    // Distribution builds of .NET report their own identifier, such as ubuntu.25.10-x64.
+    internal static string PortableRid(string runtimeIdentifier)
+    {
+        var system = OperatingSystem.IsWindows() ? "win"
+            : OperatingSystem.IsMacOS() ? "osx"
+            : runtimeIdentifier.StartsWith("alpine", StringComparison.Ordinal) ||
+              runtimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl"
+            : "linux";
+        return $"{system}-{RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}";
     }
 
     private static async Task<RunReport> RunEngineAsync(
