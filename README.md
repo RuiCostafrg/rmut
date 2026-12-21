@@ -6,7 +6,7 @@ Rmut is a .NET tool that checks how well your tests detect changes to C# code. I
 
 ## Install and run
 
-Install the .NET 10 SDK, then install the `Rmut` package from NuGet.org once a release is available.
+Install the .NET 10 SDK, then install the `Rmut` package from NuGet.org once a release is available. The package contains a Rust engine built for one operating system and processor type. The release workflow currently builds it for Linux x64.
 
 ```sh
 dotnet tool install --global Rmut --source https://api.nuget.org/v3/index.json
@@ -20,9 +20,11 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 Add `--json report.json` to save the baseline and individual mutant outcomes.
 
+Rmut stops with a discovery error, before running any mutant, when a production file contains conditional compilation (`#if`) or C# syntax its Rust parser does not support.
+
 ## Verify a local package
 
-Run these commands from the repository root with the .NET 10 SDK, Bash, and jq.
+Run these commands from the repository root with the .NET 10 SDK, Cargo, a C compiler, Bash, and jq.
 
 ```sh
 feed="$(mktemp -d)"
