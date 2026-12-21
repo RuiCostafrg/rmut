@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Rmut.Cli;
 using Xunit;
 
@@ -128,6 +129,19 @@ public sealed class MutationRunnerTests
 
     private static object Identity(MutantResult mutant) =>
         new { mutant.Id, mutant.Path, mutant.Line, mutant.Original, mutant.Replacement, mutant.Outcome };
+
+    [Theory]
+    [InlineData("linux-x64", "linux")]
+    [InlineData("ubuntu.25.10-x64", "linux")]
+    [InlineData("linux-musl-x64", "linux-musl")]
+    [InlineData("alpine.3.22-x64", "linux-musl")]
+    public void DistributionRuntimesMatchThePortableEngine(string runtimeIdentifier, string linuxSystem)
+    {
+        var system = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : linuxSystem;
+        var architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+
+        Assert.Equal($"{system}-{architecture}", NativeRunner.PortableRid(runtimeIdentifier));
+    }
 
     [Fact]
     public async Task FailingBaselineStopsBeforeRunningMutants()
