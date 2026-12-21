@@ -171,6 +171,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             &source.path,
             &source.content,
             sources.stryker_discovery,
+            sources.selector.is_some(),
         ) {
             Ok(discovery) => candidates.push(discovery),
             Err(error) => {
