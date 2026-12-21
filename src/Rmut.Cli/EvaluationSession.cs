@@ -1,4 +1,7 @@
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Diagnostics.CodeAnalysis;
+using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
@@ -6,23 +9,51 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1);
 internal sealed record InstrumentedFile(int Index, string Content);
 
-internal sealed class EvaluationSession : IDisposable
+internal sealed class EvaluationSession : IAsyncDisposable
 {
     private readonly string project;
     private readonly string testProject;
     private readonly string root;
     private readonly string? switchedTestAssembly;
     private readonly Workspace baselineWorkspace;
+    private readonly Workspace? inputSnapshot;
+    private readonly OutcomeCache? cache;
     private readonly TimeSpan timeout;
     private readonly List<string> originals = [];
     private readonly string? selector;
     private Workspace? switchedWorkspace;
+    private readonly bool replayCompiler;
+    private readonly bool captureCacheAttribution;
+    private CacheAttribution? cachedAttribution;
+    private readonly bool separateRestore;
+    private readonly bool standaloneReplay;
+    public int SwitchedWorkers { get; }
+    private readonly bool replayBeforeBaselineTest;
+    private readonly bool overlapCacheValidation;
+    private Task<(long Finished, long HashStarted, long HashFinished, List<string> Messages)>? pendingCacheValidation;
+    private long cacheValidationStarted;
+    private long replayStarted;
+    private long replayPreparationFinished;
+    private readonly bool directBaseline;
+    private readonly bool directSwitchedTests;
+    private BaselineTestPlan? directTestPlan;
+    private bool baselinePending;
+    private RunResult? deferredBaseline;
+    private readonly Action<string>? log;
+    private Workspace? replaySnapshot;
+    private CompilerServer? compilerServer;
+    private CompilerServer? replayCompilerSdk;
+    private CompilerReplay? compilerReplay;
+    public bool UsedCapturedDiscovery { get; private set; }
+    public bool UsedCompilerReplay { get; private set; }
+    public string? CompilerReplayRejection { get; private set; }
 
-    public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation)
+    public EvaluationSession(RunOptions options, TimeSpan timeout, CancellationToken cancellation, Action<string>? log = null)
     {
+        this.log = log;
         project = ResolveProject(options.Project);
         testProject = ResolveProject(options.TestProject);
         root = Workspace.FindRoot(project, testProject);
@@ -33,18 +64,248 @@ internal sealed class EvaluationSession : IDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
-        baselineWorkspace = new Workspace(root, cancellation);
+        replayCompiler = options.ReplayCompiler;
+        captureCacheAttribution = options.OutcomeCache?.CaptureAttribution == true;
+        overlapCacheValidation = options.OutcomeCache?.OverlapValidation == true;
+        separateRestore = options.SeparateRestore;
+        standaloneReplay = options.StandaloneReplay;
+        SwitchedWorkers = options.SwitchedWorkers;
+        replayBeforeBaselineTest = options.ReplayBeforeBaselineTest;
+        directBaseline = options.DirectBaseline;
+        directSwitchedTests = options.DirectSwitchedTests;
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}:{replayBeforeBaselineTest}:{SwitchedWorkers}" : "fresh";
+        if (directSwitchedTests)
+            execution += ":direct-all";
+        else if (directBaseline)
+            execution += ":direct-baseline";
+        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
+        if (cache is not null)
+            inputSnapshot = new Workspace(root, cancellation);
+        try
+        {
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+        }
+        catch
+        {
+            inputSnapshot?.Dispose();
+            throw;
+        }
         this.timeout = timeout;
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
 
-    public Task<RunResult> BaselineAsync(CancellationToken cancellation) =>
-        EvaluateAsync(baselineWorkspace.Map(testProject), cancellation);
+    public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
+    {
+        var privateProject = baselineWorkspace.Map(InputPath(testProject));
+        if (!replayCompiler || switchedTestAssembly is null)
+            return await EvaluateAsync(privateProject, cancellation);
+
+        var server = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
+        if (server is null)
+        {
+            CompilerReplayRejection = "Could not resolve the private compiler.";
+            return await EvaluateAsync(privateProject, cancellation);
+        }
+
+        compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection);
+        if (compilerReplay is null)
+        {
+            CompilerReplayRejection = rejection;
+            return await EvaluateAsync(privateProject, cancellation);
+        }
+
+        compilerServer = server;
+        replayCompilerSdk = server;
+        var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
+        if (build.Outcome != Outcome.Passed)
+        {
+            CompilerReplayRejection = "The baseline capture build failed.";
+            await TryStopCompilerAsync();
+            using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            baselineWorkspace.RestoreSnapshot(clean);
+            return await EvaluateAsync(privateProject, cancellation);
+        }
+
+        if (!standaloneReplay || await TryStopCompilerAsync())
+        {
+            replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            if (standaloneReplay)
+                log?.Invoke("Private compiler stopped before baseline tests.");
+        }
+        if (replayBeforeBaselineTest && replaySnapshot is not null)
+        {
+            baselinePending = true;
+            return build;
+        }
+        return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)
+    {
+        BaselineTestPlan? plan = null;
+        if (directBaseline && compilerReplay is { } replay && replayCompilerSdk is { } server &&
+            switchedTestAssembly is { } assembly)
+            plan = await BaselineTestPlan.TryReadAsync(replay, server, privateProject,
+                baselineWorkspace.Map(InputPath(assembly)),
+                reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
+        if (plan is not null)
+            log?.Invoke("Guarded direct baseline used.");
+        var started = Stopwatch.GetTimestamp();
+        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        if (directSwitchedTests && result.Outcome == Outcome.Passed)
+            directTestPlan = plan;
+        log?.Invoke(FormattableString.Invariant(
+            $"Original baseline test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return result;
+    }
+
+    public bool RetryWithFreshExecution { get; private set; }
+
+    public bool BaselineDeferred => baselinePending || deferredBaseline is not null;
+
+    public async Task<RunResult?> ValidateDeferredBaselineAsync(CancellationToken cancellation)
+    {
+        await CompleteCacheValidationAsync();
+        if (!baselinePending)
+            return deferredBaseline;
+
+        if (!await TryStopCompilerAsync())
+            deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
+        else
+        {
+            deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+            if (deferredBaseline.Outcome == Outcome.Passed && UsedCapturedDiscovery &&
+                compilerReplay is { } replay && replayCompilerSdk is { } server &&
+                (await replay.TryDiscoverAsync(server, cancellation) is null ||
+                 (cachedAttribution is not null &&
+                  await replay.TryReadCacheAttributionAsync(server, cancellation) != cachedAttribution)))
+            {
+                RetryWithFreshExecution = true;
+                deferredBaseline = new RunResult(Outcome.RunnerError, "Baseline tests changed captured source inputs or cache attribution.");
+            }
+        }
+
+        baselinePending = false;
+        log?.Invoke($"Baseline: {deferredBaseline.Outcome}");
+        if (deferredBaseline.Details is { } details)
+            log?.Invoke(details);
+        return deferredBaseline;
+    }
+
+    public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
+    {
+        result = selector is null ? cache?.Find(key) : null;
+        return result is not null;
+    }
+
+    public Dictionary<string, RunResult>? ReuseSwitched(string[] ids) =>
+        selector is not null && pendingCacheValidation is null ? cache?.FindComplete(ids) : null;
+
+    public void Remember(string key, RunResult result, bool switched = false)
+    {
+        if (switched == (selector is not null) && (!replayCompiler || UsedCompilerReplay))
+            cache?.Remember(key, result);
+    }
+
+    public void Save(RunReport report, CancellationToken cancellation)
+    {
+        if (cache is null)
+            return;
+
+        var started = Stopwatch.GetTimestamp();
+        cache.Save(report, cancellation);
+        log?.Invoke(FormattableString.Invariant(
+            $"Outcome cache save: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+    }
+
+    public bool ReusedOutcomesStillValid(CancellationToken cancellation) =>
+        cache?.ReusedOutcomesStillValid(cancellation) ?? true;
+
+    private void LogCacheValidation(long started) => log?.Invoke(FormattableString.Invariant(
+        $"Outcome cache validation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+
+    private Task FinishReplayPreparationAsync()
+    {
+        replayPreparationFinished = Stopwatch.GetTimestamp();
+        return CompleteCacheValidationAsync();
+    }
+
+    private async Task CompleteCacheValidationAsync()
+    {
+        if (pendingCacheValidation is not { } pending)
+            return;
+
+        pendingCacheValidation = null;
+        var (finished, hashStarted, hashFinished, messages) = await pending;
+        foreach (var message in messages)
+            log?.Invoke(message);
+        log?.Invoke(FormattableString.Invariant(
+            $"Outcome cache validation: {Stopwatch.GetElapsedTime(cacheValidationStarted, finished).TotalSeconds:F6} s"));
+        if (replayPreparationFinished != 0 && hashFinished != 0)
+        {
+            var start = Math.Max(hashStarted, replayStarted);
+            var end = Math.Max(start, Math.Min(hashFinished, replayPreparationFinished));
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache replay preparation overlap: {Stopwatch.GetElapsedTime(start, end).TotalSeconds:F6} s"));
+        }
+    }
+
+    private string InputPath(string path) => inputSnapshot?.Map(path) ?? path;
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
-        var (result, paths) = await DiscoverSourcesAsync(
-            baselineWorkspace.Map(project), baselineWorkspace.Root, cancellation);
+        var production = baselineWorkspace.Map(InputPath(project));
+        var captured = compilerReplay is { } replay && replaySnapshot is not null && replayCompilerSdk is { } server
+            ? await replay.TryDiscoverAsync(server, cancellation)
+            : null;
+        UsedCapturedDiscovery = captured is not null;
+        if (captured is null && baselinePending &&
+            (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+            return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
+
+        var (result, paths, targetPath) = captured is null
+            ? await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation)
+            : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
+        if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
+        {
+            var started = Stopwatch.GetTimestamp();
+            cachedAttribution = captured is not null && compilerReplay is { } plan &&
+                replayCompilerSdk is { } sdk
+                ? await plan.TryReadCacheAttributionAsync(sdk, cancellation)
+                : null;
+            var precheckStarted = Stopwatch.GetTimestamp();
+            var overlap = overlapCacheValidation && baselinePending && cachedAttribution is not null &&
+                cache!.CanDeferMiss(snapshot.Root, cancellation);
+            if (overlapCacheValidation)
+                log?.Invoke(FormattableString.Invariant(
+                    $"Outcome cache precheck: {Stopwatch.GetElapsedTime(precheckStarted).TotalSeconds:F6} s"));
+            var baselineProject = baselineWorkspace.Map(InputPath(testProject));
+            var selectedAssembly = switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null;
+            if (overlap)
+            {
+                cacheValidationStarted = Stopwatch.GetTimestamp();
+                pendingCacheValidation = LoadDeferredAsync();
+            }
+            else
+            {
+                await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, log);
+                LogCacheValidation(started);
+            }
+
+            async Task<(long Finished, long HashStarted, long HashFinished, List<string> Messages)> LoadDeferredAsync()
+            {
+                var messages = new List<string>();
+                long hashStarted = 0, hashFinished = 0;
+                // With captured attribution, LoadAsync reads the baseline outputs before yielding
+                // to the fingerprint task. Replay can then modify only its build workspace.
+                await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root, baselineProject, production,
+                    targetPath, selectedAssembly, timeout, cancellation, cachedAttribution, messages.Add,
+                    (begin, end) => (hashStarted, hashFinished) = (begin, end));
+                return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
+            }
+        }
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -52,16 +313,16 @@ internal sealed class EvaluationSession : IDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (!File.Exists(originalPath))
+            if (!File.Exists(InputPath(originalPath)))
                 continue;
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
-            var content = await File.ReadAllTextAsync(originalPath, cancellation);
+            var content = await File.ReadAllTextAsync(InputPath(originalPath), cancellation);
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
@@ -69,9 +330,9 @@ internal sealed class EvaluationSession : IDisposable
         cancellation.ThrowIfCancellationRequested();
         try
         {
-            using var workspace = new Workspace(root, cancellation);
-            await File.WriteAllTextAsync(workspace.Map(originals[index]), mutatedSource, cancellation);
-            return await EvaluateAsync(workspace.Map(testProject), cancellation);
+            using var workspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            await File.WriteAllTextAsync(workspace.Map(InputPath(originals[index])), mutatedSource, cancellation);
+            return await EvaluateAsync(workspace.Map(InputPath(testProject)), cancellation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -84,22 +345,89 @@ internal sealed class EvaluationSession : IDisposable
         if (selector is null)
             return false;
 
+        if (replaySnapshot is { } snapshot && replayCompilerSdk is { } server && compilerReplay is { } replay)
+        {
+            Workspace? original = null;
+            Workspace? staged = null;
+            try
+            {
+                if (pendingCacheValidation is not null)
+                    replayStarted = Stopwatch.GetTimestamp();
+                if (baselinePending)
+                    original = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                bool? replayed;
+                bool compilerStopped;
+                try
+                {
+                    baselineWorkspace.RestoreSnapshot(snapshot);
+                    foreach (var file in files)
+                        await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
+                            file.Content, cancellation);
+
+                    replayed = await replay.TryBuildAsync(server, timeout, cancellation, standaloneReplay,
+                        pendingCacheValidation is null ? null : FinishReplayPreparationAsync, log);
+                    CompilerReplayRejection = replay.Rejection;
+                }
+                finally
+                {
+                    compilerStopped = await TryStopCompilerAsync();
+                }
+
+                if (!compilerStopped)
+                    CompilerReplayRejection = "The private compiler did not shut down before validation.";
+                if (replayed == true && compilerStopped && original is not null)
+                {
+                    staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                    baselineWorkspace.RestoreSnapshot(original);
+                    original = null;
+                    log?.Invoke("Shared compiler replay completed before baseline tests.");
+                    if ((await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
+                        return false;
+                }
+                var replayTemplate = staged ?? baselineWorkspace;
+                if (replayed == true && compilerStopped && await ValidateReplayAsync(replayTemplate, cancellation))
+                {
+                    UsedCompilerReplay = true;
+                    switchedWorkspace = replayTemplate;
+                    staged = null;
+                    return true;
+                }
+                CompilerReplayRejection ??= "The replay output or unselected control failed validation.";
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+            {
+                CompilerReplayRejection = ex.Message;
+            }
+            finally
+            {
+                staged?.Dispose();
+                if (original is not null)
+                {
+                    using (original)
+                        baselineWorkspace.RestoreSnapshot(original);
+                }
+            }
+        }
+
+        if ((await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
+            return false;
+
         Workspace? template = null;
         try
         {
-            template = new Workspace(root, cancellation);
+            template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             if (switchedTestAssembly is { } assembly)
             {
                 // Custom output directories may already contain artifacts in the input.
-                var templateAssembly = template.Map(assembly);
+                var templateAssembly = template.Map(InputPath(assembly));
                 if (File.Exists(templateAssembly))
                     File.Delete(templateAssembly);
             }
 
             foreach (var file in files)
-                await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
+                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
-            var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+            var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true);
             if (build.Outcome != Outcome.Passed)
                 return false;
 
@@ -132,7 +460,8 @@ internal sealed class EvaluationSession : IDisposable
         try
         {
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id));
+            var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
+                useDirectPlan: UsedCompilerReplay);
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
@@ -141,28 +470,77 @@ internal sealed class EvaluationSession : IDisposable
         }
     }
 
-    public void Dispose()
+    private async Task<bool> ValidateReplayAsync(Workspace template, CancellationToken cancellation)
     {
-        using var baseline = baselineWorkspace;
-        switchedWorkspace?.Dispose();
+        var testAssembly = Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
+        var production = Path.Combine(Path.GetDirectoryName(testAssembly)!,
+            Path.GetFileNameWithoutExtension(project) + ".dll");
+        if (!File.Exists(production) ||
+            (await File.ReadAllBytesAsync(production, cancellation)).AsSpan()
+                .IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0)
+            return false;
+
+        using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+        return (await TestSwitchedAsync(template, control, cancellation, useDirectPlan: true)).Outcome == Outcome.Passed;
     }
 
-    private async Task<(RunResult Result, string[] Paths)> DiscoverSourcesAsync(
+    public async Task<bool> TryStopCompilerAsync()
+    {
+        if (compilerServer is not { } server)
+            return true;
+
+        try
+        {
+            await server.DisposeAsync();
+            compilerServer = null;
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"Private compiler cleanup failed: {ex.Message}");
+            return false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        using var snapshot = inputSnapshot;
+        using var baseline = baselineWorkspace;
+        using var replayInputs = replaySnapshot;
+        using var replay = compilerReplay;
+        using var switched = switchedWorkspace;
+        try
+        {
+            await CompleteCacheValidationAsync();
+        }
+        catch (OperationCanceledException)
+        {
+            // A canceled fingerprint must finish before the snapshot is deleted.
+        }
+        finally
+        {
+            await TryStopCompilerAsync();
+        }
+    }
+
+    private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
         string project, string workspace, CancellationToken cancellation)
     {
+        var propertiesToQuery = cache is null ? "TargetFrameworks" : "TargetFrameworks,TargetPath";
         var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
-            "msbuild", project, "-nologo", "-getProperty:TargetFrameworks", "-getItem:Compile");
+            "msbuild", project, "-nologo", $"-getProperty:{propertiesToQuery}", "-getItem:Compile");
         if (process.TimedOut)
-            return (new RunResult(Outcome.TimedOut, "Production source discovery timed out."), []);
+            return (new RunResult(Outcome.TimedOut, "Production source discovery timed out."), [], null);
         if (process.ExitCode != 0)
-            return (new RunResult(Outcome.RunnerError, process.Diagnostics), []);
+            return (new RunResult(Outcome.RunnerError, process.Diagnostics), [], null);
 
         try
         {
             using var document = JsonDocument.Parse(process.Output);
-            var frameworks = document.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString();
+            var properties = document.RootElement.GetProperty("Properties");
+            var frameworks = properties.GetProperty("TargetFrameworks").GetString();
             if (!string.IsNullOrWhiteSpace(frameworks))
-                return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), []);
+                return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), [], null);
 
             var paths = document.RootElement.GetProperty("Items").GetProperty("Compile").EnumerateArray()
                 .Select(item => item.GetProperty("FullPath").GetString()!)
@@ -172,13 +550,14 @@ internal sealed class EvaluationSession : IDisposable
                 .ToArray();
             var externalSource = paths.FirstOrDefault(path => !Workspace.Contains(workspace, path));
             if (externalSource is not null)
-                return (new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {externalSource}"), []);
+                return (new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {externalSource}"), [], null);
 
-            return (new RunResult(Outcome.Passed), paths);
+            var targetPath = properties.TryGetProperty("TargetPath", out var target) ? target.GetString() : null;
+            return (new RunResult(Outcome.Passed), paths, targetPath);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
-            return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), []);
+            return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), [], null);
         }
     }
 
@@ -189,30 +568,80 @@ internal sealed class EvaluationSession : IDisposable
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
-        bool rejectFrameworkTypeConflicts = false)
+        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null)
     {
-        string[] arguments = ["build", testProject, "--disable-build-servers", "--nologo"];
+        string[] arguments = server is null
+            ? ["build", testProject, "--disable-build-servers", "--nologo"]
+            : ["build", testProject, "--nologo", .. server.BuildArguments];
+        if (capture is not null)
+            arguments = [.. arguments, .. capture.CaptureArguments];
+        var environment = server is null ? null : new Dictionary<string, string>
+        {
+            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+            ["MSBUILDUSESERVER"] = "0",
+            ["MSBUILDDISABLENODEREUSE"] = "1"
+        };
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
-        var build = await DotnetProcess.RunAsync(Path.GetDirectoryName(testProject)!, timeout, cancellation, arguments);
+        var directory = Path.GetDirectoryName(testProject)!;
+        var remaining = timeout;
+        var usedSeparateRestore = separateRestore && capture is not null && server is not null;
+        if (usedSeparateRestore)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
+                ["restore", testProject, "--nologo", .. server!.BuildArguments, .. capture!.CaptureArguments]);
+            if (restore.TimedOut)
+                return new RunResult(Outcome.TimedOut, "Restore timed out.");
+            if (restore.ExitCode != 0)
+                return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            log?.Invoke(FormattableString.Invariant($"Original baseline restore: {elapsed.TotalSeconds:F6} s"));
+            remaining -= elapsed;
+            if (remaining <= TimeSpan.Zero)
+                return new RunResult(Outcome.TimedOut, "Baseline build timed out after restore.");
+            arguments = [.. arguments, "--no-restore"];
+        }
+
+        var buildStarted = Stopwatch.GetTimestamp();
+        var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (capture is not null)
+            log?.Invoke(FormattableString.Invariant(
+                $"Original baseline build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
+        if (!build.TimedOut && build.ExitCode == 0 && usedSeparateRestore)
+            log?.Invoke("Separate baseline restore used.");
         if (build.TimedOut)
             return new RunResult(Outcome.TimedOut, "Build timed out.");
         return build.ExitCode == 0 ? new RunResult(Outcome.Passed) : new RunResult(Outcome.BuildFailed, build.Diagnostics);
     }
 
-    private Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
-        CancellationToken cancellation, KeyValuePair<string, string>? selection = null)
+    private async Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
+        CancellationToken cancellation, KeyValuePair<string, string>? selection = null, bool useDirectPlan = false)
     {
-        var privateProject = workspace.Map(template.Map(testProject));
-        var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(switchedTestAssembly));
+        var privateProject = workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, testProject)));
+        var privateAssembly = switchedTestAssembly is null ? null :
+            workspace.Map(Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly)));
         if (privateAssembly is not null && !File.Exists(privateAssembly))
-            return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
+            return new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy.");
 
-        return TestAsync(privateProject, cancellation, selection, privateAssembly);
+        BaselineTestPlan? direct = null;
+        if (useDirectPlan && directTestPlan is { } plan && privateAssembly is not null &&
+            File.Exists(Path.ChangeExtension(privateAssembly, ".deps.json")) &&
+            File.Exists(Path.ChangeExtension(privateAssembly, ".runtimeconfig.json")))
+        {
+            direct = plan with { Assembly = privateAssembly };
+            log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
+        }
+        var started = Stopwatch.GetTimestamp();
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct);
+        var stage = selection is null ? "control" : "mutant";
+        log?.Invoke(FormattableString.Invariant(
+            $"Switched {stage} test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return result;
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -220,9 +649,15 @@ internal sealed class EvaluationSession : IDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (baseline is { } plan)
+            arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
+                $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
+                "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         if (selection is { } selector)
-            arguments = [.. arguments, "--environment", $"{selector.Key}={selector.Value}"];
-        var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, arguments);
+            arguments = baseline is null
+                ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
+                : [.. arguments, $"--environment:{selector.Key}={selector.Value}"];
+        var test = await DotnetProcess.RunAsync(directory, timeout, cancellation, baseline?.EnvironmentVariables, arguments);
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 

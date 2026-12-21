@@ -14,13 +14,87 @@ permissions:
 jobs:
   compare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: ${{ matrix.scenario && 25 || 15 }}
     strategy:
       fail-fast: false
       matrix:
         workload: [shared-operators, switched-assembly, relational-gap, no-coverage-gap, operator-exclusion-gap]
+        include:
+          - workload: incremental-operators
+            scenario: unchanged
+          - workload: incremental-switched-assembly
+            scenario: unchanged
+          - workload: incremental-switched-replay
+            scenario: unchanged
+          - workload: incremental-switched-separate-restore
+            scenario: unchanged
+          - workload: incremental-switched-standalone-replay
+            scenario: unchanged
+          - workload: incremental-switched-replay-before-test
+            scenario: unchanged
+          - workload: incremental-switched-two-workers
+            scenario: unchanged
+          - workload: incremental-switched-captured-attribution
+            scenario: unchanged
+          - workload: incremental-switched-direct-baseline
+            scenario: unchanged
+          - workload: incremental-switched-direct-tests
+            scenario: unchanged
+          - workload: incremental-switched-cache-overlap
+            scenario: unchanged
+          - workload: incremental-switched-integrated-baseline
+            scenario: unchanged
+          - workload: incremental-operators
+            scenario: test-only
+          - workload: incremental-switched-assembly
+            scenario: test-only
+          - workload: incremental-switched-replay
+            scenario: test-only
+          - workload: incremental-switched-separate-restore
+            scenario: test-only
+          - workload: incremental-switched-standalone-replay
+            scenario: test-only
+          - workload: incremental-switched-replay-before-test
+            scenario: test-only
+          - workload: incremental-switched-two-workers
+            scenario: test-only
+          - workload: incremental-switched-captured-attribution
+            scenario: test-only
+          - workload: incremental-switched-direct-baseline
+            scenario: test-only
+          - workload: incremental-switched-direct-tests
+            scenario: test-only
+          - workload: incremental-switched-cache-overlap
+            scenario: test-only
+          - workload: incremental-switched-integrated-baseline
+            scenario: test-only
+          - workload: incremental-operators
+            scenario: production
+          - workload: incremental-switched-assembly
+            scenario: production
+          - workload: incremental-switched-replay
+            scenario: production
+          - workload: incremental-switched-separate-restore
+            scenario: production
+          - workload: incremental-switched-standalone-replay
+            scenario: production
+          - workload: incremental-switched-replay-before-test
+            scenario: production
+          - workload: incremental-switched-two-workers
+            scenario: production
+          - workload: incremental-switched-captured-attribution
+            scenario: production
+          - workload: incremental-switched-direct-baseline
+            scenario: production
+          - workload: incremental-switched-direct-tests
+            scenario: production
+          - workload: incremental-switched-cache-overlap
+            scenario: production
+          - workload: incremental-switched-integrated-baseline
+            scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}
+      SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -28,6 +102,16 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.x
+        if: ${{ !(startsWith(matrix.workload, 'incremental-switched-direct-') || matrix.workload == 'incremental-switched-cache-overlap' || matrix.workload == 'incremental-switched-integrated-baseline') }}
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        if: (startsWith(matrix.workload, 'incremental-switched-direct-') || matrix.workload == 'incremental-switched-cache-overlap' || matrix.workload == 'incremental-switched-integrated-baseline')
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Verify the audited SDK is active
+        if: (startsWith(matrix.workload, 'incremental-switched-direct-') || matrix.workload == 'incremental-switched-cache-overlap' || matrix.workload == 'incremental-switched-integrated-baseline')
+        run: test "$(dotnet --version)" = 10.0.404
       - name: Verify harness logic
         run: python3 -B -m unittest discover -s benchmarks -v
       - name: Install pinned tools
@@ -37,7 +121,64 @@ jobs:
             --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-conformance --tool-path "$RUNNER_TEMP/rmut" \
             --add-source "$RUNNER_TEMP/feed"
+      - name: Compare incremental and fresh mutant reports
+        if: matrix.scenario
+        # Bound the full seed, comparison, and fresh-control sequence.
+        timeout-minutes: 20
+        run: |
+          patch=()
+          if [[ "$SCENARIO" != unchanged ]]; then
+            patch=(--incremental-patch "benchmarks/incremental/$SCENARIO.patch")
+          fi
+          status=0
+          python3 -B benchmarks/run.py compare "$WORKLOAD" --scenario incremental "${patch[@]}" \
+            --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
+            --output "$RUNNER_TEMP/result" --timeout 600 || status=$?
+          python3 - "$RUNNER_TEMP/result/pair-01/pair.json" "$SCENARIO" "$status" <<'PY'
+          import json
+          import sys
+
+          path, scenario, status = sys.argv[1:]
+          with open(path) as stream:
+              pair = json.load(stream)
+          stryker, rmut = pair["stryker"], pair["rmut"]
+          for tool in (stryker, rmut):
+              assert tool.get("exit_code") == 0 and "error" not in tool, tool
+              assert not tool["fresh_differential"]["unfinished"], tool["fresh_differential"]
+
+          def outcomes(sample):
+              return {tuple(row["identity"]): row["outcome"] for row in sample["mutants"]}
+
+          assert outcomes(stryker["seed"]) == outcomes(rmut["seed"])
+          assert outcomes(stryker["fresh"]) == outcomes(rmut["fresh"])
+          assert not any(rmut["fresh_differential"].values())
+          assert stryker["baseline_loaded"] and stryker["reused_outcomes"] == 0
+          assert stryker["git_changed_files"] == (0 if scenario == "unchanged" else 1), stryker
+
+          diff = rmut["seed_differential"]
+          if scenario == "test-only":
+              [changed] = diff["outcome_mismatches"]
+              assert (changed["stryker"]["outcome"], changed["rmut"]["outcome"]) == ("survived", "killed"), diff
+              assert not diff["stryker_only"] and not diff["rmut_only"], diff
+          elif scenario == "production":
+              assert len(diff["stryker_only"]) == len(diff["rmut_only"]) == 1, diff
+          else:
+              assert not any(diff.values()), diff
+
+          diff = pair["differential"]
+          assert not diff["stryker_only"] and not diff["rmut_only"] and not diff["unfinished"], diff
+          for row in diff["outcome_mismatches"]:
+              assert row["stryker"]["outcome"] == "ignored" and row["stryker"]["reason"] in {
+                  "Mutant not changed compared to target commit", "Removed by since filter",
+              }, diff
+          if scenario in ("unchanged", "test-only"):
+              assert len(diff["outcome_mismatches"]) == len(rmut["mutants"]), diff
+          if scenario == "production":
+              assert not any(diff.values()), diff
+          assert status == ("1" if diff["outcome_mismatches"] else "0"), diff
+          PY
       - name: Compare mutant reports
+        if: ${{ !matrix.scenario }}
         run: |
           results="$RUNNER_TEMP/result"
           status=0
@@ -62,9 +203,11 @@ jobs:
                   "killed", "killed", "killed", "killed", "survived",
               ], pair["rmut"]["mutants"]
           elif workload == "relational-gap":
-              assert status == "1" and not pair["equivalent"], diff
-              assert len(diff["stryker_only"]) == 1 and diff["stryker_only"][0][2:] == [">", "<"], diff
-              assert not diff["outcome_mismatches"], diff
+              assert status == "0" and pair["equivalent"], diff
+              assert sorted((row["identity"][2], row["identity"][3], row["outcome"])
+                            for row in pair["rmut"]["mutants"]) == [
+                  ("+", "-", "killed"), (">", "<", "survived"), (">", ">=", "survived"),
+              ], pair["rmut"]["mutants"]
           else:
               assert status == "1" and not pair["equivalent"], diff
               assert not diff["stryker_only"] and len(diff["outcome_mismatches"]) == 1, diff
@@ -76,13 +219,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: conformance-${{ matrix.workload }}
+          name: conformance-${{ matrix.workload }}${{ matrix.scenario && format('-{0}', matrix.scenario) || '' }}
           path: |
             ${{ runner.temp }}/result/*.json
             ${{ runner.temp }}/result/pair-*/pair.json
             ${{ runner.temp }}/result/pair-*/*/*.log
             ${{ runner.temp }}/result/pair-*/*/*.json
             ${{ runner.temp }}/result/pair-*/stryker/reports/*.json
+            ${{ runner.temp }}/result/pair-*/*/seed/*.json
+            ${{ runner.temp }}/result/pair-*/*/seed/*.log
+            ${{ runner.temp }}/result/pair-*/*/fresh/*.json
+            ${{ runner.temp }}/result/pair-*/*/fresh/*.log
+            ${{ runner.temp }}/result/pair-*/stryker/fresh/reports/*.json
           if-no-files-found: ignore
 
   real-projects:
