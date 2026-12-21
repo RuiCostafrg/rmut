@@ -169,7 +169,14 @@ fn operator_read_as_cast(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     None
 }
 
-pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Result<Discovery<'a>> {
+/// Look for switchable mutations only when `switched` is set, so that fresh runs
+/// do not pay for it.
+pub fn discover<'a>(
+    parser: &mut Parser,
+    path: &str,
+    source: &'a str,
+    switched: bool,
+) -> io::Result<Discovery<'a>> {
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| io::Error::other("C# parsing failed"))?;
@@ -180,7 +187,7 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
     }
     let mut cursor = tree.walk();
     let mut operators = Vec::new();
-    let mut can_instrument = true;
+    let mut can_instrument = switched;
     'walk: loop {
         let node = cursor.node();
         if node.kind() == "preproc_if" || node.kind() == "#if" {
@@ -188,18 +195,21 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
         }
         // A project-local type can shadow the framework selector even when
         // the compiler's type-conflict warning has been suppressed.
-        if matches!(
-            node.kind(),
-            "class_declaration"
-                | "struct_declaration"
-                | "record_declaration"
-                | "interface_declaration"
-                | "enum_declaration"
-                | "delegate_declaration"
-        ) && node.child_by_field_name("name").is_some_and(|name| {
-            let name = &source[name.byte_range()];
-            name.trim_start_matches('@') == "Environment" || name.contains('\\')
-        }) {
+        if can_instrument
+            && matches!(
+                node.kind(),
+                "class_declaration"
+                    | "struct_declaration"
+                    | "record_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "delegate_declaration"
+            )
+            && node.child_by_field_name("name").is_some_and(|name| {
+                let name = &source[name.byte_range()];
+                name.trim_start_matches('@') == "Environment" || name.contains('\\')
+            })
+        {
             can_instrument = false;
         }
         if node.kind() == "binary_expression" {
@@ -207,7 +217,12 @@ pub fn discover<'a>(parser: &mut Parser, path: &str, source: &'a str) -> io::Res
                 .child_by_field_name("operator")
                 .filter(|op| !op.is_missing())
             {
-                operators.push((operator.byte_range(), switch_range(node, source)));
+                let switch = if switched {
+                    switch_range(node, source)
+                } else {
+                    None
+                };
+                operators.push((operator.byte_range(), switch));
             }
         }
         if node.kind() == "cast_expression" {
@@ -271,7 +286,9 @@ mod tests {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let mutations = discover(&mut parser, "C.cs", &source).unwrap().mutations;
+        let mutations = discover(&mut parser, "C.cs", &source, false)
+            .unwrap()
+            .mutations;
         mutations
             .iter()
             .map(|mutation| {
