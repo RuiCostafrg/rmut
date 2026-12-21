@@ -149,7 +149,12 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     parser.set_language(&tree_sitter_c_sharp::LANGUAGE.into())?;
     let mut candidates = Vec::new();
     for source in &sources.paths {
-        match discovery::discover(&mut parser, &source.path, &source.content) {
+        match discovery::discover(
+            &mut parser,
+            &source.path,
+            &source.content,
+            sources.selector.is_some(),
+        ) {
             Ok(discovery) => candidates.push(discovery),
             Err(error) => {
                 let result = RunResult {
