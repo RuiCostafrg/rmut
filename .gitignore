@@ -3,3 +3,5 @@ obj/
 TestResults/
 *.nupkg
 StrykerOutput/
+
+__pycache__/
