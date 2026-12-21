@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Rmut.Cli;
 using Xunit;
 
@@ -32,6 +33,74 @@ public sealed class MutationRunnerTests
             result => Assert.Equal(Outcome.BuildFailed, result.Outcome));
         Assert.All(report.Mutants, result => Assert.Equal("prod/Calculator.cs", result.Path));
         fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task OutcomeReuseRequiresCompleteInputsAndAnIntactCache()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """);
+        using var files = new TemporaryDirectory();
+        var cache = Path.Combine(files.Directory.FullName, "outcomes.bin");
+        var manifest = Path.Combine(files.Directory.FullName, "inputs.json");
+        var dependency = Path.Combine(files.Directory.FullName, "data.txt");
+        File.WriteAllText(dependency, "first");
+        File.WriteAllText(manifest, """{"complete":true,"externalInputs":["data.txt"]}""");
+        var options = new OutcomeCacheOptions(cache, manifest);
+        var log = new List<string>();
+        var seed = await fixture.RunNativeAsync(log: log.Add, outcomeCache: options);
+        var mutant = Assert.Single(seed.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        Assert.DoesNotContain($"Reused outcome {mutant.Id}", log);
+
+        async Task CheckAsync(bool expectedHit)
+        {
+            log.Clear();
+            var run = await fixture.RunNativeAsync(log: log.Add, outcomeCache: options);
+            Assert.Equal(Outcome.Passed, run.Baseline.Outcome);
+            Assert.Equal(Identity(mutant), Identity(Assert.Single(run.Mutants)));
+            Assert.Equal(expectedHit, log.Contains($"Reused outcome {mutant.Id}"));
+        }
+
+        await CheckAsync(expectedHit: true);
+        File.WriteAllBytes(cache, File.ReadAllBytes(cache)[..40]);
+        await CheckAsync(expectedHit: false);
+        await CheckAsync(expectedHit: true);
+        File.WriteAllText(dependency, "second");
+        await CheckAsync(expectedHit: false);
+        File.Delete(dependency);
+        await CheckAsync(expectedHit: false);
+    }
+
+    [Fact]
+    public async Task SwitchedCacheDoesNotReuseFreshEntriesOrPublishFallbacks()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """);
+        using var files = new TemporaryDirectory();
+        var cache = Path.Combine(files.Directory.FullName, "outcomes.bin");
+        var manifest = Path.Combine(files.Directory.FullName, "inputs.json");
+        File.WriteAllText(manifest, """{"complete":true,"externalInputs":[]}""");
+        var options = new OutcomeCacheOptions(cache, manifest);
+        var fresh = await fixture.RunNativeAsync(outcomeCache: options);
+        Assert.Equal(Outcome.Killed, Assert.Single(fresh.Mutants).Outcome);
+        var freshCache = File.ReadAllBytes(cache);
+
+        var log = new List<string>();
+        var fallback = await fixture.RunNativeAsync(switched: true, log: log.Add,
+            switchedTestAssembly: "bin/Debug/net10.0/Missing.Tests.dll", outcomeCache: options);
+        Assert.Equal(Identity(Assert.Single(fresh.Mutants)), Identity(Assert.Single(fallback.Mutants)));
+        Assert.Contains("Switched build unavailable. Using fresh execution.", log);
+        Assert.DoesNotContain(log, line => line.StartsWith("Reused outcome ", StringComparison.Ordinal));
+        Assert.Equal(freshCache, File.ReadAllBytes(cache));
     }
 
     [Theory]
@@ -76,7 +145,7 @@ public sealed class MutationRunnerTests
             mutant => Assert.Equal(Outcome.Survived, mutant.Outcome),
             mutant => Assert.Equal(Outcome.BuildFailed, mutant.Outcome));
         string[] expectedExecutions = expectSwitched
-            ? [$"Switched execution {switched.Mutants[0].Id}", $"Switched execution {switched.Mutants[1].Id}", $"Switched execution {switched.Mutants[2].Id}"]
+            ? [.. switched.Mutants.Take(3).Select(mutant => $"Switched execution {mutant.Id}")]
             : [];
         Assert.Equal(expectedExecutions, log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         fixture.AssertInputsUnchanged();
@@ -173,6 +242,19 @@ public sealed class MutationRunnerTests
 
     private static object Identity(MutantResult mutant) =>
         new { mutant.Id, mutant.Path, mutant.Line, mutant.Original, mutant.Replacement, mutant.Outcome };
+
+    [Theory]
+    [InlineData("linux-x64", "linux")]
+    [InlineData("ubuntu.25.10-x64", "linux")]
+    [InlineData("linux-musl-x64", "linux-musl")]
+    [InlineData("alpine.3.22-x64", "linux-musl")]
+    public void DistributionRuntimesMatchThePortableEngine(string runtimeIdentifier, string linuxSystem)
+    {
+        var system = OperatingSystem.IsWindows() ? "win" : OperatingSystem.IsMacOS() ? "osx" : linuxSystem;
+        var architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant();
+
+        Assert.Equal($"{system}-{architecture}", NativeRunner.PortableRid(runtimeIdentifier));
+    }
 
     [Fact]
     public async Task FailingBaselineStopsBeforeRunningMutants()
@@ -317,8 +399,10 @@ public sealed class MutationRunnerTests
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
-            bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null) =>
-            NativeRunner.RunAsync(options with { Switched = switched, SwitchedTestAssembly = switchedTestAssembly },
+            bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
+            OutcomeCacheOptions? outcomeCache = null) =>
+            NativeRunner.RunAsync(options with
+                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 

@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::fmt::Write as _;
+use std::collections::BTreeMap;
+use std::fmt::Write;
 use std::io;
 use std::ops::Range;
 use tree_sitter::{Node, Parser};
@@ -21,26 +22,42 @@ impl Mutation<'_> {
         let left = &source[..self.start];
         let right = &source[self.end..];
         let replacement = self.replacement.as_ref();
-        let before = token_separator(left, replacement);
-        let after = token_separator(replacement, right);
+        let before = separator(left, replacement);
+        let after = separator(replacement, right);
         format!("{left}{before}{replacement}{after}{right}")
     }
 }
 
-fn token_separator(left: &str, right: &str) -> &'static str {
+fn separator(left: &str, right: &str) -> &'static str {
     match (left.as_bytes().last(), right.as_bytes().first()) {
-        (Some(b'+'), Some(b'+'))
-        | (Some(b'-'), Some(b'-'))
-        | (Some(b'/'), Some(b'/' | b'*'))
-        | (Some(b'&'), Some(b'&'))
-        | (Some(b'|'), Some(b'|')) => " ",
+        (Some(&left), Some(&right)) if tokens_merge(left, right) => " ",
         _ => "",
     }
 }
 
-// Restrict switching to whole expression-bodied methods with built-in integer
-// operands. Other contexts can depend on constant folding or contextual typing.
-fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
+/// Whether two adjacent C# tokens would be read as one operator or a comment
+/// opener. `verification/prove.sh` proves this against the C# operator table.
+fn tokens_merge(left: u8, right: u8) -> bool {
+    match right {
+        b'=' => matches!(
+            left,
+            b'+' | b'-' | b'*' | b'/' | b'%' | b'&' | b'|' | b'^' | b'!' | b'=' | b'<' | b'>'
+        ),
+        b'>' => matches!(left, b'-' | b'='),
+        b'*' => left == b'/',
+        b'+' | b'-' | b'&' | b'|' | b'<' | b'/' | b'?' | b':' | b'.' => left == right,
+        _ => false,
+    }
+}
+
+// Switch only complete expression-bodied methods with known primitive operands.
+fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
+    while let Some(parent) = node
+        .parent()
+        .filter(|parent| parent.kind() == "binary_expression")
+    {
+        node = parent;
+    }
     let arrow = node
         .parent()
         .filter(|parent| parent.kind() == "arrow_expression_clause")?;
@@ -52,68 +69,93 @@ fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
         || expression.contains("//")
         || expression.contains("/*")
-        || !matches!(text(method.child_by_field_name("returns")?), "int" | "bool")
     {
         return None;
     }
 
     let parameters = method.child_by_field_name("parameters")?;
     let mut cursor = parameters.walk();
-    let integers: Vec<_> = parameters
+    let primitives: Vec<_> = parameters
         .named_children(&mut cursor)
-        .filter(|parameter| parameter.child_by_field_name("type").map(text) == Some("int"))
-        .filter_map(|parameter| parameter.child_by_field_name("name").map(text))
+        .filter_map(|parameter| {
+            Some((
+                text(parameter.child_by_field_name("name")?),
+                text(parameter.child_by_field_name("type")?),
+            ))
+        })
         .collect();
-    for side in ["left", "right"] {
-        let operand = node.child_by_field_name(side)?;
-        let value = text(operand);
-        match operand.kind() {
-            "identifier" if integers.contains(&value) => {}
-            "integer_literal" if value.parse::<i32>().is_ok() => {}
-            _ => return None,
+
+    fn is_integer(node: Node<'_>, source: &str, primitives: &[(&str, &str)]) -> bool {
+        let value = &source[node.byte_range()];
+        match node.kind() {
+            "identifier" => primitives.contains(&(value, "int")),
+            "integer_literal" => value.parse::<i32>().is_ok(),
+            "binary_expression" => {
+                node.child_by_field_name("operator")
+                    .is_some_and(|operator| {
+                        matches!(&source[operator.byte_range()], "+" | "-" | "*" | "/" | "%")
+                    })
+                    && ["left", "right"].iter().all(|side| {
+                        node.child_by_field_name(side)
+                            .is_some_and(|operand| is_integer(operand, source, primitives))
+                    })
+            }
+            _ => false,
         }
     }
-    Some(node.byte_range())
+
+    let operator = text(node.child_by_field_name("operator")?);
+    let left = node.child_by_field_name("left")?;
+    let right = node.child_by_field_name("right")?;
+    let eligible = match (text(method.child_by_field_name("returns")?), operator) {
+        ("int", "+" | "-" | "*" | "/" | "%") => is_integer(node, source, &primitives),
+        ("bool", "==" | "!=" | "<" | "<=" | ">" | ">=") => {
+            [left, right].into_iter().all(|operand| {
+                operand.kind() != "binary_expression" && is_integer(operand, source, &primitives)
+            })
+        }
+        ("bool", "&&" | "||") => [left, right].into_iter().all(|operand| {
+            operand.kind() == "identifier" && primitives.contains(&(text(operand), "bool"))
+        }),
+        _ => false,
+    };
+    eligible.then(|| node.byte_range())
 }
 
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
-    let mut end = 0;
-    let mut instrumented = String::new();
-    // Discovery keeps all alternatives for one operator adjacent. Emit one
-    // conditional chain for its expression so only the selected alternative runs.
-    let switchable: Vec<_> = mutations
-        .iter()
-        .filter(|mutant| mutant.can_switch())
-        .collect();
-    for alternatives in switchable.chunk_by(|a, b| a.start == b.start) {
-        let Some(range) = &alternatives[0].switch else {
-            continue;
-        };
-        instrumented.push_str(&source[end..range.start]);
-        instrumented.push('(');
-        for mutant in alternatives {
-            let left = &source[range.start..mutant.start];
-            let right = &source[mutant.end..range.end];
-            let replacement = mutant.replacement.as_ref();
-            let before = token_separator(left, replacement);
-            let after = token_separator(replacement, right);
-            write!(
-                instrumented,
-                "(global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\") ? ({left}{before}{replacement}{after}{right}) : ",
-                mutant.id
-            )
-            .expect("writing to a String cannot fail");
+    let mut expressions = BTreeMap::<_, Vec<_>>::new();
+    for mutant in mutations {
+        if let Some(range) = &mutant.switch {
+            expressions
+                .entry((range.start, range.end))
+                .or_default()
+                .push(mutant);
         }
-        instrumented.push('(');
-        instrumented.push_str(&source[range.clone()]);
-        instrumented.push_str("))");
-        end = range.end;
     }
-    if instrumented.is_empty() {
+    if expressions.is_empty() {
         return None;
     }
-    instrumented.push_str(&source[end..]);
-    Some(instrumented)
+
+    let mut result = String::new();
+    let mut cursor = 0;
+    for ((start, end), mutants) in expressions {
+        result.push_str(&source[cursor..start]);
+        result.push('(');
+        for mutant in mutants {
+            let left = &source[start..mutant.start];
+            let right = &source[mutant.end..end];
+            let replacement = mutant.replacement.as_ref();
+            write!(result,
+                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? ({left} {replacement} {right}) : ",
+                mutant.id).expect("writing to String cannot fail");
+        }
+        result.push('(');
+        result.push_str(&source[start..end]);
+        result.push_str("))");
+        cursor = end;
+    }
+    result.push_str(&source[cursor..]);
+    Some(result)
 }
 
 impl Mutation<'_> {
@@ -145,6 +187,38 @@ pub struct Discovery<'a> {
     pub can_instrument: bool,
 }
 
+/// The grammar reads `(a) - b` as a cast of `-b`. C# reads it as a cast only when
+/// the parentheses cannot hold an expression, as in `(int)-b`. Return the binary
+/// operator that such a node hides.
+fn operator_read_as_cast(node: Node<'_>, source: &str) -> Option<Range<usize>> {
+    let target = node.child_by_field_name("type")?;
+    let is_expression = match target.kind() {
+        "identifier" | "qualified_name" => true,
+        // `a[0]` is an element access. `a[]` can only be a type.
+        "array_type" => target
+            .child_by_field_name("rank")
+            .is_some_and(|rank| rank.named_child_count() > 0),
+        _ => false,
+    };
+    if !is_expression {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    while value.kind() == "prefix_unary_expression" {
+        let operator = value.child(0)?.byte_range();
+        match &source[operator.clone()] {
+            // `(a)++ - b` hides the binary operator behind a postfix one.
+            "++" | "--" => value = value.named_child(0)?,
+            "+" | "-" | "*" => return Some(operator),
+            "&" if source[operator.start..].starts_with("&&") => {
+                return Some(operator.start..operator.end + 1)
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn discover<'a>(
     parser: &mut Parser,
     path: &str,
@@ -163,6 +237,7 @@ pub fn discover<'a>(
     let mut edits = Vec::new();
     let mut can_instrument = true;
     let mut excluded_end = 0;
+    let mut misread = None;
     'walk: loop {
         let node = cursor.node();
         if node.kind() == "preproc_if" || node.kind() == "#if" {
@@ -221,7 +296,28 @@ pub fn discover<'a>(
                 }
             }
         }
-        if stryker && included {
+        if included && node.kind() == "cast_expression" {
+            if let Some(operator) = operator_read_as_cast(node, source) {
+                misread = Some(operator.start);
+                let concatenates = stryker
+                    && &source[operator.clone()] == "+"
+                    && node
+                        .child_by_field_name("value")
+                        .and_then(first_syntax_child)
+                        .is_some_and(is_string);
+                if !concatenates {
+                    for &replacement in replacements(&source[operator.clone()]) {
+                        edits.push(Edit {
+                            range: operator.clone(),
+                            replacement: Cow::Borrowed(replacement),
+                            switch: None,
+                        });
+                    }
+                }
+            }
+        }
+        // The unary operator inside a misread cast is the binary one added above.
+        if stryker && included && misread != Some(node.start_byte()) {
             stryker_edits(node, source, &mut edits);
         }
         if cursor.goto_first_child() {
@@ -775,5 +871,66 @@ mod tests {
                 "All",
             ]
         );
+    }
+
+    fn edits(expression: &str, stryker: bool) -> Vec<String> {
+        let source = format!("class C {{ object M() => {expression}; }}");
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let mutations = discover(&mut parser, "C.cs", &source, stryker)
+            .unwrap()
+            .mutations;
+        mutations
+            .iter()
+            .map(|mutation| {
+                let edited = mutation.apply(&source);
+                edited["class C { object M() => ".len()..edited.len() - "; }".len()].to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_operators_after_a_parenthesized_operand() {
+        for (expression, expected) in [
+            ("(a) + b", vec!["(a) - b"]),
+            ("(a) - 1", vec!["(a) + 1"]),
+            ("(a.B) * b", vec!["(a.B) / b"]),
+            ("(a[0]) - b", vec!["(a[0]) + b"]),
+            ("(a) && b", vec!["(a) || b"]),
+            ("(a) - -b", vec!["(a) + -b"]),
+            ("(a)-- - b", vec!["(a)-- + b"]),
+            ("(a) - b - c", vec!["(a) + b - c", "(a) - b + c"]),
+        ] {
+            assert_eq!(edits(expression, false), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn leaves_casts_unchanged() {
+        for expression in [
+            "(int)-b",
+            "(a?)-b",
+            "(a[])-b",
+            "(global::A)-b",
+            "(A)(-1)",
+            "(A)b",
+            "(a) & b",
+        ] {
+            assert!(edits(expression, false).is_empty(), "{expression}");
+        }
+    }
+
+    #[test]
+    fn stryker_profile_edits_a_recovered_operator_once() {
+        for (expression, expected) in [
+            ("(a) - b", vec!["(a) + b"]),
+            ("(a) - -b", vec!["(a) + -b", "(a) - +b"]),
+            ("(a) + \"x\"", vec!["(a) + \"\""]),
+            ("(int)-b", vec!["(int)+b"]),
+        ] {
+            assert_eq!(edits(expression, true), expected, "{expression}");
+        }
     }
 }
