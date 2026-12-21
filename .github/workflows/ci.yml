@@ -14,6 +14,37 @@ permissions:
   contents: read
 
 jobs:
+  pdd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.pdd-kit/tools
+          key: pdd-kit-0.0.14-verus-0.2026.11.29.f823b28-rust-1.100.0-linux-x64
+      - name: Install pdd-kit
+        working-directory: ${{ runner.temp }}
+        run: |
+          fetch() {
+            curl --proto '=https' --proto-redir '=https' --retry 3 -fsSL "$1" -o "$2"
+            echo "$3  $2" | sha256sum --check
+          }
+          fetch https://nodejs.org/dist/v24.20.0/node-v24.20.0-linux-x64.tar.xz \
+            node.tar.xz 2f2c0da162318f0de47665410c7c8c2ed3d36c8f3105de4bbc61176c70a7cbf2
+          fetch https://github.com/githubnext/pdd-kit/releases/download/0.0.14/pdd-kit-0.0.14-linux-x64.tar.gz \
+            kit.tar.gz 6d462302a821f026a0dcdb345d1c297eace6e797ae51c11e7634cc31f365e0ce
+          tar -xf node.tar.xz
+          tar -xf kit.tar.gz
+          export PATH="$PWD/node-v24.20.0-linux-x64/bin:$PATH"
+          (cd pdd-kit && npm ci --omit=dev --ignore-scripts --no-audit --no-fund)
+          echo "$PWD/node-v24.20.0-linux-x64/bin" >> "$GITHUB_PATH"
+          echo "$PWD/pdd-kit/packages/core/bin" >> "$GITHUB_PATH"
+      - name: Prove the engine's token and outcome rules, then replay the built engine
+        run: bash verification/prove.sh
+
   audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

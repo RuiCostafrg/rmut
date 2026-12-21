@@ -46,6 +46,8 @@ packages and also runs weekly. CI retains the Cobertura and Stryker.NET reports.
 Stryker.NET 5.1.0 mutates the managed discovery engine, and the installed-tool
 fixture checks CLI behavior for one killed mutant and one survivor.
 
+The `pdd` check proves two rules of the Rust engine with Verus and tests the built engine over its protocol. See [what it covers](verification/README.md).
+
 ## Publish a release
 
 The GitHub Actions workflow publishes package `Rmut` to the NuGet.org V3 feed. A tag of the form `vMAJOR.MINOR.PATCH` sets the NuGet version by dropping the leading `v`. For example, `v0.1.0` publishes `Rmut` version `0.1.0`. The publish job uses the package that passed the build, tests, and installed-tool

@@ -65,6 +65,7 @@ public sealed class MutationEngineTests
     [InlineData("a---b", "a--+b")]
     [InlineData("a*/* keep */b", "a/ /* keep */b")]
     [InlineData("a**b", "a/ *b")]
+    [InlineData("a!!=b", "a! ==b")]
     [InlineData("(a)+b", "(a)-b")]
     [InlineData("(a.B)*b", "(a.B)/b")]
     [InlineData("(a[0])-b", "(a[0])+b")]
