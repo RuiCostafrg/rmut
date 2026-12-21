@@ -22,7 +22,7 @@ Add `--json report.json` to save the baseline and individual mutant outcomes.
 
 ## Verify a local package
 
-Run these commands from the repository root with the .NET 10 SDK, Bash, and jq.
+Run these commands from the repository root with the .NET 10 SDK, Cargo, a C compiler, Bash, and jq. The build compiles the Rust engine for the machine it runs on, so a package works only on the same operating system and processor type. The release workflow currently builds for Linux x64.
 
 ```sh
 feed="$(mktemp -d)"
