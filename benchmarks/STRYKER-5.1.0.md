@@ -21,7 +21,7 @@ Each row names a 5.1.0 `ignore-mutations` family. A fixture name links the famil
 | Family | Fixture or input | Rmut status |
 | --- | --- | --- |
 | `arithmetic` | `shared-operators`, `relational-gap`; also exercise subtraction, division, remainder and string concatenation | Partial. Fixtures cover addition and multiplication. |
-| `equality` | `shared-operators` (`==`), `relational-gap` (`>`); add other relational operators and relational patterns | Partial. Rmut emits one replacement per comparison. |
+| `equality` | `shared-operators` (`==`), `relational-gap` (`>`); add other relational operators and relational patterns | Partial. Both binary relational replacements match. Relational patterns remain open. |
 | `logical` | `shared-operators`, `operator-exclusion-gap`; add `\|\|`, logical XOR and binary patterns | Partial. |
 | `bitwise` | AND, OR, XOR and signed/unsigned shifts | Gap. |
 | `boolean` | Both Boolean literals | Gap. |
