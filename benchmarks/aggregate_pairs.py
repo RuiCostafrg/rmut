@@ -4,6 +4,7 @@
 import argparse
 import json
 import math
+import re
 from collections import Counter
 from pathlib import Path
 from statistics import median
@@ -11,6 +12,29 @@ from statistics import median
 from run import GATES, TOOLS, summarize, write_json
 
 PAIR_COUNT = 6
+
+
+def split_requests(log, requests):
+    """Replace parent times with disjoint phases, leaving concurrent work together."""
+    times = {key: value["elapsed_seconds"] for key, value in requests.items()}
+    for parent, phases in (
+        ("baseline request", ("baseline setup", "baseline build", "baseline snapshot",
+                              "baseline tests", "baseline cache")),
+        ("preparation request", ("switched compilation", "xunit control copy", "xunit control tests")),
+    ):
+        if parent not in times:
+            continue
+        children = {}
+        for phase in phases:
+            matches = re.findall(rf"^Incremental phase {phase}: 1 calls, (\d+\.\d+) elapsed seconds\.$", log, re.M)
+            if len(matches) == 1:
+                children[phase] = float(matches[0])
+        residual = times[parent] - sum(children.values())
+        if len(children) == len(phases) and residual >= -0.001 * len(phases):
+            times.pop(parent)
+            times.update(children)
+            times[parent + " overhead"] = max(0, residual)
+    return times
 
 
 def bottlenecks(pairs):
@@ -26,7 +50,18 @@ def bottlenecks(pairs):
             "median_share": median(t / p["rmut"]["elapsed_seconds"] for t, p in zip(times, pairs)),
             "max_seconds": max(times),
         }
+    breakdown = {}
+    if all("phase_seconds" in pair for pair in pairs):
+        common = set.intersection(*(set(pair["phase_seconds"]) for pair in pairs))
+        for phase in sorted(common):
+            durations = [p["phase_seconds"][phase] for p in pairs]
+            breakdown[phase] = {
+                "median_seconds": median(durations),
+                "median_share": median(d / p["rmut"]["elapsed_seconds"] for d, p in zip(durations, pairs)),
+                "pairs_where_phase_could_cover_gap": sum(0 < gap <= d for gap, d in zip(budgets, durations)),
+            }
     return {
+        "phase_breakdown": dict(sorted(breakdown.items(), key=lambda item: -item[1]["median_seconds"])),
         "worst_elapsed_gap_seconds": max(0, max(budgets)),
         "elapsed_gap_seconds_by_pair": {str(p["index"]): max(0, b) for p, b in zip(pairs, budgets)},
         "by_median_seconds": sorted(costs, key=lambda k: -costs[k]["median_seconds"]),
@@ -144,6 +179,10 @@ def aggregate(root):
                 raise ValueError("reported outcomes changed across pairs")
             reference_environment = identity
             reference_outcomes = outcomes
+            log = directory / f"pair-{index:02d}/rmut/tool.log"
+            if log.is_file() and "request_costs" in pair["rmut"]:
+                pair["phase_seconds"] = split_requests(log.read_text(errors="replace"),
+                                                       pair["rmut"]["request_costs"]["requests"])
             pairs.append(pair)
         except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
             errors.append(f"Pair {index}: {error}")

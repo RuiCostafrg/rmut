@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from aggregate_pairs import aggregate
+from aggregate_pairs import aggregate, split_requests
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import (GATES, verify_shared_client, verify_warning_plans, verify_dependency_passes, verify_selected_server, baseline_tasks, verify_concurrent_audit, reference_savings, compiler_windows, compiler_gc, verify_switched_replay, compiler_budget, compiler_client_seconds, verify_xunit_baseline, verify_downstream_analyzers, verify_private_heaps, verify_direct_xunit_control, verify_compiler_shutdown, profile_intervals, verify_prefix_rejection, verify_baseline_mode, verify_build_pgo, compiler_costs, compiler_counters, selected_batch_positions, emission_costs, invoke, run_tool, request_costs, outcome_agreement, raw_control_differential, since_projection,
                  summarize, switched_count, verify_baseline_seed, verify_compiler_audit, verify_local_compiler, verify_memory_edits, verify_snapshot_route, verify_warm_compiler, verify_xunit_inventory)
@@ -354,6 +354,18 @@ Incremental phase final cache validation: 1 calls, 1.250 elapsed seconds."""
         costs = request_costs(log, 5)
         self.assertEqual(costs["by_elapsed"], ["baseline request", "final cache validation"])
         self.assertEqual(costs["other_seconds"], 0.75)
+
+    def test_phase_breakdown_requires_complete_nonoverlapping_children(self):
+        requests = {"baseline request": {"elapsed_seconds": 8}}
+        log = "".join(f"Incremental phase baseline {phase}: 1 calls, {seconds}.000 elapsed seconds.\n"
+                      for phase, seconds in zip(("setup", "build", "snapshot", "tests", "cache"), (1, 3, 1, 1, 1)))
+        times = split_requests(log + "Incremental phase concurrent tests and audit: 1 calls, 0.900 elapsed seconds.\n",
+                               requests)
+        self.assertEqual(sum(times.values()), 8)
+        self.assertEqual(times["baseline build"], 3)
+        self.assertEqual(times["baseline request overhead"], 1)
+        for incomplete in (log + log, log.replace("3.000", "6.000"), log.replace("build", "unknown")):
+            self.assertEqual(split_requests(incomplete, requests), {"baseline request": 8})
 
     def test_request_costs_do_not_double_count_nested_work(self):
         log = """Incremental phase batch request: 2 calls, 1.500 elapsed seconds.

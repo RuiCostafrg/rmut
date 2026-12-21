@@ -1406,3 +1406,11 @@ raw and reported outcomes at all three stages. The filtered-to-standard
 ratios exclude warmup and are diagnostic only. The standard control always
 runs last and may benefit from warm filesystem caches. Only the original
 matched pair contributes to the Stryker performance verdict.
+
+Reprocessing the six standard-control artifacts with the phase breakdown
+puts the baseline build first at 4.431 seconds median and 40.3% median
+share of elapsed time. The batch of mutant tests took 1.793 seconds median.
+The breakdown replaces parent timers only when their disjoint children
+are available and fit within rounding tolerance. The concurrent audit
+stays inside baseline testing. A phase large enough to cover the gap is
+an optimization candidate, not an estimate of achievable savings.
