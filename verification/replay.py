@@ -118,6 +118,9 @@ def main():
     with ThreadPoolExecutor(4) as pool:
         results = list(pool.map(check_edits, cases))
     checked = [case for case, result in zip(cases, results) if result]
+    # The rest merge in the original text or are reported as unsupported. A lower
+    # count means the engine stopped handling something it used to.
+    assert len(checked) == 882, len(checked)
     assert {operator for _, operator, _ in checked} == set(REPLACEMENTS)
     for case in [("a!", "!=", "b"), ("a", "-", "+b"), ("a", "+", "-b"), ("a", "*", "/* c */b")]:
         assert case in checked, f"{case} was not exercised"

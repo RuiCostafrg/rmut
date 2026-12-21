@@ -1,6 +1,7 @@
 use sha2::{Digest, Sha256};
 use std::io;
-use tree_sitter::Parser;
+use std::ops::Range;
+use tree_sitter::{Node, Parser};
 
 pub struct Mutation<'a> {
     pub id: String,
@@ -62,6 +63,38 @@ fn replacement(operator: &str) -> Option<&'static str> {
     }
 }
 
+/// The grammar reads `(a) - b` as a cast of `-b`. C# reads it as a cast only when
+/// the parentheses cannot hold an expression, as in `(int)-b`. Return the binary
+/// operator that such a node hides.
+fn operator_read_as_cast(node: Node<'_>, source: &str) -> Option<Range<usize>> {
+    let target = node.child_by_field_name("type")?;
+    let is_expression = match target.kind() {
+        "identifier" | "qualified_name" => true,
+        // `a[0]` is an element access. `a[]` can only be a type.
+        "array_type" => target
+            .child_by_field_name("rank")
+            .is_some_and(|rank| rank.named_child_count() > 0),
+        _ => false,
+    };
+    if !is_expression {
+        return None;
+    }
+    let mut value = node.child_by_field_name("value")?;
+    while value.kind() == "prefix_unary_expression" {
+        let operator = value.child(0)?.byte_range();
+        match &source[operator.clone()] {
+            // `(a)++ - b` hides the binary operator behind a postfix one.
+            "++" | "--" => value = value.named_child(0)?,
+            "+" | "-" | "*" => return Some(operator),
+            "&" if source[operator.start..].starts_with("&&") => {
+                return Some(operator.start..operator.end + 1)
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 pub fn discover<'a>(
     parser: &mut Parser,
     path: &str,
@@ -89,6 +122,9 @@ pub fn discover<'a>(
             {
                 operators.push(operator.byte_range());
             }
+        }
+        if node.kind() == "cast_expression" {
+            operators.extend(operator_read_as_cast(node, source));
         }
         if cursor.goto_first_child() {
             continue;
@@ -131,4 +167,56 @@ pub fn discover<'a>(
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn edits(expression: &str) -> Vec<String> {
+        let source = format!("class C {{ object M() => {expression}; }}");
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let mutations = discover(&mut parser, "C.cs", &source).unwrap();
+        mutations
+            .iter()
+            .map(|mutation| {
+                let edited = mutation.apply(&source);
+                edited["class C { object M() => ".len()..edited.len() - "; }".len()].to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finds_operators_after_a_parenthesized_operand() {
+        for (expression, expected) in [
+            ("(a) + b", vec!["(a) - b"]),
+            ("(a) - 1", vec!["(a) + 1"]),
+            ("(a.B) * b", vec!["(a.B) / b"]),
+            ("(a[0]) - b", vec!["(a[0]) + b"]),
+            ("(a) && b", vec!["(a) || b"]),
+            ("(a) - -b", vec!["(a) + -b"]),
+            ("(a)-- - b", vec!["(a)-- + b"]),
+            ("(a) - b - c", vec!["(a) + b - c", "(a) - b + c"]),
+        ] {
+            assert_eq!(edits(expression), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn leaves_casts_unchanged() {
+        for expression in [
+            "(int)-b",
+            "(a?)-b",
+            "(a[])-b",
+            "(global::A)-b",
+            "(A)(-1)",
+            "(A)b",
+            "(a) & b",
+        ] {
+            assert!(edits(expression).is_empty(), "{expression}");
+        }
+    }
 }

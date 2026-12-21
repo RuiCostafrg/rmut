@@ -6,7 +6,7 @@ Rmut is a .NET tool that checks how well your tests detect changes to C# code. I
 
 ## Install and run
 
-Install the .NET 10 SDK, then install the `Rmut` package from NuGet.org once a release is available.
+Install the .NET 10 SDK, then install the `Rmut` package from NuGet.org once a release is available. The package contains a Rust engine built for one operating system and processor type. The release workflow currently builds it for Linux x64.
 
 ```sh
 dotnet tool install --global Rmut --source https://api.nuget.org/v3/index.json
@@ -20,9 +20,11 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 Add `--json report.json` to save the baseline and individual mutant outcomes.
 
+Rmut stops with a discovery error, before running any mutant, when a production file contains conditional compilation (`#if`) or C# syntax its Rust parser does not support.
+
 ## Verify a local package
 
-Run these commands from the repository root with the .NET 10 SDK, Cargo, a C compiler, Bash, and jq. The build compiles the Rust engine for the machine it runs on, so a package works only on the same operating system and processor type. The release workflow currently builds for Linux x64.
+Run these commands from the repository root with the .NET 10 SDK, Cargo, a C compiler, Bash, and jq.
 
 ```sh
 feed="$(mktemp -d)"
@@ -43,6 +45,8 @@ macOS ARM64, and Windows x64. The advisory audit checks direct and transitive
 packages and also runs weekly. CI retains the Cobertura and Stryker.NET reports.
 Stryker.NET 5.1.0 mutates the managed discovery engine, and the installed-tool
 fixture checks CLI behavior for one killed mutant and one survivor.
+
+The `pdd` check proves two rules of the Rust engine with Verus and tests the built engine over its protocol. See [what it covers](verification/README.md).
 
 ## Publish a release
 
