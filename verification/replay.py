@@ -44,7 +44,7 @@ def tokens(text):
     return found
 
 
-def drive(source, baseline="passed", outcome="testFailed"):
+def drive(source, baseline="passed", outcome="testFailed", deferred=False):
     """Play the .NET host. Return the evaluated sources and the final report."""
     edits = []
     with subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as engine:
@@ -52,6 +52,11 @@ def drive(source, baseline="passed", outcome="testFailed"):
             request = json.loads(line)
             match request["command"]:
                 case "baseline":
+                    # A deferred baseline is provisionally passed until it is validated.
+                    reply = {"result": {"outcome": "passed" if deferred else baseline, "details": None},
+                             "deferred": deferred}
+                case "validateBaseline":
+                    assert deferred and not edits, source
                     reply = {"outcome": baseline, "details": None}
                 case "sources":
                     reply = {"result": {"outcome": "passed", "details": None},
@@ -133,9 +138,10 @@ def main():
         _, report = drive(source, outcome=outcome)
         assert [mutant["outcome"] for mutant in report["mutants"]] == [verdict], report
         if outcome != "passed":
-            edits, report = drive(source, baseline=outcome)
-            assert not edits and not report["mutants"], report
-            assert report["baseline"]["outcome"] == outcome, report
+            for deferred in (False, True):
+                edits, report = drive(source, baseline=outcome, deferred=deferred)
+                assert not edits and not report["mutants"], report
+                assert report["baseline"]["outcome"] == outcome, report
     print(f"{len(checked)} of {len(cases)} operator contexts and {len(verdicts)} outcomes passed")
 
 
