@@ -185,9 +185,11 @@ jobs:
                   "killed", "killed", "killed", "killed", "survived",
               ], pair["rmut"]["mutants"]
           elif workload == "relational-gap":
-              assert status == "1" and not pair["equivalent"], diff
-              assert len(diff["stryker_only"]) == 1 and diff["stryker_only"][0][2:] == [">", "<"], diff
-              assert not diff["outcome_mismatches"], diff
+              assert status == "0" and pair["equivalent"], diff
+              assert sorted((row["identity"][2], row["identity"][3], row["outcome"])
+                            for row in pair["rmut"]["mutants"]) == [
+                  ("+", "-", "killed"), (">", "<", "survived"), (">", ">=", "survived"),
+              ], pair["rmut"]["mutants"]
           else:
               assert status == "1" and not pair["equivalent"], diff
               assert not diff["stryker_only"] and len(diff["outcome_mismatches"]) == 1, diff
