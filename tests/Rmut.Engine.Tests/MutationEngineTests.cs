@@ -55,7 +55,7 @@ public sealed class MutationEngineTests
     [Fact]
     public void SkipsTypeDelimitersAndUnaryOperators()
     {
-        const string source = "List<int> values = new(); var value = -1; var flag = !true;";
+        const string source = "List<int> values = new(); var value = -1; var flag = !true; var cast = (int)-value; var other = (A)(-1);";
         Assert.Empty(MutationEngine.Discover("Sample.cs", source));
     }
 
@@ -65,6 +65,11 @@ public sealed class MutationEngineTests
     [InlineData("a---b", "a--+b")]
     [InlineData("a*/* keep */b", "a/ /* keep */b")]
     [InlineData("a**b", "a/ *b")]
+    [InlineData("(a)+b", "(a)-b")]
+    [InlineData("(a.B)*b", "(a.B)/b")]
+    [InlineData("(a[0])-b", "(a[0])+b")]
+    [InlineData("(a)&&b", "(a)||b")]
+    [InlineData("(a)-- - b", "(a)-- + b")]
     public void PreservesAdjacentTokens(string expression, string mutatedExpression)
     {
         var mutant = Assert.Single(MutationEngine.Discover("Sample.cs", $"var result = {expression};"));
