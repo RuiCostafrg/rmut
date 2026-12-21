@@ -47,14 +47,18 @@ internal static class NativeRunner
         await using var session = new EvaluationSession(options, timeout, cancellation, log);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
         var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
+        // Windows has no executable permission to restore, and it can keep the file
+        // locked for a moment after the engine exits, so a copy could not be deleted.
+        if (OperatingSystem.IsWindows())
+            return await RunEngineAsync(packagedBinary, session, log, cancellation);
+
         // NuGet extraction may discard executable permissions. Restore them on a private copy.
         var directory = Directory.CreateTempSubdirectory("rmut-engine-");
         try
         {
             var binary = Path.Combine(directory.FullName, binaryName);
             File.Copy(packagedBinary, binary);
-            if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
             var compilerStopped = await session.TryStopCompilerAsync();
