@@ -1414,3 +1414,20 @@ The breakdown replaces parent timers only when their disjoint children
 are available and fit within rounding tolerance. The concurrent audit
 stays inside baseline testing. A phase large enough to cover the gap is
 an optimization candidate, not an estimate of achievable savings.
+
+## Same-package control on 8dee76b
+
+[Run 50702992846](https://github.com/RuiCostafrg/rmut/actions/runs/50702992846)
+passed after one warmup. Across five measured pairs, the filtered trial
+used 0.429 elapsed (0.429–0.496), 0.490 CPU (0.490–0.555) and 0.688 peak
+memory (0.577–0.745) relative to Stryker, using ratios of medians. The
+baseline build still led at 3.160 seconds median. The filtered trial took
+72.5–87.7% of the elapsed time of its same-package standard control.
+
+Both Rmut configurations agreed on raw and reported outcomes for all 396
+edits in all three stages of every pair. Stryker matched the reported
+outcomes. The edited run executed eight mutants (three killed and five
+survived), with 56 raw build failures and 332 not run. Seed and fresh
+raw reports each included one runner error and one timeout. This verifies
+the opt-in incremental experiment only. It does not establish a clean
+whole-project pass or preservation of analyzer warnings.
