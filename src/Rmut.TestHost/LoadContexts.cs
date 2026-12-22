@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Text.Json;
 
 namespace Rmut.TestHost;
 
@@ -10,6 +12,7 @@ namespace Rmut.TestHost;
 internal sealed class FrameworkContext(string testAssembly) : AssemblyLoadContext("rmut-framework")
 {
     private readonly TestDirectory directory = new(testAssembly);
+    private readonly ConcurrentDictionary<string, bool> helpers = [];
 
     // Use whole names where possible. A project may well be called MSTestSamples or xunit.extensions.
     public static bool IsFramework(string name) =>
@@ -27,21 +30,22 @@ internal sealed class FrameworkContext(string testAssembly) : AssemblyLoadContex
         name is "Microsoft.VisualStudio.TestPlatform.ObjectModel" or "Microsoft.TestPlatform.CoreUtilities" or
             "Microsoft.TestPlatform.PlatformAbstractions";
 
-    // Tools that adapters and engines use on their own behalf. Tests do not call them.
-    public static bool IsToolOnly(string name) =>
+    /// <summary>
+    /// Whether an adapter may load its own copy of an assembly. That is safe for a package that only the adapter
+    /// calls. A package that uses the test framework may be an extension whose state belongs to the tests.
+    /// </summary>
+    private bool IsHelper(string name) => helpers.GetOrAdd(name, _ =>
         name.EndsWith("testadapter", StringComparison.OrdinalIgnoreCase) ||
-        name.StartsWith("nunit.engine", StringComparison.OrdinalIgnoreCase) ||
-        name is "testhost" or "testcentric.engine.metadata" or "Microsoft.ApplicationInsights" or
-            // Old xUnit runners read the dependency list with these. A project that uses them gets its own copy.
-            "Microsoft.Extensions.DependencyModel" or "Microsoft.DotNet.PlatformAbstractions";
+        directory.IsPackage(name) && directory.Find(new AssemblyName(name)) is { } path &&
+        !ProjectScan.References(path).Any(IsFramework));
 
     /// <summary>Project code in this context would keep its static state from one mutant to the next.</summary>
     public string? FindStray() =>
         Assemblies.Where(assembly => !assembly.IsDynamic).Select(assembly => assembly.GetName().Name!)
-            .FirstOrDefault(name => !IsFramework(name) && !IsToolOnly(name));
+            .FirstOrDefault(name => !IsFramework(name) && !IsHelper(name));
 
     protected override Assembly? Load(AssemblyName name) =>
-        !IsHostOwned(name.Name!) && (IsFramework(name.Name!) || IsToolOnly(name.Name!)) &&
+        !IsHostOwned(name.Name!) && (IsFramework(name.Name!) || IsHelper(name.Name!)) &&
         directory.Find(name) is { } path ? LoadFromAssemblyPath(path) : null;
 
     protected override nint LoadUnmanagedDll(string name) =>
@@ -78,6 +82,7 @@ internal sealed class TestDirectory(string testAssembly)
 {
     private readonly AssemblyDependencyResolver resolver = new(testAssembly);
     private readonly string directory = Path.GetDirectoryName(testAssembly)!;
+    private readonly Lazy<HashSet<string>> packages = new(() => ReadPackages(Path.ChangeExtension(testAssembly, ".deps.json")));
 
     public string? Find(AssemblyName name)
     {
@@ -89,9 +94,27 @@ internal sealed class TestDirectory(string testAssembly)
         return File.Exists(beside) && !Platform.Contains(name.Name!) ? beside : null;
     }
 
+    /// <summary>Whether the project's dependency file says that an assembly comes from a package.</summary>
+    public bool IsPackage(string name) => packages.Value.Contains(name);
+
     public string? FindNative(string name) => resolver.ResolveUnmanagedDllToPath(name);
 
     private static readonly HashSet<string> Platform =
         [.. ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "").Split(Path.PathSeparator)
             .Select(path => Path.GetFileNameWithoutExtension(path))];
+
+    private static HashSet<string> ReadPackages(string dependencyFile)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(dependencyFile));
+        var libraries = document.RootElement.GetProperty("libraries");
+        return
+        [
+            .. from target in document.RootElement.GetProperty("targets").EnumerateObject()
+               from library in target.Value.EnumerateObject()
+               where library.Value.TryGetProperty("runtime", out _) &&
+                   libraries.GetProperty(library.Name).GetProperty("type").GetString() == "package"
+               from file in library.Value.GetProperty("runtime").EnumerateObject()
+               select Path.GetFileNameWithoutExtension(file.Name)
+        ];
+    }
 }

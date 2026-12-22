@@ -30,6 +30,17 @@ internal static class ProjectScan
         ["System.Reflection.Assembly"] = ["LoadFrom", "UnsafeLoadFrom"]
     };
 
+    /// <summary>Names the assemblies that a file refers to.</summary>
+    public static string[] References(string path)
+    {
+        using var stream = File.OpenRead(path);
+        using var image = new PEReader(stream);
+        if (!image.HasMetadata)
+            return [];
+        var metadata = image.GetMetadataReader();
+        return [.. metadata.AssemblyReferences.Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name))];
+    }
+
     public static string? FindUnsafe(string path)
     {
         using var stream = File.OpenRead(path);
