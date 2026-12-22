@@ -12,6 +12,10 @@ on:
         description: Collect a separate switched process-tree diagnostic
         type: boolean
         default: false
+      require-targets:
+        description: Fail when a performance target is missed
+        type: boolean
+        default: false
   push:
     branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore]
     paths:
@@ -55,6 +59,7 @@ jobs:
       - name: Run paired benchmark
         env:
           WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          REQUIRE_TARGETS: ${{ inputs.require-targets && '--require-targets' || '' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           report="$RUNNER_TEMP/benchmark-evidence"
@@ -82,7 +87,8 @@ jobs:
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" "${scenario[@]}" \
               --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" \
-              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results"
+              --cgroup "$parent" --pairs 5 --warmups 1 --timeout 300 --output "$report/results" \
+              ${REQUIRE_TARGETS:+"$REQUIRE_TARGETS"}
           )
       - name: Profile switched process tree
         if: ${{ !cancelled() && inputs.profile && !startsWith(inputs.workload, 'incremental-') }}
