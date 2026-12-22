@@ -6,7 +6,7 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse]
+    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes]
     paths:
       - '.github/workflows/paired-benchmark.yml'
       - 'benchmarks/run.py'
@@ -55,7 +55,7 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Run paired benchmark
         env:
-          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-switched-outcomes' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
           REQUIRE_TARGETS: ${{ inputs.require-targets && '--require-targets' || '' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -76,7 +76,7 @@ jobs:
           sudo mkdir "$parent/harness"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           scenario=()
-          if [[ "$WORKLOAD" == incremental-operators ]]; then
+          if [[ "$WORKLOAD" == incremental-* ]]; then
             scenario=(--scenario incremental --incremental-patch benchmarks/incremental/production.patch)
           fi
           (
@@ -88,7 +88,7 @@ jobs:
               ${REQUIRE_TARGETS:+"$REQUIRE_TARGETS"}
           )
       - name: Profile switched process tree
-        if: ${{ !cancelled() && inputs.profile && inputs.workload != 'incremental-operators' }}
+        if: ${{ !cancelled() && inputs.profile && !startsWith(inputs.workload, 'incremental-') }}
         env:
           WORKLOAD: ${{ inputs.workload }}
         run: |
