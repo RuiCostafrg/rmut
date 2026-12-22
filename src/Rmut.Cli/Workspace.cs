@@ -15,10 +15,12 @@ internal sealed class Workspace : IDisposable
     public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false)
     {
         SourceRoot = sourceRoot;
-        Root = Directory.CreateTempSubdirectory("rmut-").FullName;
+        // Restore omits project references when the path goes through a link, as the
+        // default temporary directory does on macOS.
+        Root = RealPath(Directory.CreateTempSubdirectory("rmut-").FullName);
         try
         {
-            if (Contains(SourceRoot, Root))
+            if (Contains(RealPath(SourceRoot), Root))
                 throw new IOException("The temporary directory is inside the input workspace.");
             CopyDirectory(SourceRoot, Root, cancellation, includeBuildOutputs);
         }
@@ -60,6 +62,20 @@ internal sealed class Workspace : IDisposable
             throw new IOException("Projects must share a workspace below the filesystem root.");
 
         return root.FullName;
+    }
+
+    public static string RealPath(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return path;
+
+        var resolved = "/";
+        foreach (var name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = new DirectoryInfo(Path.Combine(resolved, name));
+            resolved = next.ResolveLinkTarget(returnFinalTarget: true) is { } target ? RealPath(target.FullName) : next.FullName;
+        }
+        return resolved;
     }
 
     public static bool Contains(string root, string path)
