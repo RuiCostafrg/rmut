@@ -66,6 +66,9 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 
     public void Forget()
     {
+        foreach (var assembly in AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies)
+            FrameworkCaches.Clear(assembly.GetType("Xunit.Sdk.SerializationHelper"));
+
         // MSTest recreates its service object, which holds most of its caches, when the next run asks for it.
         foreach (var assembly in AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies)
         {
@@ -101,6 +104,7 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         private int failed;
         private string? failure;
         private string? error;
+        private string? warning;
 
         public bool EnableShutdownAfterTestRun { get; set; }
 
@@ -110,7 +114,7 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
             ({ } message, _, _) => new WarmResult(WarmOutcome.Unknown, passed, failed, message),
             (_, > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, failure),
             (_, _, > 0) => new WarmResult(WarmOutcome.Passed, passed),
-            _ => new WarmResult(WarmOutcome.Unknown, Detail: "No tests ran.")
+            _ => new WarmResult(WarmOutcome.Unknown, Detail: $"No tests ran. {warning}".TrimEnd())
         };
 
         public void RecordResult(TestResult result)
@@ -131,6 +135,12 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 
         public void SendMessage(TestMessageLevel level, string message)
         {
+            if (level == TestMessageLevel.Warning)
+            {
+                lock (gate)
+                    warning ??= message;
+            }
+
             // The xUnit adapter logs one of these for each failed test in addition to its result.
             if (level != TestMessageLevel.Error ||
                 message.StartsWith("[xUnit.net ", StringComparison.Ordinal) && message.TrimEnd().EndsWith(" [FAIL]", StringComparison.Ordinal))
@@ -190,16 +200,4 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
     }
 
     private Type Get(string name) => framework.GetType($"NUnit.Framework.{name}", throwOnError: true)!;
-}
-
-internal static class FrameworkCaches
-{
-    public static void Clear(Type? type)
-    {
-        foreach (var field in type?.GetFields(BindingFlags.Static | BindingFlags.NonPublic) ?? [])
-        {
-            if (typeof(IDictionary).IsAssignableFrom(field.FieldType))
-                (field.GetValue(null) as IDictionary)?.Clear();
-        }
-    }
 }
