@@ -10,6 +10,7 @@ pub struct Mutation<'a> {
     pub replacement: &'static str,
     start: usize,
     end: usize,
+    switch: Option<Range<usize>>,
 }
 
 impl Mutation<'_> {
@@ -44,6 +45,74 @@ fn tokens_merge(left: u8, right: u8) -> bool {
     }
 }
 
+// Restrict switching to whole expression-bodied methods with built-in integer
+// operands. Other contexts can depend on constant folding or contextual typing.
+fn switch_range(node: Node<'_>, source: &str) -> Option<Range<usize>> {
+    let arrow = node
+        .parent()
+        .filter(|parent| parent.kind() == "arrow_expression_clause")?;
+    let method = arrow
+        .parent()
+        .filter(|parent| parent.kind() == "method_declaration")?;
+    let text = |node: Node<'_>| &source[node.byte_range()];
+    let expression = text(node);
+    if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        || expression.contains("//")
+        || expression.contains("/*")
+        || !matches!(text(method.child_by_field_name("returns")?), "int" | "bool")
+    {
+        return None;
+    }
+
+    let parameters = method.child_by_field_name("parameters")?;
+    let mut cursor = parameters.walk();
+    let integers: Vec<_> = parameters
+        .named_children(&mut cursor)
+        .filter(|parameter| parameter.child_by_field_name("type").map(text) == Some("int"))
+        .filter_map(|parameter| parameter.child_by_field_name("name").map(text))
+        .collect();
+    for side in ["left", "right"] {
+        let operand = node.child_by_field_name(side)?;
+        let value = text(operand);
+        match operand.kind() {
+            "identifier" if integers.contains(&value) => {}
+            "integer_literal" if value.parse::<i32>().is_ok() => {}
+            _ => return None,
+        }
+    }
+    Some(node.byte_range())
+}
+
+pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
+    let mut end = source.len();
+    let mut pieces = Vec::new();
+    for mutant in mutations.iter().rev() {
+        let Some(range) = &mutant.switch else {
+            continue;
+        };
+        let original = &source[range.clone()];
+        let left = &source[range.start..mutant.start];
+        let right = &source[mutant.end..range.end];
+        pieces.push(format!(
+            "(global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? ({left}{}{right}) : ({original})){}",
+            mutant.id, mutant.replacement, &source[range.end..end]
+        ));
+        end = range.start;
+    }
+    if pieces.is_empty() {
+        return None;
+    }
+    let mut instrumented = source[..end].to_owned();
+    instrumented.extend(pieces.into_iter().rev());
+    Some(instrumented)
+}
+
+impl Mutation<'_> {
+    pub fn can_switch(&self) -> bool {
+        self.switch.is_some()
+    }
+}
+
 fn replacement(operator: &str) -> Option<&'static str> {
     match operator {
         "+" => Some("-"),
@@ -61,6 +130,11 @@ fn replacement(operator: &str) -> Option<&'static str> {
         "||" => Some("&&"),
         _ => None,
     }
+}
+
+pub struct Discovery<'a> {
+    pub mutations: Vec<Mutation<'a>>,
+    pub can_instrument: bool,
 }
 
 /// The grammar reads `(a) - b` as a cast of `-b`. C# reads it as a cast only when
@@ -95,11 +169,14 @@ fn operator_read_as_cast(node: Node<'_>, source: &str) -> Option<Range<usize>> {
     None
 }
 
+/// Look for switchable mutations only when `switched` is set, so that fresh runs
+/// do not pay for it.
 pub fn discover<'a>(
     parser: &mut Parser,
     path: &str,
     source: &'a str,
-) -> io::Result<Vec<Mutation<'a>>> {
+    switched: bool,
+) -> io::Result<Discovery<'a>> {
     let tree = parser
         .parse(source, None)
         .ok_or_else(|| io::Error::other("C# parsing failed"))?;
@@ -110,21 +187,46 @@ pub fn discover<'a>(
     }
     let mut cursor = tree.walk();
     let mut operators = Vec::new();
+    let mut can_instrument = switched;
     'walk: loop {
         let node = cursor.node();
         if node.kind() == "preproc_if" || node.kind() == "#if" {
             return Err(io::Error::other("conditional compilation is unsupported"));
+        }
+        // A project-local type can shadow the framework selector even when
+        // the compiler's type-conflict warning has been suppressed.
+        if can_instrument
+            && matches!(
+                node.kind(),
+                "class_declaration"
+                    | "struct_declaration"
+                    | "record_declaration"
+                    | "interface_declaration"
+                    | "enum_declaration"
+                    | "delegate_declaration"
+            )
+            && node.child_by_field_name("name").is_some_and(|name| {
+                let name = &source[name.byte_range()];
+                name.trim_start_matches('@') == "Environment" || name.contains('\\')
+            })
+        {
+            can_instrument = false;
         }
         if node.kind() == "binary_expression" {
             if let Some(operator) = node
                 .child_by_field_name("operator")
                 .filter(|op| !op.is_missing())
             {
-                operators.push(operator.byte_range());
+                let switch = if switched {
+                    switch_range(node, source)
+                } else {
+                    None
+                };
+                operators.push((operator.byte_range(), switch));
             }
         }
         if node.kind() == "cast_expression" {
-            operators.extend(operator_read_as_cast(node, source));
+            operators.extend(operator_read_as_cast(node, source).map(|operator| (operator, None)));
         }
         if cursor.goto_first_child() {
             continue;
@@ -139,13 +241,13 @@ pub fn discover<'a>(
         }
     }
 
-    operators.sort_unstable_by_key(|range| range.start);
+    operators.sort_unstable_by_key(|(range, _)| range.start);
     let mut offset = 0;
     let mut line = 1;
     let mut previous = 0;
-    Ok(operators
+    let mutations = operators
         .into_iter()
-        .filter_map(|range| {
+        .filter_map(|(range, switch)| {
             let original = &source[range.clone()];
             let replacement = replacement(original)?;
             let prefix = &source[previous..range.start];
@@ -164,9 +266,14 @@ pub fn discover<'a>(
                 replacement,
                 start: range.start,
                 end: range.end,
+                switch,
             })
         })
-        .collect())
+        .collect();
+    Ok(Discovery {
+        mutations,
+        can_instrument,
+    })
 }
 
 #[cfg(test)]
@@ -179,7 +286,9 @@ mod tests {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let mutations = discover(&mut parser, "C.cs", &source).unwrap();
+        let mutations = discover(&mut parser, "C.cs", &source, false)
+            .unwrap()
+            .mutations;
         mutations
             .iter()
             .map(|mutation| {

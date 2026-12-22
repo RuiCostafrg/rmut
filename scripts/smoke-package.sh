@@ -43,6 +43,15 @@ NUGET_PACKAGES="$work_for_dotnet/packages" dotnet tool install Rmut --version "$
   --tool-path "$work_for_dotnet/tools" --configfile "$work_for_dotnet/tool.NuGet.Config" --no-http-cache
 "$tool" run --project Calculator/Calculator.csproj \
   --test-project Calculator.Tests/Calculator.Tests.csproj --json "$work_for_dotnet/report.json"
+"$tool" run --project Calculator/Calculator.csproj \
+  --test-project Calculator.Tests/Calculator.Tests.csproj --execution switched \
+  --json "$work_for_dotnet/switched.json" | tee "$work/switched.log"
+test "$(grep -c '^Switched execution ' "$work/switched.log")" -eq 2
+
+for report in report switched; do
+  jq -S '.mutants |= map(del(.details))' "$work/$report.json" > "$work/$report.normalized"
+done
+diff -u "$work/report.normalized" "$work/switched.normalized"
 
 if ! jq -e '
   .baseline.outcome == "passed" and
