@@ -53,6 +53,40 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public void InstallationListingNoticesChangedAddedAndRenamedFiles()
+    {
+        using var files = new TemporaryDirectory();
+        var nested = Directory.CreateDirectory(Path.Combine(files.Directory.FullName, "sdk", "tools"));
+        var file = Path.Combine(nested.FullName, "tool.dll");
+        File.WriteAllText(file, "one");
+        var written = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, written);
+
+        string List()
+        {
+            var parts = new List<string>();
+            OutcomeCache.AddListing("sdk", new DirectoryInfo(files.Directory.FullName), parts.Add, default);
+            return string.Join('\n', parts);
+        }
+
+        var original = List();
+        Assert.Equal(original, List());
+        File.WriteAllText(file, "two");
+        Assert.NotEqual(original, List());
+        File.WriteAllText(file, "longer");
+        File.SetLastWriteTimeUtc(file, written);
+        Assert.NotEqual(original, List());
+        File.WriteAllText(file, "one");
+        File.SetLastWriteTimeUtc(file, written);
+        Assert.Equal(original, List());
+        File.Move(file, file + ".bak");
+        Assert.NotEqual(original, List());
+        File.Move(file + ".bak", file);
+        File.WriteAllText(Path.Combine(nested.FullName, "extra.dll"), "");
+        Assert.NotEqual(original, List());
+    }
+
+    [Fact]
     public async Task OutcomeReuseRequiresCompleteInputsAndAnIntactCache()
     {
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
