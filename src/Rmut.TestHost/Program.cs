@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using System.Text.Json;
 using Rmut.TestHost;
@@ -21,12 +22,14 @@ switch (args)
     case [var assembly, var selector, .. { Length: > 0 } mutants] when !assembly.StartsWith('-'):
         var path = Path.GetFullPath(assembly);
         var output = Path.GetDirectoryName(path)!;
-        await using (var host = new WarmTestHost(_ => WorkspaceCopy.Create(output, path), TimeSpan.FromMinutes(1)))
+        string[] Values(string option) =>
+            [.. mutants.Where(argument => argument.StartsWith(option)).Select(argument => argument[option.Length..])];
+        var tests = Values("--test=");
+        var run = new WarmRun(tests.Length == 0 ? null : tests, mutants.Contains("--stop"));
+        var timeout = TimeSpan.FromSeconds(Values("--timeout=") is [var seconds, ..] ? double.Parse(seconds, CultureInfo.InvariantCulture) : 60);
+        mutants = [.. mutants.Where(argument => !argument.StartsWith("--"))];
+        await using (var host = new WarmTestHost(_ => WorkspaceCopy.Create(output, path), timeout))
         {
-            // An argument such as --test=Namespace.Class.Method selects a test, and --stop ends a run at its first failure.
-            var tests = mutants.Where(argument => argument.StartsWith("--test=")).Select(argument => argument["--test=".Length..]).ToArray();
-            var run = new WarmRun(tests.Length == 0 ? null : tests, mutants.Contains("--stop"));
-            mutants = [.. mutants.Where(argument => !argument.StartsWith("--"))];
             foreach (var mutant in mutants)
             {
                 var clock = Stopwatch.StartNew();
@@ -38,6 +41,6 @@ switch (args)
         return 0;
 
     default:
-        Console.Error.WriteLine("Usage: rmut-testhost <test assembly> <environment variable> <mutant id>... [--test=<name>...] [--stop]");
+        Console.Error.WriteLine("Usage: rmut-testhost <test assembly> <environment variable> <mutant id>... [--test=<name>...] [--stop] [--timeout=<seconds>]");
         return 1;
 }

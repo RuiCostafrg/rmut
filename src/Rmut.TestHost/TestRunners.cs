@@ -213,7 +213,9 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
         var failed = Count("FailCount");
         var message = type.GetProperty("Message")!.GetValue(result) as string;
         var tests = new HashSet<string>();
-        CollectTests(result, tests);
+        string? failure = null;
+        CollectTests(result, tests, ref failure);
+        message = failure ?? message;
         return (status, failed, passed) switch
         {
             ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message) { Tests = [.. tests] },
@@ -222,17 +224,20 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
         };
     }
 
-    private void CollectTests(object result, HashSet<string> tests)
+    private void CollectTests(object result, HashSet<string> tests, ref string? failure)
     {
         var type = Get("Interfaces.ITestResult");
         var children = ((IEnumerable)type.GetProperty("Children")!.GetValue(result)!).Cast<object>().ToArray();
         foreach (var child in children)
-            CollectTests(child, tests);
+            CollectTests(child, tests, ref failure);
         var testType = Get("Interfaces.ITest");
         var test = type.GetProperty("Test")!.GetValue(result)!;
         if ((bool)testType.GetProperty("IsSuite")!.GetValue(test)! || Status(result) is "Skipped" or "Inconclusive")
             return;
-        tests.Add((string)testType.GetProperty("FullName")!.GetValue(test)!);
+        var name = (string)testType.GetProperty("FullName")!.GetValue(test)!;
+        tests.Add(name);
+        if (Status(result) == "Failed")
+            failure ??= $"{name}: {type.GetProperty("Message")!.GetValue(result)}";
     }
 
     private string Status(object result)

@@ -82,13 +82,15 @@ public abstract class WarmTestHostTests(string fixture)
         Assert.Equal(1, host.Starts);
     }
 
-    [Fact]
-    public async Task ReusesTheProcessAfterDotNetCachedAProjectType()
+    [Theory]
+    [InlineData("type-cache")]
+    [InlineData("dynamic")]
+    public async Task ReusesTheProcessAfterDotNetCachedAProjectType(string mutant)
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));
 
         for (var round = 0; round < 3; round++)
-            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, "type-cache"));
+            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, mutant));
 
         Assert.Equal(1, host.Starts);
     }

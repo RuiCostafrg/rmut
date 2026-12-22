@@ -82,6 +82,11 @@ public static class Subject
                 // .NET keeps what it learns about this type in a cache of its own.
                 TypeDescriptor.GetProperties(typeof(Described))[0].GetValue(new Described());
                 break;
+            case "dynamic":
+                // So does the part of .NET that runs dynamic calls.
+                dynamic described = new Described();
+                described.Name = "dynamic";
+                break;
             case "native":
                 try
                 {
