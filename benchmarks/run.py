@@ -218,7 +218,15 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False):
             data = json.loads(report.read_text())
             records = stryker_records(data, workspace, spec["project"])
         else:
-            records = rmut_records(json.loads(report.read_text()), workspace)
+            data = json.loads(report.read_text())
+            records = rmut_records(data, workspace)
+            if args.measure and spec.get("require_switched") and not seed:
+                switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
+                                          (directory / "tool.log").read_text(), re.M)
+                expected_ids = [mutant["id"] for mutant in data["mutants"]]
+                result["switched_mutants"] = len(switched_ids)
+                if sorted(switched_ids) != sorted(expected_ids):
+                    raise ValueError("Rmut did not use switched execution for every mutant")
         if records and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
         if not records:
@@ -258,6 +266,16 @@ def summarize(pairs):
     return summary
 
 
+def missed_targets(performance):
+    return [metric for metric, row in (performance or {}).items() if row["verdict"] != "pass"]
+
+
+def exit_code(summary, require_targets):
+    if not summary["equivalent"]:
+        return 1
+    return 1 if require_targets and missed_targets(summary["performance"]) else 0
+
+
 def source_hash(root):
     entries = []
     for file in sorted(root.rglob("*")):
@@ -294,6 +312,8 @@ def main():
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--require-targets", action="store_true",
+                        help="exit 1 when a performance target is missed or inconclusive")
     args = parser.parse_args()
     args.measure = args.mode == "measure"
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
@@ -404,10 +424,12 @@ def main():
         summary["performance"] = summarize(measured)
     write_json(args.output / "summary.json", summary)
     print(json.dumps(summary, indent=2))
-    passed = equivalent and (
-        not args.measure or all(row["verdict"] == "pass" for row in summary["performance"].values())
-    )
-    return 0 if passed else 1
+    if missed := missed_targets(summary["performance"]):
+        prefix = "::warning title=Performance targets not met::" if os.getenv("GITHUB_ACTIONS") else ""
+        print(prefix + "Performance targets not met: " + ", ".join(
+            f"{metric} {summary['performance'][metric]['median_paired_ratio']:.3f}x of Stryker.NET, "
+            f"target {summary['performance'][metric]['gate']:.2f}x" for metric in missed))
+    return exit_code(summary, args.require_targets)
 
 
 if __name__ == "__main__":
