@@ -211,6 +211,39 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
+    public async Task RunsMutantsInParallelWithoutMixingThemUp()
+    {
+        await using var pool = CreatePool(3);
+        // Damaging and crashing mutants run beside harmless ones.
+        string[] mutants = ["add", Control, "environment", "same", "exit", "unasserted", "file", "add", Control, "same", Control, "add"];
+
+        var results = await Task.WhenAll(mutants.Select(mutant => pool.RunAsync(Select(mutant))));
+
+        Assert.Equal(
+            mutants.Select(mutant => (mutant, mutant switch
+            {
+                "add" or "same" => WarmOutcome.Failed,
+                "exit" => WarmOutcome.Crashed,
+                _ => WarmOutcome.Passed
+            })),
+            mutants.Zip(results, (mutant, result) => (mutant, result.Outcome)));
+        // Three workers, and one new process each after "exit" and "file". The last run of a worker needs no successor.
+        Assert.InRange(pool.Starts, 3, 5);
+    }
+
+    [Fact]
+    public async Task ThePoolRefusesTheProjectOnceOneRunCallsNativeCode()
+    {
+        await using var pool = CreatePool(2);
+
+        Assert.Equal(WarmOutcome.Unknown, (await pool.RunAsync(Select("native"))).Outcome);
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => pool.RunAsync(Select(Control))));
+
+        Assert.All(results, result => Assert.Equal(WarmOutcome.Unknown, result.Outcome));
+        Assert.Equal(1, pool.Starts);
+    }
+
+    [Fact]
     public async Task MatchesAFreshVSTestProcessForEachMutant()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));
@@ -224,6 +257,9 @@ public abstract class WarmTestHostTests(string fixture)
 
     private WarmTestHost CreateHost(TimeSpan timeout) =>
         new(_ => WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly), timeout);
+
+    private WarmTestHostPool CreatePool(int workers) =>
+        new(workers, _ => WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly), TimeSpan.FromMinutes(1));
 
     private string TestAssembly
     {
