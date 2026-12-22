@@ -111,3 +111,68 @@ Stryker instruments mutants into a shared build. The run measures these
 configurations end to end. It did not profile their individual phases, so the
 share of the gap attributable to builds, tests, and cache validation is unknown.
 The unchanged and test-only scenarios contributed no timing samples.
+
+
+The hosted production-edit run collected valid evidence and missed all three
+performance targets. Its Rmut configuration used fresh per-mutant builds. The
+`incremental-switched-assembly` workload repeats the same production edit with
+one instrumented Rmut build and direct VSTest assembly execution. Every timed
+Rmut mutant must run through that route. The control still builds each mutant
+separately, and the unchanged and test-only scenarios remain correctness checks.
+
+### Hosted switched production-edit result
+
+The switched candidate completed one warmup and five measured pairs on an
+Ubuntu 24.04 x64 runner with two pinned logical CPUs. In every pair Rmut ran
+all five mutants through the switched assembly. Neither tool reused outcomes,
+and both matched fresh outcomes and identities. The three switched conformance
+scenarios passed separately.
+[Benchmark artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46150622217)
+[Conformance checks](https://github.com/RuiCostafrg/rmut/actions/runs/46150626237)
+
+| Metric | Stryker.NET median (range) | Rmut median (range) | Median paired ratio | Reference target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed | 11.80 s (11.66–12.66) | 14.40 s (13.60–16.05) | 1.24× | 0.50× |
+| CPU | 13.40 s (13.16–13.53) | 16.07 s (15.88–16.33) | 1.20× | 0.80× |
+| Peak cgroup memory | 236.7 MiB (235.8–237.1) | 244.0 MiB (242.7–245.2) | 1.03× | 0.80× |
+
+The green workflow confirms valid evidence collection. All three reference
+targets were missed. The fresh-run benchmark above used an AMD EPYC host and
+this run used an Intel Xeon host, so the elapsed times across the two runs
+do not establish a speedup from switching. The switched run did not profile
+individual phases. Unchanged and test-only inputs contributed no timing samples.
+
+### Production-edit discovery profile
+
+The hosted workflow ran an untraced paired benchmark and a separate process
+diagnostic on an AMD EPYC 7763 runner. The parent and candidate diagnostics
+seeded independently and applied the same patch. All four diagnostic runs
+reported the same five mutant IDs and outcomes as the fresh rebuild control.
+[Hosted run and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46176701594)
+
+| Rmut path | Build calls / seconds | Test calls / seconds | MSBuild query calls / seconds |
+| --- | ---: | ---: | ---: |
+| Fresh rebuilds | 6 / 33.06 | 6 / 8.37 | 1 / 0.47 |
+| Clean switched | 2 / 10.93 | 7 / 7.34 | 1 / 0.46 |
+| Parent incremental | 2 / 10.95 | 7 / 7.36 | 3 / 1.43 |
+| Combined-query incremental | 2 / 11.02 | 7 / 7.43 | 2 / 0.93 |
+
+The diagnostic confirms one fewer MSBuild process. The two SDK builds were
+the largest remaining cost, followed by the seven test invocations. The
+single diagnostic per path establishes which calls ran. A repeated parent
+versus candidate timing comparison would be needed to isolate an end-to-end
+speedup.
+
+All five untraced pairs matched fresh outcomes, ran all five mutants per
+tool and recorded zero reused outcomes. The median paired Rmut-to-Stryker
+ratios were 1.11× elapsed (1.09–1.12), 1.12× CPU (1.10–1.13), and 0.90× peak
+memory (0.89–0.91). All three reference targets were missed.
+
+The private compiler experiment on the clean switched branch shared one
+compiler process across builds but still had memory variability. Its worker
+count and cache policy differ from this production-edit workload. It is
+separate evidence, so this result assigns it no incremental performance
+effect. The production fixture has one test method and one mutated source
+file. Every mutant ran after the edit, so this fixture offers no demonstrated
+safe subset for affected-test invalidation.
+[Private compiler experiment](https://github.com/RuiCostafrg/rmut/actions/runs/46102735349)

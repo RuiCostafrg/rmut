@@ -7,7 +7,7 @@ using System.Xml.Linq;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IDisposable
@@ -36,7 +36,8 @@ internal sealed class EvaluationSession : IDisposable
             if (Path.IsPathRooted(relativeAssembly) || !Workspace.Contains(testDirectory, switchedTestAssembly))
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
-        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject);
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}" : "fresh";
+        cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -52,23 +53,23 @@ internal sealed class EvaluationSession : IDisposable
         selector = options.Switched ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
     }
 
-    public async Task<RunResult> BaselineAsync(CancellationToken cancellation)
-    {
-        var baseline = await EvaluateAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
-        if (baseline.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
-            await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
-                baselineWorkspace.Map(InputPath(testProject)), baselineWorkspace.Map(InputPath(project)),
-                timeout, cancellation);
-        return baseline;
-    }
+    public Task<RunResult> BaselineAsync(CancellationToken cancellation) =>
+        EvaluateAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
     {
-        result = cache?.Find(key);
+        result = selector is null ? cache?.Find(key) : null;
         return result is not null;
     }
 
-    public void Remember(string key, RunResult result) => cache?.Remember(key, result);
+    public Dictionary<string, RunResult>? ReuseSwitched(string[] ids) =>
+        selector is not null ? cache?.FindComplete(ids) : null;
+
+    public void Remember(string key, RunResult result, bool switched = false)
+    {
+        if (switched == (selector is not null))
+            cache?.Remember(key, result);
+    }
 
     public void Save(RunReport report, CancellationToken cancellation) => cache?.Save(report, cancellation);
 
@@ -79,8 +80,13 @@ internal sealed class EvaluationSession : IDisposable
 
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
-        var (result, paths) = await DiscoverSourcesAsync(
-            baselineWorkspace.Map(InputPath(project)), baselineWorkspace.Root, cancellation);
+        var production = baselineWorkspace.Map(InputPath(project));
+        var (result, paths, targetPath) = await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+        if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
+            await cache!.LoadAsync(snapshot.Root, baselineWorkspace.Root,
+                baselineWorkspace.Map(InputPath(testProject)), production, targetPath,
+                switchedTestAssembly is { } assembly ? baselineWorkspace.Map(InputPath(assembly)) : null,
+                timeout, cancellation);
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -97,7 +103,7 @@ internal sealed class EvaluationSession : IDisposable
             files.Add(new SourceFile(displayPath, content));
         }
 
-        return new SourceList(result, files, selector);
+        return new SourceList(result, files, selector, selector is not null && cache is not null);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
@@ -123,19 +129,19 @@ internal sealed class EvaluationSession : IDisposable
         Workspace? template = null;
         try
         {
-            template = new Workspace(root, cancellation);
+            template = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             if (switchedTestAssembly is { } assembly)
             {
                 // Custom output directories may already contain artifacts in the input.
-                var templateAssembly = template.Map(assembly);
+                var templateAssembly = template.Map(InputPath(assembly));
                 if (File.Exists(templateAssembly))
                     File.Delete(templateAssembly);
             }
 
             foreach (var file in files)
-                await File.WriteAllTextAsync(template.Map(originals[file.Index]), file.Content, cancellation);
+                await File.WriteAllTextAsync(template.Map(InputPath(originals[file.Index])), file.Content, cancellation);
 
-            var build = await BuildAsync(template.Map(testProject), cancellation, rejectFrameworkTypeConflicts: true);
+            var build = await BuildAsync(template.Map(InputPath(testProject)), cancellation, rejectFrameworkTypeConflicts: true);
             if (build.Outcome != Outcome.Passed)
                 return false;
 
@@ -184,22 +190,24 @@ internal sealed class EvaluationSession : IDisposable
         switchedWorkspace?.Dispose();
     }
 
-    private async Task<(RunResult Result, string[] Paths)> DiscoverSourcesAsync(
+    private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
         string project, string workspace, CancellationToken cancellation)
     {
+        var propertiesToQuery = cache is null ? "TargetFrameworks" : "TargetFrameworks,TargetPath";
         var process = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
-            "msbuild", project, "-nologo", "-getProperty:TargetFrameworks", "-getItem:Compile");
+            "msbuild", project, "-nologo", $"-getProperty:{propertiesToQuery}", "-getItem:Compile");
         if (process.TimedOut)
-            return (new RunResult(Outcome.TimedOut, "Production source discovery timed out."), []);
+            return (new RunResult(Outcome.TimedOut, "Production source discovery timed out."), [], null);
         if (process.ExitCode != 0)
-            return (new RunResult(Outcome.RunnerError, process.Diagnostics), []);
+            return (new RunResult(Outcome.RunnerError, process.Diagnostics), [], null);
 
         try
         {
             using var document = JsonDocument.Parse(process.Output);
-            var frameworks = document.RootElement.GetProperty("Properties").GetProperty("TargetFrameworks").GetString();
+            var properties = document.RootElement.GetProperty("Properties");
+            var frameworks = properties.GetProperty("TargetFrameworks").GetString();
             if (!string.IsNullOrWhiteSpace(frameworks))
-                return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), []);
+                return (new RunResult(Outcome.RunnerError, "The production project must use TargetFramework."), [], null);
 
             var paths = document.RootElement.GetProperty("Items").GetProperty("Compile").EnumerateArray()
                 .Select(item => item.GetProperty("FullPath").GetString()!)
@@ -209,13 +217,14 @@ internal sealed class EvaluationSession : IDisposable
                 .ToArray();
             var externalSource = paths.FirstOrDefault(path => !Workspace.Contains(workspace, path));
             if (externalSource is not null)
-                return (new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {externalSource}"), []);
+                return (new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {externalSource}"), [], null);
 
-            return (new RunResult(Outcome.Passed), paths);
+            var targetPath = properties.TryGetProperty("TargetPath", out var target) ? target.GetString() : null;
+            return (new RunResult(Outcome.Passed), paths, targetPath);
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException)
         {
-            return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), []);
+            return (new RunResult(Outcome.RunnerError, $"Invalid MSBuild source list: {ex.Message}"), [], null);
         }
     }
 
@@ -240,8 +249,8 @@ internal sealed class EvaluationSession : IDisposable
     private Task<RunResult> TestSwitchedAsync(Workspace template, Workspace workspace,
         CancellationToken cancellation, KeyValuePair<string, string>? selection = null)
     {
-        var privateProject = workspace.Map(template.Map(testProject));
-        var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(switchedTestAssembly));
+        var privateProject = workspace.Map(template.Map(InputPath(testProject)));
+        var privateAssembly = switchedTestAssembly is null ? null : workspace.Map(template.Map(InputPath(switchedTestAssembly)));
         if (privateAssembly is not null && !File.Exists(privateAssembly))
             return Task.FromResult(new RunResult(Outcome.RunnerError, "Switched test assembly is missing from the build copy."));
 

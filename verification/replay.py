@@ -55,7 +55,8 @@ def drive(source, baseline="passed", outcome="testFailed"):
                     reply = {"outcome": baseline, "details": None}
                 case "sources":
                     reply = {"result": {"outcome": "passed", "details": None},
-                             "paths": [{"path": "A.cs", "content": source}]}
+                             "paths": [{"path": "A.cs", "content": source}],
+                             "selector": None, "switchedCache": False}
                 case "evaluate":
                     edits.append(request["mutatedSource"])
                     reply = {"outcome": outcome, "details": None}
