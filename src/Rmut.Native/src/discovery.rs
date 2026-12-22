@@ -51,20 +51,20 @@ fn tokens_merge(left: u8, right: u8) -> bool {
 }
 
 // Switch only complete expression-bodied methods with known primitive operands.
-fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
-    while let Some(parent) = node
-        .parent()
-        .filter(|parent| parent.kind() == "binary_expression")
-    {
-        node = parent;
-    }
-    let arrow = node
-        .parent()
-        .filter(|parent| parent.kind() == "arrow_expression_clause")?;
-    let method = arrow
-        .parent()
-        .filter(|parent| parent.kind() == "method_declaration")?;
+// Every operator inside the returned range belongs to the switched expression.
+fn switch_range(method: Node<'_>, source: &str) -> Option<Range<usize>> {
     let text = |node: Node<'_>| &source[node.byte_range()];
+    let returns = text(method.child_by_field_name("returns")?);
+    if !matches!(returns, "int" | "bool") {
+        return None;
+    }
+    let arrow = method
+        .child_by_field_name("body")
+        .filter(|body| body.kind() == "arrow_expression_clause")?;
+    let mut cursor = arrow.walk();
+    let node = arrow
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "binary_expression")?;
     let expression = text(node);
     if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
         || expression.contains("//")
@@ -107,7 +107,7 @@ fn switch_range(mut node: Node<'_>, source: &str) -> Option<Range<usize>> {
     let operator = text(node.child_by_field_name("operator")?);
     let left = node.child_by_field_name("left")?;
     let right = node.child_by_field_name("right")?;
-    let eligible = match (text(method.child_by_field_name("returns")?), operator) {
+    let eligible = match (returns, operator) {
         ("int", "+" | "-" | "*" | "/" | "%") => is_integer(node, source, &primitives),
         ("bool", "==" | "!=" | "<" | "<=" | ">" | ">=") => {
             [left, right].into_iter().all(|operand| {
@@ -241,6 +241,8 @@ pub fn discover<'a>(
     let mut can_instrument = switched;
     let mut excluded_end = 0;
     let mut misread = None;
+    // The walk reaches a method before the expressions inside it.
+    let mut switchable = None;
     'walk: loop {
         let node = cursor.node();
         if node.kind() == "preproc_if" || node.kind() == "#if" {
@@ -269,6 +271,9 @@ pub fn discover<'a>(
             excluded_end = node.end_byte();
         }
         let included = node.start_byte() >= excluded_end;
+        if switched && node.kind() == "method_declaration" {
+            switchable = switch_range(node, source);
+        }
         if included && node.kind() == "binary_expression" {
             if let Some(operator) = node
                 .child_by_field_name("operator")
@@ -291,14 +296,13 @@ pub fn discover<'a>(
                     replacements(token)
                 };
                 if !alternatives.is_empty() {
-                    let switch = if switched {
-                        switch_range(node, source)
-                    } else {
-                        None
-                    };
+                    let operator = operator.byte_range();
+                    let switch = switchable
+                        .clone()
+                        .filter(|range: &Range<usize>| range.contains(&operator.start));
                     for &replacement in alternatives {
                         edits.push(Edit {
-                            range: operator.byte_range(),
+                            range: operator.clone(),
                             replacement: Cow::Borrowed(replacement),
                             switch: switch.clone(),
                         });
@@ -941,6 +945,38 @@ mod tests {
             ("(int)-b", vec!["(int)+b"]),
         ] {
             assert_eq!(edits(expression, true), expected, "{expression}");
+        }
+    }
+
+    #[test]
+    fn switches_only_whole_primitive_method_bodies() {
+        for (member, expected) in [
+            ("int M(int a, int b) => a + b * 2;", vec!["a + b * 2"; 2]),
+            ("int M(int a) => /* note */ a + 1;", vec!["a + 1"]),
+            ("bool M(int a, int b) => a < b;", vec!["a < b"; 2]),
+            ("bool M(bool a, bool b) => a && b;", vec!["a && b"]),
+            ("bool M(int a, int b) => a + 1 < b;", vec![""; 3]),
+            ("int M(int a, long b) => a + b;", vec![""]),
+            ("long M(int a, int b) => a + b;", vec![""]),
+            ("int M(int a, int b) => (a + b);", vec![""]),
+            ("int M(int a, int b) { return a + b; }", vec![""]),
+            ("int P => 1 + 2;", vec![""]),
+            // A property after a switched method must not inherit its range.
+            ("int M(int a) => a + 1; int P => 1 + 2;", vec!["a + 1", ""]),
+        ] {
+            let source = format!("class C {{ {member} }}");
+            let mut parser = Parser::new();
+            parser
+                .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+                .unwrap();
+            let mutations = discover(&mut parser, "C.cs", &source, false, true)
+                .unwrap()
+                .mutations;
+            let switched: Vec<_> = mutations
+                .iter()
+                .map(|mutation| mutation.switch.clone().map_or("", |range| &source[range]))
+                .collect();
+            assert_eq!(switched, expected, "{member}");
         }
     }
 }
