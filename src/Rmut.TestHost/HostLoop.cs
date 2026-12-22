@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -10,6 +11,7 @@ internal sealed class HostLoop
     private readonly FrameworkContext framework;
     private readonly ITestRunner runner;
     private readonly ProcessState state;
+    private readonly ConcurrentDictionary<string, string?> scanned = [];
 
     private HostLoop(string testAssembly, FrameworkContext framework, ITestRunner runner, ProcessState state)
     {
@@ -44,8 +46,6 @@ internal sealed class HostLoop
     {
         try
         {
-            if (ProjectScan.FindUnsafe(testAssembly) is { } reason)
-                return (null, reason);
             var framework = new FrameworkContext(testAssembly);
             var (runner, unsupported) = TestRunners.Find(testAssembly, framework);
             return runner is null
@@ -64,7 +64,9 @@ internal sealed class HostLoop
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
-        var (result, context, isolated) = RunOnce();
+        var (result, context, isolated, unsafeCode) = RunOnce();
+        if (unsafeCode is not null)
+            return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, unsafeCode, unsafeCode, Unsupported: true);
         var stray = framework.FindStray() ?? state.FindStray() ?? (isolated ? null : Path.GetFileNameWithoutExtension(testAssembly));
         if (stray is not null)
         {
@@ -84,9 +86,9 @@ internal sealed class HostLoop
 
     // A separate frame, so that no local variable keeps the context alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private (WarmResult, WeakReference, bool) RunOnce()
+    private (WarmResult, WeakReference, bool, string?) RunOnce()
     {
-        var context = new MutantContext(testAssembly, framework);
+        var context = new MutantContext(testAssembly, framework, Scan);
         var result = new WarmResult(WarmOutcome.Unknown);
         // A new thread gives each run clean thread statics, async locals and thread culture.
         var thread = new Thread(() => result = RunGuarded(context), 0) { IsBackground = true };
@@ -95,8 +97,10 @@ internal sealed class HostLoop
         // A framework that kept the previous mutant's assembly would never load it into this context.
         var isolated = context.Assemblies.Any(assembly => assembly.GetName().Name == Path.GetFileNameWithoutExtension(testAssembly));
         context.Unload();
-        return (result, new WeakReference(context), isolated);
+        return (result, new WeakReference(context), isolated, context.Unsafe);
     }
+
+    private string? Scan(string path) => scanned.GetOrAdd(path, ProjectScan.FindUnsafe);
 
     private WarmResult RunGuarded(MutantContext context)
     {
@@ -116,6 +120,8 @@ internal sealed class HostLoop
         {
             if (attempt == 12)
                 return false;
+            if (attempt == 2)
+                FrameworkCaches.ClearPlatform();
             if (attempt > 4)
                 Thread.Sleep(10);
             GC.Collect();
