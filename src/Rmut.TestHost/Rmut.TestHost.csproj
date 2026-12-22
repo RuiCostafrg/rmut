@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>rmut-testhost</AssemblyName>
+    <RootNamespace>Rmut.TestHost</RootNamespace>
+    <!-- The host runs on the test project's own runtime, so it targets the oldest one it supports. -->
+    <TargetFramework>net8.0</TargetFramework>
+    <RollForward>Major</RollForward>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Rmut.TestHost.Tests" />
+    <PackageReference Include="Microsoft.TestPlatform.ObjectModel" Version="18.13.0" />
+  </ItemGroup>
+</Project>
