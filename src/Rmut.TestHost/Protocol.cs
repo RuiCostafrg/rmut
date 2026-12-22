@@ -21,11 +21,21 @@ public enum WarmOutcome
 /// <param name="Retired">Why the process may not run another mutant, or null when it may.</param>
 public sealed record WarmResult(
     WarmOutcome Outcome, int Passed = 0, int Failed = 0, string? Detail = null, string? Retired = null,
-    bool Unsupported = false);
+    bool Unsupported = false)
+{
+    /// <summary>
+    /// The fully qualified name of each test that ran, once per name. Tests that differ only in their data can share a name.
+    /// </summary>
+    public IReadOnlyList<string> Tests { get; init; } = [];
+}
+
+/// <param name="Tests">Run only the tests with these fully qualified names. Null runs every test.</param>
+/// <param name="StopAtFirstFailure">Report a failure without running the remaining tests.</param>
+public sealed record WarmRun(IReadOnlyList<string>? Tests = null, bool StopAtFirstFailure = false);
 
 internal sealed record HostReady(string? Unsupported);
 
-internal sealed record HostRequest(Dictionary<string, string> Environment);
+internal sealed record HostRequest(Dictionary<string, string> Environment, WarmRun Run);
 
 internal static class Protocol
 {
