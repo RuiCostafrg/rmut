@@ -6,9 +6,11 @@ Each mutant runs in a fresh collectible `AssemblyLoadContext`. The project, its 
 
 Try it on a built test project whose mutants are selected by an environment variable:
 
-    dotnet rmut-testhost.dll <test assembly> <environment variable> <mutant id>... [--test=<name>...] [--stop] [--timeout=<seconds>]
+    dotnet rmut-testhost.dll <test assembly> <environment variable> <mutant id>... [--test=<name>...] [--stop] [--timeout=<seconds>] [--workers=<count>]
 
 `--test` runs only the test with that fully qualified name, and `--stop` ends a run at its first failure. A caller that selects tests must know that the others cannot reach the mutant. If a selected test does not run and nothing failed, the outcome is `unknown`.
+
+`--workers` runs that many mutants at once, each in its own warm process. Memory grows with every worker. Mutants that run at the same time can still disturb each other through anything outside their own copy of the files, such as a fixed path in the temporary directory, a port or a database. Use one worker for such a project.
 
 ## When the process is reused
 
