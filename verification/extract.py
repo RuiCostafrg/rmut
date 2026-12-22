@@ -21,6 +21,7 @@ parts = {
     "MERGE_BODY": body,
     "VERDICT": unique(main, r"^            result\.outcome = (match result\.outcome \{.*?^            \});"),
     "BASELINE": unique(main, r"^    if (!matches!\(report\.baseline\.outcome, [^\n]*\)) \{\n        return Ok\(report\);"),
+    "DEFERRED": unique(main, r"^        if (!matches!\(report\.baseline\.outcome, [^\n]*\)) \{\n            return Ok\(report\);"),
 }
 template = Path("verification/gate.rs.in").read_text()
 print(re.sub(r"@([A-Z_]+)@", lambda m: parts[m[1]], template))

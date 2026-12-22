@@ -6,7 +6,7 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore, incremental-switched-standalone-replay, incremental-switched-warm, incremental-switched-warm-separate, incremental-switched-warm-standalone]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-separate-restore, incremental-switched-standalone-replay, incremental-switched-replay-before-test, incremental-switched-two-workers, incremental-switched-captured-attribution, incremental-switched-direct-baseline, incremental-switched-direct-tests, incremental-switched-cache-overlap, incremental-switched-integrated-baseline, incremental-switched-warm, incremental-switched-warm-separate, incremental-switched-warm-standalone, incremental-switched-warm-before-test, incremental-switched-warm-direct-baseline]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic
@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore, perf/incremental-memory-profile]
+    branches: [perf/m2-paired-baseline, perf/incremental-outcome-reuse, perf/incremental-switched-outcomes, perf/incremental-discovery-evaluation, perf/incremental-compiler-replay, perf/incremental-separate-restore, perf/incremental-memory-profile, perf/incremental-replay-before-test, perf/incremental-matched-workers, perf/incremental-cache-attribution, perf/incremental-direct-baseline, perf/incremental-direct-tests, perf/incremental-cache-overlap, perf/incremental-integrated-baseline]
     paths:
       - '.github/workflows/paired-benchmark.yml'
       - 'benchmarks/run.py'
@@ -34,7 +34,7 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: ${{ (github.ref_name == 'perf/incremental-integrated-baseline' || inputs.workload == 'incremental-switched-integrated-baseline' || github.ref_name == 'perf/incremental-cache-overlap' || inputs.workload == 'incremental-switched-cache-overlap' || github.ref_name == 'perf/incremental-direct-tests' || inputs.workload == 'incremental-switched-direct-tests' || github.ref_name == 'perf/incremental-direct-baseline' || inputs.workload == 'incremental-switched-direct-baseline' || github.ref_name == 'perf/incremental-cache-attribution' || inputs.workload == 'incremental-switched-captured-attribution' || github.ref_name == 'perf/incremental-matched-workers' || inputs.workload == 'incremental-switched-two-workers' || github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -58,7 +58,8 @@ jobs:
             --add-source "$RUNNER_TEMP/feed"
       - name: Run paired benchmark
         env:
-          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-integrated-baseline' && 'incremental-switched-integrated-baseline') || (github.ref_name == 'perf/incremental-cache-overlap' && 'incremental-switched-cache-overlap') || (github.ref_name == 'perf/incremental-direct-tests' && 'incremental-switched-direct-tests') || (github.ref_name == 'perf/incremental-direct-baseline' && 'incremental-switched-direct-baseline') || (github.ref_name == 'perf/incremental-cache-attribution' && 'incremental-switched-captured-attribution') || (github.ref_name == 'perf/incremental-matched-workers' && 'incremental-switched-two-workers') || (github.ref_name == 'perf/incremental-replay-before-test' && 'incremental-switched-replay-before-test') || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
+          PROFILE: ${{ inputs.profile }}
           REQUIRE_TARGETS: ${{ inputs.require-targets && '--require-targets' || '' }}
         run: |
           parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
@@ -86,26 +87,33 @@ jobs:
             # Sibling groups share the delegated parent as their migration boundary.
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             common=(--stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --timeout 300)
+            if [[ "$PROFILE" == true && "$WORKLOAD" == incremental-switched-warm* ]]; then
+              exec taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$WORKLOAD" "${scenario[@]}" \
+                "${common[@]}" --memory-profile --output "$report/memory/$WORKLOAD"
+            fi
             taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" "${scenario[@]}" \
               "${common[@]}" --pairs 5 --warmups 1 --output "$report/results" \
               ${REQUIRE_TARGETS:+"$REQUIRE_TARGETS"}
-            if [[ "$WORKLOAD" == incremental-switched-standalone-replay ]]; then
-              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure incremental-switched-separate-restore "${scenario[@]}" \
+            case "$WORKLOAD" in
+              incremental-switched-integrated-baseline) control=incremental-switched-cache-overlap ;;
+              incremental-switched-cache-overlap) control=incremental-switched-direct-tests ;;
+              incremental-switched-direct-tests) control=incremental-switched-direct-baseline ;;
+              incremental-switched-direct-baseline) control=incremental-switched-captured-attribution ;;
+              incremental-switched-captured-attribution) control=incremental-switched-two-workers ;;
+              incremental-switched-two-workers) control=incremental-switched-replay-before-test ;;
+              incremental-switched-standalone-replay|incremental-switched-replay-before-test)
+                control=incremental-switched-separate-restore ;;
+              *) control= ;;
+            esac
+            if [[ -n "$control" ]]; then
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$control" "${scenario[@]}" \
                 "${common[@]}" --pairs 5 --warmups 1 --output "$report/control"
-              for variant in incremental-switched-separate-restore incremental-switched-standalone-replay; do
-                taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
-                  "${common[@]}" --memory-profile --output "$report/memory/$variant"
-              done
-            fi
-            if [[ "$WORKLOAD" == incremental-switched-warm-separate ]]; then
-              for variant in incremental-switched-warm-standalone; do
-                taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$variant" "${scenario[@]}" \
-                  "${common[@]}" --pairs 5 --warmups 1 --output "$report/control/$variant"
-              done
-              for variant in incremental-switched-warm-separate incremental-switched-warm-standalone; do
-                taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
-                  "${common[@]}" --memory-profile --output "$report/memory/$variant"
-              done
+              if [[ "$WORKLOAD" != incremental-switched-captured-attribution ]]; then
+                for variant in "$control" "$WORKLOAD"; do
+                  taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
+                    "${common[@]}" --memory-profile --output "$report/memory/$variant"
+                done
+              fi
             fi
           )
       - name: Profile switched process tree

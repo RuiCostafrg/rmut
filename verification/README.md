@@ -14,11 +14,11 @@ The `pdd` CI job runs the same script. Nothing here is part of the NuGet package
 
 - **Token separation.** `tokens_merge` returns true exactly when two adjacent characters start a longer C# operator or a comment. The engine adds a space in those cases. Without it, `a-+b` would become `a++b`, and `a!!=b` would become `a!==b`. The mutant would then fail to compile, and rmut would never test it.
 - **Verdicts.** A mutant is `Killed` only when its tests failed, and `Survived` only when they passed. A build failure, timeout or runner error is reported as itself.
-- **Baseline.** The engine goes on to mutants only when the original tests passed.
+- **Baseline.** The engine goes on to mutants only when the original tests passed. This also holds when it prepares the build before those tests have finished.
 
 ## What the replay tests
 
-[replay.py](replay.py) starts the built engine and plays the .NET host's side of the protocol. It covers each supported operator next to each combination of 6 left and 12 right operand forms. For every edit it checks, with its own C# tokenizer, that exactly one operator token changed. It also checks the mutant's ID, line and replacement, all five test outcomes and every failing baseline.
+[replay.py](replay.py) starts the built engine and plays the .NET host's side of the protocol. It covers each supported operator next to each combination of 6 left and 12 right operand forms. For every edit it checks, with its own C# tokenizer, that exactly one operator token changed. It also checks the mutant's ID, line and replacement, all five test outcomes and every failing baseline, immediate or deferred.
 
 This is a test of the listed cases, not a proof. It covers what the proof leaves out: where the engine calls `tokens_merge`, operator discovery, and the protocol.
 

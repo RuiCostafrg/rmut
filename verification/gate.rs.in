@@ -71,6 +71,15 @@ fn stops_at_baseline(report: Report) -> (stop: bool)
     @BASELINE@
 }
 
+// With a deferred baseline, this second production guard runs on the validated
+// result before any mutant is evaluated.
+fn stops_at_deferred_baseline(report: Report) -> (stop: bool)
+    ensures
+        !stop <==> report.baseline.outcome == Outcome::Passed,
+{
+    @DEFERRED@
+}
+
 struct Report {
     baseline: RunResult,
 }

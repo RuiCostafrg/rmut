@@ -24,6 +24,12 @@ struct RunResult {
 }
 
 #[derive(Deserialize)]
+struct BaselineReply {
+    result: RunResult,
+    deferred: bool,
+}
+
+#[derive(Deserialize)]
 struct Source {
     path: String,
     content: String,
@@ -36,6 +42,8 @@ struct Sources {
     paths: Vec<Source>,
     selector: Option<String>,
     switched_cache: bool,
+    #[serde(default)]
+    switched_workers: usize,
 }
 
 #[derive(Serialize)]
@@ -65,12 +73,16 @@ struct Report {
 )]
 enum Request<'a> {
     Baseline,
+    ValidateBaseline,
     Sources,
     ReuseSwitched {
         ids: Vec<String>,
     },
     Prepare {
         files: Vec<InstrumentedSource>,
+    },
+    EvaluateSwitchedBatch {
+        ids: Vec<String>,
     },
     EvaluateSwitched {
         id: String,
@@ -127,10 +139,12 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
-    let baseline = host.call(Request::Baseline)?;
-    log_result(host, "Baseline", &baseline)?;
+    let baseline: BaselineReply = host.call(Request::Baseline)?;
+    if !baseline.deferred {
+        log_result(host, "Baseline", &baseline.result)?;
+    }
     let mut report = Report {
-        baseline,
+        baseline: baseline.result,
         mutants: Vec::new(),
         error: None,
     };
@@ -196,15 +210,46 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             switched = host.call(Request::Prepare { files })?;
         }
     }
+    if baseline.deferred {
+        let validated: Option<RunResult> = host.call(Request::ValidateBaseline)?;
+        report.baseline =
+            validated.ok_or_else(|| io::Error::other("Deferred baseline was not validated"))?;
+        if !matches!(report.baseline.outcome, Outcome::Passed) {
+            return Ok(report);
+        }
+    }
+    let mut parallel = HashMap::new();
+    if switched && sources.switched_workers == 2 {
+        let ids: Vec<_> = candidates
+            .iter()
+            .flat_map(|file| &file.mutations)
+            .filter(|mutant| mutant.can_switch())
+            .map(|mutant| mutant.id.clone())
+            .collect();
+        for batch in ids.chunks_exact(2) {
+            let results: Vec<Option<RunResult>> = host.call(Request::EvaluateSwitchedBatch {
+                ids: batch.to_vec(),
+            })?;
+            if results.len() != batch.len() {
+                return Err(io::Error::other("Invalid switched batch result count").into());
+            }
+            parallel.extend(batch.iter().cloned().zip(results));
+        }
+    }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         for mutant in file.mutations {
             let switched_result = if let Some(outcomes) = reused.as_mut() {
+                host.send(Request::Log {
+                    text: format!("Reused outcome {}", mutant.id),
+                })?;
                 Some(outcomes.remove(&mutant.id).ok_or_else(|| {
                     io::Error::new(
                         io::ErrorKind::InvalidData,
                         "Missing reused mutation outcome",
                     )
                 })?)
+            } else if let Some(result) = parallel.remove(&mutant.id) {
+                result
             } else if switched && mutant.can_switch() {
                 host.call(Request::EvaluateSwitched {
                     id: mutant.id.clone(),

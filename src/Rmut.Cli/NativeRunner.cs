@@ -17,18 +17,22 @@ internal static class NativeRunner
 
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "command")]
     [JsonDerivedType(typeof(Baseline), "baseline")]
+    [JsonDerivedType(typeof(ValidateBaseline), "validateBaseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
     [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
+    [JsonDerivedType(typeof(EvaluateSwitchedBatch), "evaluateSwitchedBatch")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(Log), "log")]
     [JsonDerivedType(typeof(Finish), "finish")]
     private abstract record Request;
     private sealed record Baseline : Request;
+    private sealed record ValidateBaseline : Request;
     private sealed record Sources : Request;
     private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
+    private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
@@ -64,7 +68,7 @@ internal static class NativeRunner
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
             var compilerStopped = await session.TryStopCompilerAsync();
-            if (session.ReusedOutcomesStillValid(cancellation))
+            if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
                 if (compilerStopped)
                     session.Save(report, cancellation);
@@ -72,7 +76,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -115,7 +119,11 @@ internal static class NativeRunner
                 switch (request)
                 {
                     case Baseline:
-                        await ReplyAsync(await session.BaselineAsync(cancellation));
+                        var baseline = await session.BaselineAsync(cancellation);
+                        await ReplyAsync(new { result = baseline, deferred = session.BaselineDeferred });
+                        break;
+                    case ValidateBaseline:
+                        await ReplyAsync(await session.ValidateDeferredBaselineAsync(cancellation));
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
@@ -128,9 +136,6 @@ internal static class NativeRunner
                         reuse.Ids.All(id => id is { Length: 64 }) &&
                         reuse.Ids.Distinct(StringComparer.Ordinal).Count() == reuse.Ids.Length:
                         var outcomes = session.ReuseSwitched(reuse.Ids);
-                        if (outcomes is not null)
-                            foreach (var id in reuse.Ids)
-                                log($"Reused outcome {id}");
                         await ReplyAsync(outcomes);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
@@ -144,13 +149,18 @@ internal static class NativeRunner
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
+                    case EvaluateSwitchedBatch batch when session.SwitchedWorkers == 2 &&
+                        batch.Ids is { Length: 2 } && batch.Ids.All(id => id is { Length: 64 }) &&
+                        batch.Ids[0] != batch.Ids[1]:
+                        log("Switched batch: 2.");
+                        var results = await Task.WhenAll(batch.Ids.Select(id => session.EvaluateSwitchedAsync(id, cancellation)));
+                        for (var index = 0; index < results.Length; index++)
+                            RecordSwitched(batch.Ids[index], results[index]);
+                        await ReplyAsync(results);
+                        break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
-                        if (switched is not null)
-                        {
-                            log($"Switched execution {evaluation.Id}");
-                            session.Remember(evaluation.Id, switched, switched: true);
-                        }
+                        RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
@@ -178,7 +188,10 @@ internal static class NativeRunner
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
-                        return finish.Report;
+                        var validatedBaseline = await session.ValidateDeferredBaselineAsync(cancellation);
+                        return validatedBaseline is { Outcome: not Outcome.Passed }
+                            ? new RunReport(validatedBaseline, [])
+                            : finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
                 }
@@ -208,6 +221,14 @@ internal static class NativeRunner
                 }
                 await engine.WaitForExitAsync();
             }
+        }
+
+        void RecordSwitched(string id, RunResult? result)
+        {
+            if (result is null)
+                return;
+            log($"Switched execution {id}");
+            session.Remember(id, result, switched: true);
         }
 
         Task ReplyAsync<T>(T response) =>
