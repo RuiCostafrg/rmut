@@ -6,7 +6,7 @@ on:
       workload:
         description: Benchmark workload
         type: choice
-        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay]
+        options: [switched-operators, switched-assembly, incremental-operators, incremental-switched-assembly, incremental-switched-replay, incremental-switched-warm]
         default: switched-operators
       profile:
         description: Collect a separate switched process-tree diagnostic

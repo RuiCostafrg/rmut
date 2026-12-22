@@ -308,6 +308,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 reused_ids = hits if args.scenario == "incremental" else []
                 if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
+            if spec.get("require_warm_host") and not fresh:
+                warm_ids = re.findall(r"^Warm execution ([a-fA-F0-9]{64})$", (directory / "tool.log").read_text(), re.M)
+                result["warm_mutants"] = len(warm_ids)
+                if sorted(warm_ids) != sorted(switched_ids):
+                    raise ValueError("Rmut did not run every switched mutant in the warm host")
         stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
         if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
@@ -431,7 +436,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-warm"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

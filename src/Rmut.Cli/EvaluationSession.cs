@@ -27,6 +27,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool replayCompiler;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
+    private readonly bool useWarmHost;
+    private int executedTests;
+    private WarmExecution? warm;
     private CompilerServer? compilerServer;
     private CompilerReplay? compilerReplay;
     public bool UsedCapturedDiscovery { get; private set; }
@@ -48,6 +51,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         replayCompiler = options.ReplayCompiler;
         var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}" : "fresh";
+        useWarmHost = options.WarmTestHost;
+        if (useWarmHost)
+            execution += ":warm";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -232,6 +238,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (build.Outcome != Outcome.Passed)
                 return false;
 
+            if (await TryStartWarmAsync(template, cancellation))
+            {
+                switchedWorkspace = template;
+                template = null;
+                return true;
+            }
+
             // Run a control with every switch off in the same kind of private copy
             // used for mutants. Keep the compiled template pristine.
             using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
@@ -260,6 +273,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            if (warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+                return warmResult;
+
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id));
             return result.Outcome is Outcome.Passed or Outcome.TestFailed ? result : null;
@@ -270,6 +286,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    // The warm process keeps running for the mutants that follow.
+    private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation) =>
+        useWarmHost && (warm = await WarmExecution.TryStartAsync(template,
+            template.Map(InputPath(switchedTestAssembly!)), selector!, executedTests, timeout, log, cancellation)) is not null;
+
     private async Task<bool> ValidateReplayAsync(CancellationToken cancellation)
     {
         var testAssembly = baselineWorkspace.Map(InputPath(switchedTestAssembly!));
@@ -279,6 +300,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             (await File.ReadAllBytesAsync(production, cancellation)).AsSpan()
                 .IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0)
             return false;
+
+        if (await TryStartWarmAsync(baselineWorkspace, cancellation))
+            return true;
 
         using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
         return (await TestSwitchedAsync(baselineWorkspace, control, cancellation)).Outcome == Outcome.Passed;
@@ -309,6 +333,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
+        if (warm is not null)
+            await warm.DisposeAsync();
         await TryStopCompilerAsync();
     }
 
@@ -428,6 +454,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            executedTests = total;
             return (test.ExitCode, total, failed) switch
             {
                 (0, > 0, 0) => new RunResult(Outcome.Passed),
