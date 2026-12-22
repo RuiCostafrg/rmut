@@ -1,0 +1,108 @@
+name: Performance
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with
+        required: true
+      head:
+        description: Commit to check. Use the same commit twice to see the noise.
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  # GitHub checks out a pull request as its merge into the target branch, so the
+  # first parent is the exact code that the change is applied to. On main it is
+  # the previous commit.
+  BASE: ${{ inputs.base || 'HEAD^1' }}
+  HEAD: ${{ inputs.head || 'HEAD' }}
+
+jobs:
+  engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test the verdict logic
+        run: python3 -B -m unittest discover -s performance -v
+      - name: Install valgrind
+        run: |
+          # Package mirrors sometimes stall, so give up early and try again.
+          for attempt in 1 2 3; do
+            sudo timeout 60 apt-get -o Acquire::http::Timeout=10 update &&
+              sudo timeout 90 apt-get -o Acquire::http::Timeout=10 install \
+                --yes --no-install-recommends valgrind && break
+            echo "Attempt $attempt failed."
+          done
+          valgrind --version
+      - name: Build both engines
+        run: |
+          for side in BASE HEAD; do
+            tree="$RUNNER_TEMP/$side"
+            git worktree add --detach "$tree" "${!side}"
+            cargo build --release --locked --manifest-path "$tree/src/Rmut.Native/Cargo.toml" \
+              --target-dir "$tree/target"
+          done
+      - name: Compare the engines
+        run: |
+          python3 -B performance/check.py engine --output "$RUNNER_TEMP/profiles" \
+            --base "$RUNNER_TEMP/BASE/target/release/rmut-native" \
+            --head "$RUNNER_TEMP/HEAD/target/release/rmut-native" \
+            --base-accepted "$RUNNER_TEMP/BASE/performance/accepted.txt" \
+            --head-accepted "$RUNNER_TEMP/HEAD/performance/accepted.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: engine-profiles
+          path: ${{ runner.temp }}/profiles
+          retention-days: 14
+          if-no-files-found: ignore
+
+  tool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [fresh, switched]
+    env:
+      MODE: ${{ matrix.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Package and install both tools
+        run: |
+          for side in BASE HEAD; do
+            tree="$RUNNER_TEMP/$side"
+            git worktree add --detach "$tree" "${!side}"
+            dotnet pack "$tree/src/Rmut.Cli" --configuration Release --disable-build-servers \
+              -p:PackageVersion="0.0.0-$side" --output "$RUNNER_TEMP/feed"
+            dotnet tool install Rmut --version "0.0.0-$side" --add-source "$RUNNER_TEMP/feed" \
+              --tool-path "$RUNNER_TEMP/tools/$side"
+          done
+      - name: Compare the tools
+        run: |
+          # The shell must live inside the folder it owns to move its children between groups.
+          group=/sys/fs/cgroup/rmut-performance
+          sudo mkdir -p "$group/shell"
+          echo '+cpu +memory' | sudo tee "$group/cgroup.subtree_control"
+          sudo chown -R "$USER" "$group"
+          echo $$ | sudo tee "$group/shell/cgroup.procs"
+          python3 -B performance/check.py tool --mode "$MODE" --cgroup "$group" \
+            --base "$RUNNER_TEMP/tools/BASE/rmut" --head "$RUNNER_TEMP/tools/HEAD/rmut" \
+            --base-accepted "$RUNNER_TEMP/BASE/performance/accepted.txt" \
+            --head-accepted "$RUNNER_TEMP/HEAD/performance/accepted.txt"
