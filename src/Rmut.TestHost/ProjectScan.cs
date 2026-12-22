@@ -1,5 +1,4 @@
 using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
 namespace Rmut.TestHost;
@@ -49,8 +48,6 @@ internal static class ProjectScan
             return null;
 
         var metadata = image.GetMetadataReader();
-        if (metadata.GetTableRowCount(TableIndex.ImplMap) != 0)
-            return $"{Path.GetFileName(path)} calls native code";
         if ((image.PEHeaders.CorHeader!.Flags & CorFlags.ILOnly) == 0 && image.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size == 0)
             return $"{Path.GetFileName(path)} contains native code";
 

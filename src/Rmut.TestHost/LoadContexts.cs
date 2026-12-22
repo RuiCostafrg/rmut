@@ -73,8 +73,12 @@ internal sealed class MutantContext(string testAssembly, FrameworkContext framew
     /// <summary>Why this run may have changed the process in a way the host cannot see.</summary>
     public string? Unsafe { get; private set; }
 
-    protected override nint LoadUnmanagedDll(string name) =>
-        directory.FindNative(name) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+    // .NET asks this when a run first calls into a native library, whose state no load context can isolate.
+    protected override nint LoadUnmanagedDll(string name)
+    {
+        Unsafe = $"The run called native code in {name}.";
+        return directory.FindNative(name) is { } path ? LoadUnmanagedDllFromPath(path) : 0;
+    }
 }
 
 /// <summary>Finds a test project's assemblies where testhost would.</summary>

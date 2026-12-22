@@ -49,14 +49,14 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
-    public async Task RefusesTheProjectOnceARunLoadsNativeCode()
+    public async Task RefusesTheProjectOnceARunCallsNativeCode()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));
 
-        // The project ships the unsafe assembly, but only this mutant loads it.
+        // Every run may load the assembly that can call native code, but only this mutant makes the call.
         Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
         Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select("native"))).Outcome);
-        Assert.Equal("Native.dll calls native code", host.Unsupported);
+        Assert.Equal("The run called native code in rmut-does-not-exist.", host.Unsupported);
         Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select(Control))).Outcome);
         Assert.Equal(1, host.Starts);
     }

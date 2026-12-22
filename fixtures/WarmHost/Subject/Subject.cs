@@ -83,7 +83,13 @@ public static class Subject
                 TypeDescriptor.GetProperties(typeof(Described))[0].GetValue(new Described());
                 break;
             case "native":
-                LoadNativeCode();
+                try
+                {
+                    NativeCode.Call();
+                }
+                catch (DllNotFoundException)
+                {
+                }
                 break;
             case "load-from":
                 // Reflection hides this call from the scan for unsafe calls.
@@ -125,10 +131,6 @@ public static class Subject
 
     [MethodImpl(MethodImplOptions.NoOptimization)]
     private static int Recurse(int depth) => Recurse(depth + 1) + 1;
-
-    // A separate method, because .NET loads the assembly when it compiles the method that uses it.
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void LoadNativeCode() => _ = typeof(NativeCode).Assembly.FullName;
 
     private sealed class Described
     {
