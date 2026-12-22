@@ -115,11 +115,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (standaloneReplay)
                 log?.Invoke("Private compiler stopped before baseline tests.");
         }
-        // Testing the built assembly keeps MSBuild out of memory while the compiler is resident.
-        // Replay accepts only projects without test settings, so only the environment could supply them.
-        var baselineAssembly = useWarmHost && !WarmExecution.HasAmbientTestSettings()
-            ? baselineWorkspace.Map(InputPath(switchedTestAssembly)) : null;
-        return await TestAsync(privateProject, cancellation, assembly: baselineAssembly);
+        return await TestAsync(privateProject, cancellation);
     }
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
