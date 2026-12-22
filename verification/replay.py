@@ -9,7 +9,7 @@ import sys
 ENGINE = sys.argv[1]
 REPLACEMENTS = {
     "+": ["-"], "-": ["+"], "*": ["/"], "/": ["*"], "%": ["*"], "==": ["!="], "!=": ["=="],
-    "<": ["<="], "<=": ["<"], ">": [">="], ">=": [">"], "&&": ["||"], "||": ["&&"],
+    "<": [">", "<="], "<=": [">", "<"], ">": ["<", ">="], ">=": ["<", ">"], "&&": ["||"], "||": ["&&"],
 }
 # Longest first, so the scanner below takes the longest match as the C# lexer does.
 OPERATORS = sorted(

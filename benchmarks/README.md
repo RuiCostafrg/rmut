@@ -23,7 +23,7 @@ python3 -B benchmarks/run.py compare shared-operators \
 | Workload | Scope |
 | --- | --- |
 | `shared-operators` | Equivalent arithmetic, equality and logical mutants. Two edits share a line. The tests kill four mutants and leave one survivor with coverage analysis off. |
-| `relational-gap` | Stryker has a second replacement for the same comparison expression. |
+| `relational-gap` | Both tools agree on the two replacements for the same comparison expression. |
 | `no-coverage-gap` | Stryker per-test coverage distinguishes an uncovered mutation from a survivor. |
 | `operator-exclusion-gap` | A configured Stryker mutator exclusion changes the outcome for the logical edit. |
 | `smart-enum` | Small real library and its unit tests. The pinned upstream project is multi-targeted. |
