@@ -259,7 +259,7 @@ at 118.3 MiB PSS alongside the project-based test launcher (68.3 MiB PSS),
 VSTest console (35.6 MiB), and testhost (40.0 MiB). The highest sampled
 Stryker charge was 228.0 MiB during test execution. Its main process
 (163.5 MiB PSS), VSTest console (49.8 MiB), and testhost (53.8 MiB)
-overlapped. PSS identifies resident processes. Its sum differs from cgroup
+overlapped. PSS is each process's proportional share of its resident memory. Its sum differs from cgroup
 charge. The diagnostic produced zero timed pairs.
 [Initial memory diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46307682151)
 
