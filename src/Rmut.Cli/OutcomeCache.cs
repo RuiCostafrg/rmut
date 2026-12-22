@@ -22,6 +22,7 @@ internal sealed class OutcomeCache
     private bool reused;
     private string? fingerprint;
     private string[] dependencies = [];
+    private string[] installation = [];
     private string? snapshotRoot;
     private string restoreGraph = "";
 
@@ -93,11 +94,11 @@ internal sealed class OutcomeCache
             restoreGraph = assets.Replace(JsonEncodedText.Encode(baselineRoot).ToString(), "<workspace>",
                 StringComparison.Ordinal);
             using var restore = JsonDocument.Parse(assets);
+            installation = [Path.Combine(install.FullName, "host"), Path.Combine(install.FullName, "shared"),
+                Path.Combine(install.FullName, "packs"), Directory.GetParent(sdkPath)!.FullName];
             dependencies = [manifestPath,
                 typeof(OutcomeCache).Assembly.Location, Path.Combine(AppContext.BaseDirectory, binary),
                 Path.Combine(install.FullName, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"),
-                Path.Combine(install.FullName, "host"), Path.Combine(install.FullName, "shared"),
-                Path.Combine(install.FullName, "packs"), Directory.GetParent(sdkPath)!.FullName,
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
             var current = Fingerprint(snapshot, cancellation);
@@ -235,7 +236,7 @@ internal sealed class OutcomeCache
             hash.AppendData(FileDigest(file));
         }
 
-        Add("rmut-outcomes-v2");
+        Add("rmut-outcomes-v3");
         Add(execution);
         Add(root);
         Add(project);
@@ -253,8 +254,39 @@ internal sealed class OutcomeCache
         Add(restoreGraph);
         foreach (var dependency in dependencies.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
             AddTree(dependency, dependency);
+        Add("installation");
+        foreach (var directory in installation)
+            AddListing(directory, new DirectoryInfo(directory), Add, cancellation);
 
         return Convert.ToHexString(hash.GetHashAndReset());
+    }
+
+    /// <summary>
+    /// Identify the .NET installation by names, sizes and modification times. It holds tens of
+    /// thousands of files, and reading them all can take minutes.
+    /// </summary>
+    internal static void AddListing(string name, DirectoryInfo directory, Action<string> add, CancellationToken cancellation)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        if (directory.LinkTarget is not null)
+            throw new IOException("Linked directory in the .NET installation.");
+        add("listing");
+        add(name);
+        foreach (var child in directory.EnumerateFileSystemInfos().OrderBy(entry => entry.Name, StringComparer.Ordinal))
+        {
+            if (child is DirectoryInfo nested)
+            {
+                AddListing(child.Name, nested, add, cancellation);
+                continue;
+            }
+
+            var file = (FileInfo)child;
+            var target = file.Attributes.HasFlag(FileAttributes.ReparsePoint) ? file.LinkTarget : null;
+            if (target is not null)
+                file = file.ResolveLinkTarget(returnFinalTarget: true) as FileInfo ?? throw new IOException("Unresolved link in the .NET installation.");
+            add(FormattableString.Invariant($"{child.Name}\0{target}\0{file.Length}\0{file.LastWriteTimeUtc.Ticks}\0{(int)file.UnixFileMode}"));
+        }
+        add("end");
     }
 
     private static IEnumerable<string> Packages(JsonElement assets, string baselineRoot, string baselineProduction)
