@@ -5,7 +5,7 @@ The `Performance` workflow builds a change and the commit it is based on in the 
 | Job | What it measures | Fails when |
 | --- | --- | --- |
 | `engine` | Instructions executed (Cachegrind) and peak heap bytes (DHAT) of the Rust engine on generated C#. Covers discovery alone and a whole run, in fresh and switched mode. | the head needs over 2% more |
-| `tool` | CPU time, elapsed time and peak memory of the installed tool and everything it starts, on `fixtures/Consumer`. | the whole 95% interval of the paired ratios is over 5% more |
+| `tool` | CPU time, elapsed time and peak memory of the installed tool and everything it starts, on `fixtures/Consumer`. | the whole 95% interval of the paired ratios is over 3% more |
 
 Instruction counts barely change between runs, so one run per side is enough. They do not show slower memory access or time spent in the kernel. The `tool` job covers those, but only sees large changes. It alternates base and head on new copies of the fixture for five minutes.
 

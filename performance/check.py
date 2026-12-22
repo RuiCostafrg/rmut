@@ -17,7 +17,7 @@ FIXTURE = Path(__file__).resolve().parent.parent / "fixtures/Consumer"
 ACCEPTED = "performance/accepted.txt"
 SIDES = ("base", "head")
 ENGINE_LIMIT = 1.02
-TOOL_LIMIT = 1.05
+TOOL_LIMIT = 1.03
 MIN_PAIRS = 5
 # Two-sided 95% Student t quantiles for 4 to 30 degrees of freedom.
 T95 = [2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110,
