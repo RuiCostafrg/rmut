@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
@@ -25,12 +26,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
+    private readonly bool separateRestore;
+    private readonly bool standaloneReplay;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private readonly bool useWarmHost;
     private int executedTests;
     private WarmExecution? warm;
     private CompilerServer? compilerServer;
+    private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
     public bool UsedCapturedDiscovery { get; private set; }
     public bool UsedCompilerReplay { get; private set; }
@@ -50,7 +54,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
         replayCompiler = options.ReplayCompiler;
-        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}" : "fresh";
+        separateRestore = options.SeparateRestore;
+        standaloneReplay = options.StandaloneReplay;
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}:{standaloneReplay}" : "fresh";
         useWarmHost = options.WarmTestHost;
         if (useWarmHost)
             execution += ":warm";
@@ -92,6 +98,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerServer = server;
+        replayCompilerSdk = server;
         var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
         if (build.Outcome != Outcome.Passed)
         {
@@ -102,7 +109,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return await EvaluateAsync(privateProject, cancellation);
         }
 
-        replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+        if (!standaloneReplay || await TryStopCompilerAsync())
+        {
+            replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            if (standaloneReplay)
+                log?.Invoke("Private compiler stopped before baseline tests.");
+        }
         return await TestAsync(privateProject, cancellation);
     }
 
@@ -131,7 +143,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     public async Task<SourceList> DiscoverAsync(CancellationToken cancellation)
     {
         var production = baselineWorkspace.Map(InputPath(project));
-        var captured = compilerReplay is { } replay && compilerServer is { } server
+        var captured = compilerReplay is { } replay && replaySnapshot is not null && replayCompilerSdk is { } server
             ? await replay.TryDiscoverAsync(server, cancellation)
             : null;
         UsedCapturedDiscovery = captured is not null;
@@ -182,7 +194,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (selector is null)
             return false;
 
-        if (replaySnapshot is { } snapshot && compilerServer is { } server && compilerReplay is { } replay)
+        if (replaySnapshot is { } snapshot && replayCompilerSdk is { } server && compilerReplay is { } replay)
         {
             try
             {
@@ -195,7 +207,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])),
                             file.Content, cancellation);
 
-                    replayed = await replay.TryBuildAsync(server, timeout, cancellation);
+                    replayed = await replay.TryBuildAsync(server, timeout, cancellation, standaloneReplay);
                     CompilerReplayRejection = replay.Rejection;
                 }
                 finally
@@ -398,7 +410,27 @@ internal sealed class EvaluationSession : IAsyncDisposable
         };
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
-        var build = await DotnetProcess.RunAsync(Path.GetDirectoryName(testProject)!, timeout, cancellation, environment, arguments);
+        var directory = Path.GetDirectoryName(testProject)!;
+        var remaining = timeout;
+        var usedSeparateRestore = separateRestore && capture is not null && server is not null;
+        if (usedSeparateRestore)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
+                ["restore", testProject, "--nologo", .. server!.BuildArguments, .. capture!.CaptureArguments]);
+            if (restore.TimedOut)
+                return new RunResult(Outcome.TimedOut, "Restore timed out.");
+            if (restore.ExitCode != 0)
+                return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
+            remaining -= Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                return new RunResult(Outcome.TimedOut, "Baseline build timed out after restore.");
+            arguments = [.. arguments, "--no-restore"];
+        }
+
+        var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (!build.TimedOut && build.ExitCode == 0 && usedSeparateRestore)
+            log?.Invoke("Separate baseline restore used.");
         if (build.TimedOut)
             return new RunResult(Outcome.TimedOut, "Build timed out.");
         return build.ExitCode == 0 ? new RunResult(Outcome.Passed) : new RunResult(Outcome.BuildFailed, build.Diagnostics);

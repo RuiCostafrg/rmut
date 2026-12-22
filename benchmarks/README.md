@@ -219,3 +219,65 @@ The earlier replay run used a different hosted VM. The paired ratios measure
 each candidate against its own Stryker control. They do not isolate the
 end-to-end effect of captured discovery. This run kept restore policy fixed.
 [Hosted benchmark and diagnostic artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46263773953)
+
+### Separate restore experiment
+
+The `incremental-switched-separate-restore` workload changes only Rmut's
+baseline restore policy relative to `90562f3`. It runs restore in a separate
+SDK process and builds the same private baseline with `--no-restore`. The
+paired timer includes both processes and every later phase. Both tools
+independently seed outside the timer and run all five mutants serially.
+Every seed and measured Rmut sample must confirm separate restore, captured
+discovery, and compiler replay. Independent fresh outcomes gate the paired
+results. The primary target is peak cgroup memory at or below 0.80× Stryker.
+The separate diagnostic records the added restore process and the build and
+test phases in both seed and measured invocations.
+
+The hosted separate-restore run at `41cb57c` completed five equivalent pairs
+and one excluded warmup. Every Rmut seed and measured invocation used the
+separate restore, captured discovery, and replay. Both tools ran all five
+mutants, reused zero outcomes, and matched fresh results. Median paired
+Rmut-to-Stryker ratios were 0.755× elapsed (0.746–0.767, fail), 0.927× peak
+memory (0.925–0.992, fail), and 0.718× CPU (0.702–0.721, pass).
+[Hosted benchmark and profiles](https://github.com/RuiCostafrg/rmut/actions/runs/46291993426)
+
+The same hosted diagnostic recorded one trace per configuration. Separate
+restore plus compilation took 3.28 s in the seed and 3.40 s after the edit.
+Integrated restore plus compilation took 2.98 s and 3.01 s respectively.
+Testing was the largest measured phase in the candidate trace, at about
+6.15 s in each stage. The traces identify where time was spent in those
+samples. Estimating a repeatable restore overhead or isolating a memory
+effect would require repeated same-host comparisons against integrated restore. The separate-restore candidate missed the memory
+target on every measured pair.
+
+### Compiler residency experiment
+
+A separate cgroup diagnostic captured the production-edit stage for both
+installed tools. The highest sampled Rmut charge occurred during the
+original baseline test. It was 226.2 MiB, with the idle private compiler
+at 118.3 MiB PSS alongside the project-based test launcher (68.3 MiB PSS),
+VSTest console (35.6 MiB), and testhost (40.0 MiB). The highest sampled
+Stryker charge was 228.0 MiB during test execution. Its main process
+(163.5 MiB PSS), VSTest console (49.8 MiB), and testhost (53.8 MiB)
+overlapped. PSS is each process's proportional share of its resident memory. Its sum differs from cgroup
+charge. The diagnostic produced zero timed pairs.
+[Initial memory diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46307682151)
+
+The candidate stops the private compiler before running the original
+baseline test and replays the validated compiler arguments in a standalone
+process afterward. A same-host control keeps the compiler resident.
+Both workloads independently seed and apply the same production edit.
+Each executes all mutants with a single worker and checks fresh outcomes.
+Each workload has five unprofiled pairs, followed by separate memory
+diagnostics. The objective is to remove compiler and baseline-test overlap
+and reduce peak cgroup memory while retaining fresh outcome parity.
+
+The first same-host run collected all five measured pairs and the warmup
+for each configuration before the diagnostic step was canceled. The retained
+server's median paired ratios were 0.746× elapsed, 0.925× memory, and 0.689×
+CPU. Standalone replay measured 0.813× elapsed, 0.805× memory, and 0.752× CPU.
+All outcomes matched fresh. Standalone replay lowered the measured memory
+range at the cost of more elapsed and CPU time. Its memory ratios crossed
+the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
+was incomplete. This trade-off leaves the shared compiler as the default.
+[Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)
