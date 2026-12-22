@@ -74,5 +74,10 @@ internal sealed class WarmExecution : IAsyncDisposable
         }
     }
 
+    /// <summary>MSBuild reads these variables as test settings. They apply to a project run but not to an assembly run.</summary>
+    public static bool HasAmbientTestSettings() => Environment.GetEnvironmentVariables().Keys.Cast<string>().Any(name =>
+        name.StartsWith("VSTest", StringComparison.OrdinalIgnoreCase) && !name.StartsWith("VSTEST_", StringComparison.Ordinal) ||
+        name.Equals("RunSettingsFilePath", StringComparison.OrdinalIgnoreCase));
+
     public ValueTask DisposeAsync() => host.DisposeAsync();
 }

@@ -97,12 +97,12 @@ jobs:
                   "${common[@]}" --memory-profile --output "$report/memory/$variant"
               done
             fi
-            if [[ "$WORKLOAD" == incremental-switched-warm-standalone ]]; then
-              for variant in incremental-switched-warm incremental-switched-warm-separate; do
+            if [[ "$WORKLOAD" == incremental-switched-warm-separate ]]; then
+              for variant in incremental-switched-warm-standalone; do
                 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$variant" "${scenario[@]}" \
                   "${common[@]}" --pairs 5 --warmups 1 --output "$report/control/$variant"
               done
-              for variant in incremental-switched-warm incremental-switched-warm-separate incremental-switched-warm-standalone; do
+              for variant in incremental-switched-warm-separate incremental-switched-warm-standalone; do
                 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
                   "${common[@]}" --memory-profile --output "$report/memory/$variant"
               done
