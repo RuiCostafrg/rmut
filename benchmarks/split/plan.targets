@@ -1,0 +1,11 @@
+<Project>
+  <Target Name="RmutPlan" AfterTargets="CoreCompile" Condition="'$(RmutPlan)' != ''">
+    <WriteLinesToFile File="$(RmutPlan)/$(MSBuildProjectName).rsp" Lines="@(CscCommandLineArgs)" Overwrite="true" />
+  </Target>
+  <Target Name="RmutPlanProduction" AfterTargets="BuildOnlySettings;Compile" Condition="'$(RmutPlan)' != '' and '$(IsTestProject)' == 'true'">
+    <MSBuild Projects="@(ProjectReference)" Targets="BuildOnlySettings;Compile" />
+  </Target>
+  <Target Name="RmutCheck" AfterTargets="CoreCompile" Condition="'$(RmutCheck)' != ''">
+    <WriteLinesToFile File="$(RmutCheck)/$(MSBuildProjectName).recompiled" Lines="@(CscCommandLineArgs)" Overwrite="true" />
+  </Target>
+</Project>
