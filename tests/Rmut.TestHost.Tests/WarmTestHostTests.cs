@@ -1,0 +1,166 @@
+using System.Diagnostics;
+using System.Xml.Linq;
+using Xunit;
+
+namespace Rmut.TestHost.Tests;
+
+public sealed class XunitWarmHostTests() : WarmTestHostTests("XunitTests");
+public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests");
+public sealed class MSTestWarmHostTests() : WarmTestHostTests("MSTestTests");
+
+public abstract class WarmTestHostTests(string fixture)
+{
+    private const string Control = "none";
+
+    private static readonly string[] Harmless = ["add", "same", "unasserted", Control];
+
+    // Each of these damages the process it runs in, although its own tests pass.
+    private static readonly string[] Leaking =
+    [
+        "environment", "directory", "culture", "console", "native-output",
+        "thread-pool", "trace", "file", "thread", "timer"
+    ];
+
+    [Fact]
+    public async Task ReusesOneProcessForHarmlessMutants()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        for (var round = 0; round < 5; round++)
+        {
+            Assert.Equal((WarmOutcome.Failed, 3, 1), await RunAsync(host, "add"));
+            Assert.Equal((WarmOutcome.Failed, 2, 2), await RunAsync(host, "same"));
+            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, "unasserted"));
+            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        }
+
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
+    public async Task KeepsDamageAwayFromTheNextMutant()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        foreach (var mutant in Leaking)
+        {
+            Assert.Equal((mutant, (WarmOutcome.Passed, 4, 0)), (mutant, await RunAsync(host, mutant)));
+            // The fixture's control fails when it finds anything the previous mutant left behind.
+            Assert.Equal((mutant, (WarmOutcome.Passed, 4, 0)), (mutant, await RunAsync(host, Control)));
+        }
+    }
+
+    [Theory]
+    [InlineData("overflow")]
+    [InlineData("fail-fast")]
+    [InlineData("exit")]
+    public async Task RestartsAfterTheProcessEnds(string mutant)
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        var result = await host.RunAsync(Select(mutant));
+
+        Assert.Equal(WarmOutcome.Crashed, result.Outcome);
+        Assert.Contains("Exit code", result.Detail);
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Fact]
+    public async Task NeverReportsAResultForALateCrash()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        // The crash can land before or after the mutant's own result, but never on the next mutant.
+        Assert.Contains((await host.RunAsync(Select("late-crash"))).Outcome, new[] { WarmOutcome.Crashed, WarmOutcome.Passed });
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Theory]
+    [InlineData("hang")]
+    [InlineData("spin")]
+    public async Task StopsAMutantThatDoesNotEnd(string mutant)
+    {
+        await using var host = CreateHost(TimeSpan.FromSeconds(20));
+
+        Assert.Equal(WarmOutcome.TimedOut, (await host.RunAsync(Select(mutant))).Outcome);
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Fact]
+    public async Task CancellationStopsTheRun()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(5));
+        await RunAsync(host, Control);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.RunAsync(Select("hang"), cancellation.Token));
+
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+    }
+
+    [Fact]
+    public async Task MatchesAFreshVSTestProcessForEachMutant()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        foreach (var mutant in Harmless.Concat(Leaking))
+        {
+            var fresh = await RunFreshAsync(mutant);
+            Assert.Equal((mutant, fresh), (mutant, await RunAsync(host, mutant)));
+        }
+    }
+
+    private WarmTestHost CreateHost(TimeSpan timeout) =>
+        new(_ => WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly), timeout);
+
+    private string TestAssembly
+    {
+        get
+        {
+            // This assembly runs from <repository>/tests/Rmut.TestHost.Tests/bin/<configuration>/net10.0.
+            var output = new DirectoryInfo(AppContext.BaseDirectory);
+            var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+            return Path.Combine(repository, "fixtures", "WarmHost", fixture, "bin", output.Parent.Name, "net10.0", $"{fixture}.dll");
+        }
+    }
+
+    private static Dictionary<string, string> Select(string mutant) => new() { ["RMUT"] = mutant };
+
+    private static async Task<(WarmOutcome, int, int)> RunAsync(WarmTestHost host, string mutant)
+    {
+        var result = await host.RunAsync(Select(mutant));
+        // The detail explains a mismatch better than the counts do.
+        Assert.False(result.Outcome is WarmOutcome.Unknown or WarmOutcome.Crashed, $"{mutant}: {result}");
+        return (result.Outcome, result.Passed, result.Failed);
+    }
+
+    private async Task<(WarmOutcome, int, int)> RunFreshAsync(string mutant)
+    {
+        var workspace = WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly);
+        using var owner = workspace.Owner;
+        var results = Path.Combine(workspace.Root, "results");
+        var start = new ProcessStartInfo("dotnet")
+        {
+            WorkingDirectory = workspace.Root,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+        foreach (var argument in new[] { "vstest", workspace.TestAssembly, "--logger:trx", $"--ResultsDirectory:{results}" })
+            start.ArgumentList.Add(argument);
+        start.Environment["RMUT"] = mutant;
+        using var process = Process.Start(start)!;
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        await process.WaitForExitAsync();
+        Assert.True(Directory.Exists(results), $"{await output}{await error}");
+
+        var counters = XDocument.Load(Directory.GetFiles(results, "*.trx").Single())
+            .Descendants().Single(element => element.Name.LocalName == "Counters");
+        var passed = (int)counters.Attribute("passed")!;
+        var failed = (int)counters.Attribute("failed")!;
+        return (failed == 0 ? WarmOutcome.Passed : WarmOutcome.Failed, passed, failed);
+    }
+}

@@ -119,7 +119,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 lock (errors)
                 {
                     if (line.Data is not null && errors.Length < OutputLimit)
-                        errors.AppendLine(line.Data);
+                        { errors.AppendLine(line.Data); Console.Error.WriteLine(line.Data); }
                 }
             };
         }

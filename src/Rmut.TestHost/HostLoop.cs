@@ -68,10 +68,15 @@ internal sealed class HostLoop
         if (state.FindStrayAssembly() is { } stray)
             return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, stray, stray);
 
+        // Restore first: a console writer or trace listener of the mutant would keep its context alive.
+        var changed = state.Restore();
+        runner.Forget();
+
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
-        var retired = Unloaded(context) ? null : "The mutant's code is still in use.";
-        return result with { Retired = state.Restore() ?? retired };
+        if (context.IsAlive) { Unloaded(context); Diag.Walk(context); }
+        var retired = changed ?? (Unloaded(context) ? null : "The mutant's code is still in use.");
+        return result with { Retired = retired };
     }
 
     // A separate frame, so that no local variable keeps the context alive.

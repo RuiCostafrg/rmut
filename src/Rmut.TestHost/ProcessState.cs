@@ -30,10 +30,10 @@ internal sealed class ProcessState(string root)
         CultureInfo.DefaultThreadCurrentUICulture = culture.Interface;
         Environment.ExitCode = 0;
         Trace.AutoFlush = autoFlush;
+        Trace.Listeners.Clear();
+        Trace.Listeners.AddRange(listeners);
         if (!ThreadPool.SetMaxThreads(maximum.Worker, maximum.Port) || !ThreadPool.SetMinThreads(minimum.Worker, minimum.Port))
             return "The thread pool limits could not be restored.";
-        if (!Trace.Listeners.Cast<TraceListener>().SequenceEqual(listeners))
-            return "The trace listeners changed.";
 
         Console.SetIn(TextReader.Null);
         Console.SetOut(TextWriter.Null);

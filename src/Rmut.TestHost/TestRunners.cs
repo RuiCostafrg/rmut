@@ -8,6 +8,12 @@ namespace Rmut.TestHost;
 internal interface ITestRunner
 {
     WarmResult Run(MutantContext context, string testAssembly);
+
+    /// <summary>
+    /// Drops references to the last run that the framework keeps in its own static fields. These fields are private,
+    /// so a framework version may lack them. The host then finds the run's code still in use and retires the process.
+    /// </summary>
+    void Forget();
 }
 
 internal static class TestRunners
@@ -54,6 +60,19 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         }
 
         return recorder.Result();
+    }
+
+    public void Forget()
+    {
+        // MSTest keeps the last run's cancellation token, whose callbacks captured the run's execution context.
+        var services = executorType.Assembly.GetReferencedAssemblies().Prepend(executorType.Assembly.GetName())
+            .Where(name => name.Name!.StartsWith("MSTest", StringComparison.Ordinal))
+            .Select(name => System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.LoadFromAssemblyName(name))
+            .Select(assembly => assembly.GetType("Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.PlatformServiceProvider"))
+            .FirstOrDefault(type => type is not null);
+        const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
+        if (services?.GetProperty("Instance", any)?.GetValue(null) is { } instance)
+            services.GetProperty("TestRunCancellationToken", any)?.SetValue(instance, null);
     }
 
     private sealed class RunContext(string directory) : IRunContext, IRunSettings
@@ -158,6 +177,18 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
             (not "Failed", 0, > 0) => new WarmResult(WarmOutcome.Passed, passed),
             _ => new WarmResult(WarmOutcome.Unknown, passed, failed, message ?? $"NUnit ended as {status}.")
         };
+    }
+
+    public void Forget()
+    {
+        // Both are caches keyed by the project's types and methods.
+        foreach (var name in new[] { "TestMetadataCache", "MethodInfoCache" })
+        {
+            var fields = framework.GetType($"NUnit.Framework.Internal.Builders.{name}")?
+                .GetFields(BindingFlags.Static | BindingFlags.NonPublic) ?? [];
+            foreach (var field in fields)
+                (field.GetValue(null) as System.Collections.IDictionary)?.Clear();
+        }
     }
 
     private Type Get(string name) => framework.GetType($"NUnit.Framework.{name}", throwOnError: true)!;

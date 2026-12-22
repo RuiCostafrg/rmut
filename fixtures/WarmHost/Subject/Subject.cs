@@ -14,6 +14,11 @@ public static class Subject
     private static int loads;
     private static readonly string? Contamination = FindContamination();
 
+    // An explicit static constructor makes the check run before any member can do damage.
+    static Subject()
+    {
+    }
+
     private static bool Mutant(string id) => Environment.GetEnvironmentVariable("RMUT") == id;
 
     public static int Add(int left, int right)
