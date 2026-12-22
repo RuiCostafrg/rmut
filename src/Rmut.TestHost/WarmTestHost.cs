@@ -49,7 +49,10 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             }
 
             await current.SendAsync(new HostRequest(new(environment)), deadline.Token);
-            return result = await current.ReceiveAsync<WarmResult>(deadline.Token);
+            result = await current.ReceiveAsync<WarmResult>(deadline.Token);
+            if (result.Unsupported)
+                Unsupported = result.Detail;
+            return result;
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
