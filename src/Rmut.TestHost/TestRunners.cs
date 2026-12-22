@@ -162,11 +162,7 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
                 message.StartsWith("[xUnit.net ", StringComparison.Ordinal) && message.TrimEnd().EndsWith(" [FAIL]", StringComparison.Ordinal))
                 return;
             lock (gate)
-            {
-                // Cancelling makes some adapters report the interruption as an error.
-                if (!Stopped)
-                    error ??= message;
-            }
+                error ??= message;
         }
 
         private bool Stopped => stop is not null && failed > 0;

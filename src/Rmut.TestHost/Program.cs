@@ -38,11 +38,19 @@ switch (args)
                 return $"{mutant} {JsonSerializer.Serialize(result with { Tests = [] }, Protocol.Json)}";
             }).ToArray();
             var last = TimeSpan.Zero;
-            foreach (var finished in runs)
+            try
             {
-                var line = await finished;
-                Console.WriteLine($"+{(total.Elapsed - last).TotalMilliseconds:F0} ms {line}");
-                last = total.Elapsed;
+                foreach (var finished in runs)
+                {
+                    var line = await finished;
+                    Console.WriteLine($"+{(total.Elapsed - last).TotalMilliseconds:F0} ms {line}");
+                    last = total.Elapsed;
+                }
+            }
+            finally
+            {
+                // One failed run must not stop the processes of the others.
+                await Task.WhenAll(runs).ContinueWith(_ => { }, TaskScheduler.Default);
             }
             Console.WriteLine($"{pool.Starts} process(es) for {mutants.Length} mutant(s) in {total.ElapsedMilliseconds} ms");
         }

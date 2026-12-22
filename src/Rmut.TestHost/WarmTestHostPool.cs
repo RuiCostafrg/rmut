@@ -14,12 +14,13 @@ public sealed class WarmTestHostPool(
     // The last host to finish is taken first, so a pool with little work starts few processes.
     private readonly ConcurrentStack<WarmTestHost> idle = [];
     private readonly ConcurrentBag<WarmTestHost> all = [];
+    private string? unsupported;
 
     /// <summary>The number of processes started so far.</summary>
     public int Starts => all.Sum(host => host.Starts);
 
     /// <summary>Why this project cannot use a warm process, once that is known.</summary>
-    public string? Unsupported { get; private set; }
+    public string? Unsupported => Volatile.Read(ref unsupported);
 
     /// <inheritdoc cref="WarmTestHost.RunAsync"/>
     public async Task<WarmResult> RunAsync(
@@ -38,7 +39,9 @@ public sealed class WarmTestHostPool(
             }
             finally
             {
-                Unsupported ??= host.Unsupported;
+                // Never replace a reason with null: another worker may have found it a moment ago.
+                if (host.Unsupported is { } found)
+                    Interlocked.CompareExchange(ref unsupported, found, null);
                 idle.Push(host);
             }
         }

@@ -5,7 +5,22 @@ using Xunit;
 namespace Rmut.TestHost.Tests;
 
 public sealed class XunitWarmHostTests() : WarmTestHostTests("XunitTests");
-public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests");
+public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests")
+{
+    [Fact]
+    public async Task FindsASelectedTestWithANameOfItsOwn()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+        var run = new WarmRun(["Tests.A name of its own"]);
+
+        // Building only the named tests misses this one. The host refuses that run, then builds every test.
+        Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(new Dictionary<string, string>(), run)).Outcome);
+        var result = await host.RunAsync(new Dictionary<string, string>(), run);
+
+        Assert.Equal((WarmOutcome.Passed, 1), (result.Outcome, result.Passed));
+        Assert.Equal(1, host.Starts);
+    }
+}
 public sealed class MSTestWarmHostTests() : WarmTestHostTests("MSTestTests");
 
 public abstract class WarmTestHostTests(string fixture)
@@ -255,7 +270,7 @@ public abstract class WarmTestHostTests(string fixture)
         }
     }
 
-    private WarmTestHost CreateHost(TimeSpan timeout) =>
+    protected WarmTestHost CreateHost(TimeSpan timeout) =>
         new(_ => WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly), timeout);
 
     private WarmTestHostPool CreatePool(int workers) =>
