@@ -44,7 +44,7 @@ internal static class NativeRunner
         if (packagedRid != hostRid)
             throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {hostRid}.");
 
-        using var session = new EvaluationSession(options, timeout, cancellation);
+        await using var session = new EvaluationSession(options, timeout, cancellation, log);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
         var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
         DirectoryInfo? directory = null;
@@ -63,14 +63,16 @@ internal static class NativeRunner
             }
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
+            var compilerStopped = await session.TryStopCompilerAsync();
             if (session.ReusedOutcomesStillValid(cancellation))
             {
-                session.Save(report, cancellation);
+                if (compilerStopped)
+                    session.Save(report, cancellation);
                 return report;
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -117,6 +119,8 @@ internal static class NativeRunner
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
+                        if (session.UsedCapturedDiscovery)
+                            log("Captured source discovery used.");
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
                         break;
@@ -133,6 +137,10 @@ internal static class NativeRunner
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
                         var ready = await session.PrepareSwitchedAsync(preparation.Files, cancellation);
+                        if (session.UsedCompilerReplay)
+                            log("Switched compiler replay used.");
+                        else if (session.CompilerReplayRejection is { } reason)
+                            log($"Switched compiler replay unavailable. {reason}");
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
