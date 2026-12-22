@@ -40,7 +40,10 @@ on the candidate branch through GitHub Actions. It installs the Release Rmut
 package built from that revision and Stryker.NET 5.1.0, uses an isolated .NET
 10.0.404 SDK, and delegates cgroup v2 accounting on an Ubuntu x64 runner. Download
 the `paired-benchmark` artifact from the run for the raw evidence, including when
-a gate fails. Select `switched-assembly` to measure the opt-in DLL path. The
+a gate fails. A missed gate shows as a warning on the run. Select `require-targets`
+to fail the run instead, for example before a release.
+
+Select `switched-assembly` to measure the opt-in DLL path. The
 optional `profile` input collects a separate Rmut trace after measurement with
 process and file-copy syscalls, MSBuild performance summaries, and TRX timings.
 
@@ -57,7 +60,7 @@ Each trial starts with a fresh source copy and uses the same shared NuGet packag
 
 The child cgroup measures peak charged memory, including charged file cache and short-lived descendants, and total user plus system CPU seconds. Average CPU percentage is CPU seconds divided by elapsed seconds times 100 and can exceed 100% on a multicore host. Peak cgroup memory depends on kernel page-cache accounting. Compare runs on the same host with consistent cache preparation.
 
-`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the requested gate passed, 1 means a comparison or performance gate failed or was inconclusive, and 2 means setup failed.
+`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the tools agreed, 1 means they disagreed, and 2 means setup failed. A missed or inconclusive performance gate is printed and recorded in `summary.json`, and changes the exit status to 1 only with `--require-targets`. Use that option before a release.
 
 Incremental comparison uses `--scenario incremental` with a workload manifest that supplies both `stryker_seed_config` / `stryker_config` and `rmut_seed_args` / `rmut_args`. The seed and measured stages reuse the same source and output root per tool. Rmut arguments may reference `{workspace}` and `{run_dir}`. An optional `incremental_patch` relative to the workload manifest is applied after both tools have independently seeded from identical source. The seed Git commit is on branch `benchmark-base`. The harness compares each tool's incremental outcomes with its own fresh outcomes and checks
 Rmut's cache hits. To exercise the shared fixture, use `compare incremental-operators --scenario

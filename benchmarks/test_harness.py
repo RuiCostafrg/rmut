@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
-from run import GATES, summarize
+from run import GATES, exit_code, missed_targets, summarize
 
 
 class DifferentialTests(unittest.TestCase):
@@ -83,6 +83,20 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(summary["elapsed_seconds"]["verdict"], "inconclusive")
         self.assertEqual(summary["elapsed_seconds"]["ratio_of_medians"], 0.45)
         self.assertEqual(summary["cpu_seconds"]["verdict"], "pass")
+
+    def test_missed_targets_fail_only_when_required(self):
+        def summary(factor):
+            pair = {"stryker": dict.fromkeys(GATES, 1.0), "rmut": dict.fromkeys(GATES, factor)}
+            return {"equivalent": True, "performance": summarize([pair] * 5)}
+
+        slow, fast = summary(1.1), summary(0.4)
+        self.assertEqual(missed_targets(slow["performance"]), list(GATES))
+        self.assertEqual([exit_code(slow, False), exit_code(slow, True)], [0, 1])
+        self.assertEqual([exit_code(fast, False), exit_code(fast, True)], [0, 0])
+
+    def test_disagreeing_tools_always_fail(self):
+        summary = {"equivalent": False, "performance": None}
+        self.assertEqual([exit_code(summary, False), exit_code(summary, True)], [1, 1])
 
 
 if __name__ == "__main__":
