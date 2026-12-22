@@ -100,10 +100,13 @@ def report(title, rows, mutants, accepted, report_only):
 
 # Engine
 
-def sources(files=20, groups=20):
+def sources(files=24):
     """Generate C# with switchable expressions, larger bodies, strings, comments and casts."""
     result = []
     for file in range(files):
+        # Buffers double when they fill up. Sizes spread evenly over one doubling keep
+        # the files from all crossing that step at once when the mutant count changes.
+        groups = round(14 * 2 ** (file / files))
         body = "".join(f"""
     /// <summary>Case {file}.{i}</summary>
     public static int Add{i}(int left, int right) => left + right;
