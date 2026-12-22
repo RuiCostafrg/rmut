@@ -13,19 +13,39 @@ def today(pipe, plan):
     s = f"-nodeReuse:false {H} -p:UseSharedCompilation=true -p:SharedCompilationId={pipe}"
     return f'set -e; dotnet restore {T} {s}; dotnet build {T} --nologo --no-restore {s}; dotnet exec "{core}/VBCSCompiler.dll" -pipename:{pipe} -shutdown'
 def split(pipe, plan): return f'sh "{here}/split.sh" "{here}" "{plan}" "{core}" {pipe}'
-rows, seen = {"today": [], "split": []}, {"today": [], "split": []}
-work = out / "work"
-for rep in range(8):
-    for name in (("today", "split") if rep % 2 else ("split", "today")):
-        shutil.copytree(run.ROOT / "fixtures/Conformance", work); plan, log = out / f"plan-{rep}", out / f"{name}-{rep}.log"
-        r = run.execute(["/bin/sh", "-c", (today if name == "today" else split)(uuid.uuid4().hex, plan)], work, log, 120, parent)
-        seen[name].append({str(f.relative_to(work)): hashlib.sha256(f.read_bytes()).hexdigest() for f in work.glob("*/bin/**/*") if f.is_file()})
-        if name == "split": r["recompiled"] = sum(f.stat().st_size for f in plan.glob("*.recompiled")); r["plans"] = len(list(plan.glob("*.rsp")))
+def fast(pipe, plan): return f'sh "{here}/fast.sh" "{here}" "{plan}" "{core}" {pipe}'
+def nopgo(pipe, plan): return "export DOTNET_TieredPGO=0; " + fast(pipe, plan)
+KINDS = {"today": today, "split": split, "fast": fast, "fast-nopgo": nopgo}
+def phases(file):
+    # Largest charge while each set of processes was alive.
+    best = {}
+    for line in file.read_text().splitlines():
+        r = json.loads(line); names = []
+        for p in r["processes"]:
+            c = " ".join(p["command"])
+            names.append(next((n for k, n in (("VBCSCompiler", "server"), ("csc.dll", "client"), ("dotnet restore", "restore"), ("RmutPlan=", "capture"), ("RmutCheck=", "finish"), ("dotnet build", "build")) if k in c), "sh"))
+        key = "+".join(sorted(set(names) - {"sh"})); m = r["memory_current_bytes"] // 10**6
+        best[key] = max(best.get(key, 0), m)
+    return best
+rows, seen = {k: [] for k in KINDS}, {k: [] for k in KINDS}
+work = out / "work"; names = list(KINDS)
+for rep in range(-1, 6):
+    order = names[rep % 4:] + names[:rep % 4]
+    for name in order:
+        shutil.copytree(run.ROOT / "fixtures/Conformance", work); plan, log = out / f"plan-{name}-{rep}", out / f"{name}-{rep}.log"
+        profiled = rep == 5
+        r = run.execute(["/bin/sh", "-c", KINDS[name](uuid.uuid4().hex, plan)], work, log, 120, parent, profile=profiled)
+        mb, sec = r["peak_memory_bytes"] / 1e6, r["elapsed_seconds"]
+        if rep == -1: print("RESULT unmeasured first", name, "position", order.index(name), f"{mb:.1f} MB {sec:.2f} s")
+        elif profiled: print("RESULT phases", name, phases(log.with_name("memory.jsonl")))
         if r["exit_code"]: print("RESULT failed", name, log.read_text()[-600:].replace("\n", " "))
-        rows[name].append(r); shutil.move(work, out / f"done-{name}-{rep}")
-print("RESULT identical outputs", all(s == seen["today"][0] for v in seen.values() for s in v), "files", len(seen["today"][0]))
-print("RESULT differing", sorted({k for v in seen.values() for s in v for k in {**s, **seen["today"][0]} if s.get(k) != seen["today"][0].get(k)}))
-print("RESULT split recompiled bytes", [r["recompiled"] for r in rows["split"]], "plans", [r["plans"] for r in rows["split"]])
+        seen[name].append({str(f.relative_to(work)): hashlib.sha256(f.read_bytes()).hexdigest() for f in work.glob("*/bin/**/*") if f.is_file()})
+        if name != "today": r["recompiled"] = sum(f.stat().st_size for f in plan.glob("*.recompiled")); r["checks"] = len(list(plan.glob("*.recompiled")))
+        if rep >= 0 and not profiled: rows[name].append(r)
+        shutil.move(work, out / f"done-{name}-{rep}")
+reference = seen["today"][0]
+print("RESULT identical outputs", all(s == reference for v in seen.values() for s in v), "files", len(reference), "builds", sum(map(len, seen.values())))
+print("RESULT recompiled", {k: [(r["recompiled"], r["checks"]) for r in v] for k, v in rows.items() if k != "today"})
 for name, rs in rows.items():
     print("RESULT", name, len(rs), *(f"{statistics.median(r[k] for r in rs) / d:.2f} ({min(r[k] for r in rs) / d:.2f}-{max(r[k] for r in rs) / d:.2f})"
           for k, d in (("peak_memory_bytes", 1e6), ("elapsed_seconds", 1), ("cpu_seconds", 1))))
