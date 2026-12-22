@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Reflection;
@@ -77,6 +78,13 @@ public static class Subject
             case "late-crash":
                 new Thread(() => { Thread.Sleep(30); throw new InvalidOperationException("late"); }).Start();
                 break;
+            case "type-cache":
+                // .NET keeps what it learns about this type in a cache of its own.
+                TypeDescriptor.GetProperties(typeof(Described))[0].GetValue(new Described());
+                break;
+            case "native":
+                LoadNativeCode();
+                break;
             case "load-from":
                 // Reflection hides this call from the scan for unsafe calls.
                 typeof(Assembly).GetMethod("LoadFrom", [typeof(string)])!.Invoke(null, [typeof(Subject).Assembly.Location]);
@@ -117,6 +125,16 @@ public static class Subject
 
     [MethodImpl(MethodImplOptions.NoOptimization)]
     private static int Recurse(int depth) => Recurse(depth + 1) + 1;
+
+    // A separate method, because .NET loads the assembly when it compiles the method that uses it.
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static void LoadNativeCode() => _ = typeof(NativeCode).Assembly.FullName;
+
+    private sealed class Described
+    {
+        [Description("described")]
+        public string Name { get; set; } = "name";
+    }
 
     private sealed class Marked : StringWriter
     {

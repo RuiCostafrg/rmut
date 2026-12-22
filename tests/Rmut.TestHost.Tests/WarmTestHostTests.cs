@@ -38,6 +38,30 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
+    public async Task ReusesTheProcessAfterDotNetCachedAProjectType()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        for (var round = 0; round < 3; round++)
+            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, "type-cache"));
+
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
+    public async Task RefusesTheProjectOnceARunLoadsNativeCode()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        // The project ships the unsafe assembly, but only this mutant loads it.
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select("native"))).Outcome);
+        Assert.Equal("Native.dll calls native code", host.Unsupported);
+        Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select(Control))).Outcome);
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
     public async Task KeepsDamageAwayFromTheNextMutant()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));

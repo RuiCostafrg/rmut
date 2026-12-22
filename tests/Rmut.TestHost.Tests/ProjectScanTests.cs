@@ -20,10 +20,9 @@ public sealed class ProjectScanTests : IDisposable
     }
 
     [Fact]
-    public void FindsNativeCallsInADependency()
+    public void FindsNativeCalls()
     {
-        var path = Emit("Project", (_, _) => { });
-        Emit("Dependency", (type, _) => type.DefinePInvokeMethod("getpid", "libc",
+        var path = Emit("Dependency", (type, _) => type.DefinePInvokeMethod("getpid", "libc",
             MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.PinvokeImpl, CallingConventions.Standard,
             typeof(int), [], System.Runtime.InteropServices.CallingConvention.Cdecl, System.Runtime.InteropServices.CharSet.Ansi));
 
