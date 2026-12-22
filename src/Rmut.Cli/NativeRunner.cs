@@ -46,19 +46,21 @@ internal static class NativeRunner
 
         using var session = new EvaluationSession(options, timeout, cancellation);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
-        var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
-        // Windows has no executable permission to restore, and it can keep the file
-        // locked for a moment after the engine exits, so a copy could not be deleted.
-        if (OperatingSystem.IsWindows())
-            return await RunEngineAsync(packagedBinary, session, log, cancellation);
-
-        // NuGet extraction may discard executable permissions. Restore them on a private copy.
-        var directory = Directory.CreateTempSubdirectory("rmut-engine-");
+        var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
+        DirectoryInfo? directory = null;
         try
         {
-            var binary = Path.Combine(directory.FullName, binaryName);
-            File.Copy(packagedBinary, binary);
-            File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            // NuGet extraction may discard executable permissions. Restore them on a private copy.
+            // Windows has no such permission, and it can keep the file locked for a moment after
+            // the engine exits, so a copy could not be deleted.
+            if (!OperatingSystem.IsWindows())
+            {
+                directory = Directory.CreateTempSubdirectory("rmut-engine-");
+                var copy = Path.Combine(directory.FullName, binaryName);
+                File.Copy(binary, copy);
+                File.SetUnixFileMode(copy, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                binary = copy;
+            }
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
             if (session.ReusedOutcomesStillValid(cancellation))
@@ -73,7 +75,7 @@ internal static class NativeRunner
         }
         finally
         {
-            directory.Delete(recursive: true);
+            directory?.Delete(recursive: true);
         }
     }
 
