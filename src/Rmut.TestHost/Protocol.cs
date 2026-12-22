@@ -17,9 +17,11 @@ public enum WarmOutcome
     Unknown
 }
 
+/// <param name="Unsupported">Whether the whole project should use fresh processes from now on.</param>
 /// <param name="Retired">Why the process may not run another mutant, or null when it may.</param>
 public sealed record WarmResult(
-    WarmOutcome Outcome, int Passed = 0, int Failed = 0, string? Detail = null, string? Retired = null);
+    WarmOutcome Outcome, int Passed = 0, int Failed = 0, string? Detail = null, string? Retired = null,
+    bool Unsupported = false);
 
 internal sealed record HostReady(string? Unsupported);
 
