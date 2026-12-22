@@ -35,6 +35,98 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public void WorkspacePathsFollowLinksInEveryParent()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        using var files = new TemporaryDirectory();
+        var root = Workspace.RealPath(files.Directory.FullName);
+        var target = Directory.CreateDirectory(Path.Combine(root, "real", "inner", "work")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(root, "outer"), "real");
+        Directory.CreateSymbolicLink(Path.Combine(root, "chained"), Path.Combine(root, "outer", "inner"));
+
+        Assert.Equal(target, Workspace.RealPath(Path.Combine(root, "outer", "inner", "work")));
+        Assert.Equal(target, Workspace.RealPath(Path.Combine(root, "chained", "work")));
+        Assert.Equal(target, Workspace.RealPath(target));
+    }
+
+    [Fact]
+    public void InstallationListingNoticesChangedAddedAndRenamedFiles()
+    {
+        using var files = new TemporaryDirectory();
+        var nested = Directory.CreateDirectory(Path.Combine(files.Directory.FullName, "sdk", "tools"));
+        var file = Path.Combine(nested.FullName, "tool.dll");
+        File.WriteAllText(file, "one");
+        var written = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(file, written);
+
+        string List()
+        {
+            var parts = new List<string>();
+            OutcomeCache.AddListing("sdk", new DirectoryInfo(files.Directory.FullName), parts.Add, default);
+            return string.Join('\n', parts);
+        }
+
+        var original = List();
+        Assert.Equal(original, List());
+        File.WriteAllText(file, "two");
+        Assert.NotEqual(original, List());
+        File.WriteAllText(file, "longer");
+        File.SetLastWriteTimeUtc(file, written);
+        Assert.NotEqual(original, List());
+        File.WriteAllText(file, "one");
+        File.SetLastWriteTimeUtc(file, written);
+        Assert.Equal(original, List());
+        File.Move(file, file + ".bak");
+        Assert.NotEqual(original, List());
+        File.Move(file + ".bak", file);
+        File.WriteAllText(Path.Combine(nested.FullName, "extra.dll"), "");
+        Assert.NotEqual(original, List());
+    }
+
+    [Fact]
+    public async Task OutcomeReuseRequiresCompleteInputsAndAnIntactCache()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            }
+            """);
+        using var files = new TemporaryDirectory();
+        var cache = Path.Combine(files.Directory.FullName, "outcomes.bin");
+        var manifest = Path.Combine(files.Directory.FullName, "inputs.json");
+        var dependency = Path.Combine(files.Directory.FullName, "data.txt");
+        File.WriteAllText(dependency, "first");
+        File.WriteAllText(manifest, """{"complete":true,"externalInputs":["data.txt"]}""");
+        var options = new OutcomeCacheOptions(cache, manifest);
+        var log = new List<string>();
+        var seed = await fixture.RunNativeAsync(log: log.Add, outcomeCache: options);
+        var mutant = Assert.Single(seed.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        Assert.DoesNotContain($"Reused outcome {mutant.Id}", log);
+
+        async Task CheckAsync(bool expectedHit)
+        {
+            log.Clear();
+            var run = await fixture.RunNativeAsync(log: log.Add, outcomeCache: options);
+            Assert.Equal(Outcome.Passed, run.Baseline.Outcome);
+            Assert.Equal(Identity(mutant), Identity(Assert.Single(run.Mutants)));
+            Assert.Equal(expectedHit, log.Contains($"Reused outcome {mutant.Id}"));
+        }
+
+        await CheckAsync(expectedHit: true);
+        File.WriteAllBytes(cache, File.ReadAllBytes(cache)[..40]);
+        await CheckAsync(expectedHit: false);
+        await CheckAsync(expectedHit: true);
+        File.WriteAllText(dependency, "second");
+        await CheckAsync(expectedHit: false);
+        File.Delete(dependency);
+        await CheckAsync(expectedHit: false);
+    }
+
     [Theory]
     [InlineData(null, true)]
     [InlineData("bin/Debug/net10.0/Calculator.Tests.dll", true)]
@@ -331,8 +423,10 @@ public sealed class MutationRunnerTests
             new ManagedReferenceRunner(options, timeout ?? TimeSpan.FromMinutes(2), _ => { }).RunAsync(cancellation);
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
-            bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null) =>
-            NativeRunner.RunAsync(options with { Switched = switched, SwitchedTestAssembly = switchedTestAssembly },
+            bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
+            OutcomeCacheOptions? outcomeCache = null) =>
+            NativeRunner.RunAsync(options with
+                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 

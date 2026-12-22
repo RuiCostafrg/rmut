@@ -7,16 +7,20 @@ internal sealed class Workspace : IDisposable
         ".git", ".vs", "bin", "obj", "TestResults"
     };
 
+    public bool SkippedLinks { get; private set; }
+
     public string SourceRoot { get; }
     public string Root { get; }
 
     public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false)
     {
         SourceRoot = sourceRoot;
-        Root = Directory.CreateTempSubdirectory("rmut-").FullName;
+        // Restore omits project references when the path goes through a link, as the
+        // default temporary directory does on macOS.
+        Root = RealPath(Directory.CreateTempSubdirectory("rmut-").FullName);
         try
         {
-            if (Contains(SourceRoot, Root))
+            if (Contains(RealPath(SourceRoot), Root))
                 throw new IOException("The temporary directory is inside the input workspace.");
             CopyDirectory(SourceRoot, Root, cancellation, includeBuildOutputs);
         }
@@ -54,6 +58,20 @@ internal sealed class Workspace : IDisposable
         return root.FullName;
     }
 
+    public static string RealPath(string path)
+    {
+        if (OperatingSystem.IsWindows())
+            return path;
+
+        var resolved = "/";
+        foreach (var name in path.Split('/', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var next = new DirectoryInfo(Path.Combine(resolved, name));
+            resolved = next.ResolveLinkTarget(returnFinalTarget: true) is { } target ? RealPath(target.FullName) : next.FullName;
+        }
+        return resolved;
+    }
+
     public static bool Contains(string root, string path)
     {
         var relative = Path.GetRelativePath(root, path);
@@ -61,19 +79,22 @@ internal sealed class Workspace : IDisposable
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private static void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
+    private void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
     {
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
         {
             cancellation.ThrowIfCancellationRequested();
-            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            if (entry is DirectoryInfo && !includeBuildOutputs && ExcludedDirectories.Contains(entry.Name))
                 continue;
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                SkippedLinks = true;
+                continue;
+            }
 
             var target = Path.Combine(destination, entry.Name);
             if (entry is DirectoryInfo)
             {
-                if (!includeBuildOutputs && ExcludedDirectories.Contains(entry.Name))
-                    continue;
                 Directory.CreateDirectory(target);
                 CopyDirectory(entry.FullName, target, cancellation, includeBuildOutputs);
             }
