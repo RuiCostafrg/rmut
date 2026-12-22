@@ -28,7 +28,7 @@ internal static class NativeRunner
     private sealed record Sources : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource) : Request;
+    private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
 
@@ -44,25 +44,36 @@ internal static class NativeRunner
 
         using var session = new EvaluationSession(options, timeout, cancellation);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
-        var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
-        // Windows has no executable permission to restore, and it can keep the file
-        // locked for a moment after the engine exits, so a copy could not be deleted.
-        if (OperatingSystem.IsWindows())
-            return await RunEngineAsync(packagedBinary, session, log, cancellation);
-
-        // NuGet extraction may discard executable permissions. Restore them on a private copy.
-        var directory = Directory.CreateTempSubdirectory("rmut-engine-");
+        var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
+        DirectoryInfo? directory = null;
         try
         {
-            var binary = Path.Combine(directory.FullName, binaryName);
-            File.Copy(packagedBinary, binary);
-            File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            // NuGet extraction may discard executable permissions. Restore them on a private copy.
+            // Windows has no such permission, and it can keep the file locked for a moment after
+            // the engine exits, so a copy could not be deleted.
+            if (!OperatingSystem.IsWindows())
+            {
+                directory = Directory.CreateTempSubdirectory("rmut-engine-");
+                var copy = Path.Combine(directory.FullName, binaryName);
+                File.Copy(binary, copy);
+                File.SetUnixFileMode(copy, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                binary = copy;
+            }
 
-            return await RunEngineAsync(binary, session, log, cancellation);
+            var report = await RunEngineAsync(binary, session, log, cancellation);
+            if (session.ReusedOutcomesStillValid(cancellation))
+            {
+                session.Save(report, cancellation);
+                return report;
+            }
+
+            log("Outcome inputs changed during execution. Retrying with fresh execution.");
+            using var retry = new EvaluationSession(options with { OutcomeCache = null }, timeout, cancellation);
+            return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
         {
-            directory.Delete(recursive: true);
+            directory?.Delete(recursive: true);
         }
     }
 
@@ -120,10 +131,21 @@ internal static class NativeRunner
                             log($"Switched execution {evaluation.Id}");
                         await ReplyAsync(switched);
                         break;
-                    case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
+                    case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
+                        (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        await ReplyAsync(await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation));
+                        var key = evaluation.Id;
+                        if (session.TryReuse(key, out var reused))
+                        {
+                            log($"Reused outcome {evaluation.Id}");
+                            session.Remember(key, reused);
+                            await ReplyAsync(reused);
+                            break;
+                        }
+                        var result = await session.EvaluateMutantAsync(
+                            evaluation.Index, evaluation.MutatedSource, cancellation);
+                        session.Remember(key, result);
+                        await ReplyAsync(result);
                         break;
                     case Log message when message.Text is not null:
                         log(message.Text);
