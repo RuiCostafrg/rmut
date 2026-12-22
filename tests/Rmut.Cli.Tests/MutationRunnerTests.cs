@@ -319,6 +319,52 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task WarmControlStartsOnlyAfterTheOriginalBaselinePassed()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var warm = await fixture.RunWarmAsync(log.Add);
+
+        Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.Equal(warm.Mutants.Select(mutant => $"Warm execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Warm execution ", StringComparison.Ordinal)));
+        // One baseline run by VSTest, then the warm control and one warm run for each mutant.
+        var hosts = File.ReadAllLines(record);
+        Assert.NotEqual(WarmHost, hosts[0]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, warm.Mutants.Count + 1), hosts[1..]);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task FailingOriginalBaselineNeverStartsTheWarmHostOrReportsMutants()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(99, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+        // The instrumented build must have been ready, or this would not exercise the deferred baseline.
+        Assert.Contains("Shared compiler replay completed before baseline tests.", log);
+        Assert.NotEqual(WarmHost, Assert.Single(File.ReadAllLines(record)));
+        Assert.DoesNotContain(log, line => line.StartsWith("Warm execution ", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
+    private const string WarmHost = "rmut-testhost";
+
+    private static string RecordHost(string path) =>
+        $"System.IO.File.AppendAllText({System.Text.Json.JsonSerializer.Serialize(path)}, " +
+        "System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name + \"\\n\"); ";
+
+    [Fact]
     public async Task UnsupportedConditionalCompilationDoesNotProduceFalseSurvivors()
     {
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", Source + """
@@ -397,7 +443,7 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source)
+        public Fixture(string assertion, string source = Source, bool replayable = false)
         {
             inputs = new()
             {
@@ -435,6 +481,17 @@ public sealed class MutationRunnerTests
                     """
             };
 
+            if (replayable)
+            {
+                // Compiler replay accepts only projects that carry their own settings.
+                inputs.Remove("Directory.Build.props");
+                const string framework = "<TargetFramework>net10.0</TargetFramework>";
+                inputs["prod/Calculator.csproj"] =
+                    $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{framework}</PropertyGroup></Project>""";
+                inputs["test/Calculator.Tests.csproj"] =
+                    inputs["test/Calculator.Tests.csproj"].Replace("<PropertyGroup>", "<PropertyGroup>" + framework);
+            }
+
             foreach (var (relative, content) in inputs)
             {
                 var path = Path.Combine(root.FullName, relative);
@@ -456,6 +513,18 @@ public sealed class MutationRunnerTests
                 { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
+
+        public Task<RunReport> RunWarmAsync(Action<string> log) =>
+            NativeRunner.RunAsync(options with
+            {
+                Switched = true,
+                SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+                ReplayCompiler = true,
+                SeparateRestore = true,
+                ReplayBeforeBaselineTest = true,
+                DirectBaseline = true,
+                WarmTestHost = true
+            }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
 
         public void AssertInputsUnchanged()
         {
