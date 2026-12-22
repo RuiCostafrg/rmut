@@ -22,6 +22,7 @@ python3 -B benchmarks/run.py compare shared-operators \
 
 | Workload | Scope |
 | --- | --- |
+| `switched-operators` | Five independent arithmetic and equality edits supported by the Rust switched runner. One xUnit test kills four mutants and leaves one survivor. |
 | `shared-operators` | Equivalent arithmetic, equality and logical mutants. Two edits share a line. The tests kill four mutants and leave one survivor with coverage analysis off. |
 | `relational-gap` | Both tools agree on the two replacements for the same comparison expression. |
 | `no-coverage-gap` | Stryker per-test coverage distinguishes an uncovered mutation from a survivor. |
@@ -31,22 +32,31 @@ python3 -B benchmarks/run.py compare shared-operators \
 
 For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
 
-## Measure a supported workload
+## Measure the switched runner
+
+Run the [Paired mutation benchmark](../.github/workflows/paired-benchmark.yml) workflow
+on the candidate branch through GitHub Actions. It installs the Release Rmut
+package built from that revision and Stryker.NET 5.1.0, uses an isolated .NET
+10.0.404 SDK, and delegates cgroup v2 accounting on an Ubuntu x64 runner. Download
+the `paired-benchmark` artifact from the run for the raw evidence, including when
+a gate fails. A missed gate shows as a warning on the run. Select `require-targets`
+to fail the run instead, for example before a release.
+
 
 Use a quiet Linux host with a delegated cgroup v2 parent whose child groups expose `cpu.stat`, `memory.peak` and `cgroup.kill`. Use a fixed CPU affinity, a stable SDK and package source, and the same environment and worker budget for both tools. Record any changes to the host, repository or tool settings with the results. Use separate output directories for clean and incremental scenarios.
 
 ```sh
-python3 -B benchmarks/run.py measure shared-operators \
+python3 -B benchmarks/run.py measure switched-operators \
   --stryker "$run_root/stryker/dotnet-stryker" --rmut "$run_root/rmut/rmut" \
   --cgroup "$delegated_cgroup" --pairs 5 --warmups 1 \
   --output "$run_root/clean"
 ```
 
-Each trial starts with a fresh source copy and uses the same shared NuGet package cache. Both tools build in Debug with the configured workload and the installed binaries themselves come from release packages. The shipped conformance workload uses one Stryker worker and the serial managed Rmut runner. Both require a passing baseline and run the full test project for each eligible mutant. Tool-owned restore, build and test work runs inside the timed process tree. Fixture extraction, report comparison, warmups and incremental seeding are outside the aggregate. Pair order alternates across warmups and measured trials.
+Each trial starts with a fresh source copy and uses the same shared NuGet package cache. Both tools build in Debug with the configured workload and the installed binaries themselves come from release packages. The switched workload uses one Stryker worker and the serial Rust-backed Rmut runner. Both require a passing baseline and run the full test project for each eligible mutant. The measurement gate also checks that each Rmut mutant ran in switched mode. Tool-owned restore, build and test work runs inside the timed process tree. Fixture extraction, report comparison, warmups and incremental seeding are outside the aggregate. Pair order alternates across warmups and measured trials.
 
 The child cgroup measures peak charged memory, including charged file cache and short-lived descendants, and total user plus system CPU seconds. Average CPU percentage is CPU seconds divided by elapsed seconds times 100 and can exceed 100% on a multicore host. Peak cgroup memory depends on kernel page-cache accounting. Compare runs on the same host with consistent cache preparation.
 
-`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the requested gate passed, 1 means a comparison or performance gate failed or was inconclusive, and 2 means setup failed.
+`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the tools agreed, 1 means they disagreed, and 2 means setup failed. A missed or inconclusive performance gate is printed and recorded in `summary.json`, and changes the exit status to 1 only with `--require-targets`. Use that option before a release.
 
 Incremental comparison uses `--scenario incremental` with a workload manifest that supplies both `stryker_seed_config` / `stryker_config` and `rmut_seed_args` / `rmut_args`. The seed and measured stages reuse the same source and output root per tool. Rmut arguments may reference `{workspace}` and `{run_dir}`. An optional `incremental_patch` relative to the workload manifest is applied after both tools have independently seeded from identical source. The seed Git commit is on branch `benchmark-base`. Incremental timing remains disabled until Rmut exposes verifiable cache reuse.
 
