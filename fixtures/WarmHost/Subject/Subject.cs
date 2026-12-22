@@ -30,10 +30,10 @@ public static class Subject
             throw new InvalidOperationException("Static state leaked.");
         if (Contamination is not null)
             throw new InvalidOperationException(Contamination);
-        return Mutant("add") ? left - right : left + right;
+        return Mutant("add") || Mutant("all") ? left - right : left + right;
     }
 
-    public static bool Same(int left, int right) => Mutant("same") ? left != right : left == right;
+    public static bool Same(int left, int right) => Mutant("same") || Mutant("all") ? left != right : left == right;
 
     // No test covers this result, so the mutant survives.
     public static int Unasserted(int left, int right) => Mutant("unasserted") ? left - right : left * right;
@@ -95,6 +95,8 @@ public static class Subject
                 // Reflection hides this call from the scan for unsafe calls.
                 typeof(Assembly).GetMethod("LoadFrom", [typeof(string)])!.Invoke(null, [typeof(Subject).Assembly.Location]);
                 break;
+            case "all":
+                throw new InvalidOperationException("Every test fails.");
             case "overflow":
                 Recurse(0);
                 break;

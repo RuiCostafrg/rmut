@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Xml.Linq;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
@@ -9,7 +10,7 @@ namespace Rmut.TestHost;
 
 internal interface ITestRunner
 {
-    WarmResult Run(MutantContext context, string testAssembly);
+    WarmResult Run(MutantContext context, string testAssembly, WarmRun run);
 
     /// <summary>
     /// Drops references to the last run that the framework keeps in its own static fields. These fields are private,
@@ -47,14 +48,14 @@ internal static class TestRunners
 /// <summary>Calls the project's own VSTest adapter, as testhost does.</summary>
 internal sealed class AdapterRunner(Type executorType) : ITestRunner
 {
-    public WarmResult Run(MutantContext context, string testAssembly)
+    public WarmResult Run(MutantContext context, string testAssembly, WarmRun run)
     {
-        var recorder = new Recorder();
         var executor = (ITestExecutor)Activator.CreateInstance(executorType)!;
+        var recorder = new Recorder(run.StopAtFirstFailure ? executor.Cancel : null);
         try
         {
             using (context.EnterContextualReflection())
-                executor.RunTests([testAssembly], new RunContext(Path.GetDirectoryName(testAssembly)!), recorder);
+                executor.RunTests([testAssembly], new RunContext(Path.GetDirectoryName(testAssembly)!, run.Tests), recorder);
         }
         finally
         {
@@ -81,7 +82,8 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         }
     }
 
-    private sealed class RunContext(string directory) : IRunContext, IRunSettings
+    private sealed class RunContext(string directory, IReadOnlyList<string>? tests)
+        : IRunContext, IRunSettings, ITestCaseFilterExpression
     {
         public bool KeepAlive => false;
         public bool InIsolation => true;
@@ -93,13 +95,18 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         public string SettingsXml =>
             "<RunSettings><RunConfiguration><DisableAppDomain>true</DisableAppDomain></RunConfiguration></RunSettings>";
         public ITestCaseFilterExpression? GetTestCaseFilter(
-            IEnumerable<string>? supportedProperties, Func<string, TestProperty?> propertyProvider) => null;
+            IEnumerable<string>? supportedProperties, Func<string, TestProperty?> propertyProvider) =>
+            tests is null ? null : this;
+        public string TestCaseFilterValue => "";
+        public bool MatchTestCase(TestCase testCase, Func<string, object?> propertyValueProvider) =>
+            tests!.Contains(testCase.FullyQualifiedName);
         public ISettingsProvider? GetSettings(string? settingsName) => null;
     }
 
-    private sealed class Recorder : IFrameworkHandle
+    private sealed class Recorder(Action? stop) : IFrameworkHandle
     {
         private readonly object gate = new();
+        private readonly HashSet<string> tests = [];
         private int passed;
         private int failed;
         private string? failure;
@@ -108,7 +115,9 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 
         public bool EnableShutdownAfterTestRun { get; set; }
 
-        public WarmResult Result() => (error, failed, passed) switch
+        public WarmResult Result() => Summary() with { Tests = [.. tests] };
+
+        private WarmResult Summary() => (error, failed, passed) switch
         {
             // The fresh runner also refuses a run in which the adapter reported an error of its own.
             ({ } message, _, _) => new WarmResult(WarmOutcome.Unknown, passed, failed, message),
@@ -121,6 +130,10 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         {
             lock (gate)
             {
+                if (Stopped)
+                    return;
+                if (result.Outcome is TestOutcome.Passed or TestOutcome.Failed)
+                    tests.Add(result.TestCase.FullyQualifiedName);
                 if (result.Outcome == TestOutcome.Passed)
                     passed++;
                 else if (result.Outcome == TestOutcome.Failed)
@@ -130,7 +143,10 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
                 }
                 else if (result.Outcome != TestOutcome.Skipped)
                     error ??= $"{result.TestCase.FullyQualifiedName} ended as {result.Outcome}.";
+                if (!Stopped)
+                    return;
             }
+            stop!();
         }
 
         public void SendMessage(TestMessageLevel level, string message)
@@ -146,8 +162,14 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
                 message.StartsWith("[xUnit.net ", StringComparison.Ordinal) && message.TrimEnd().EndsWith(" [FAIL]", StringComparison.Ordinal))
                 return;
             lock (gate)
-                error ??= message;
+            {
+                // Cancelling makes some adapters report the interruption as an error.
+                if (!Stopped)
+                    error ??= message;
+            }
         }
+
+        private bool Stopped => stop is not null && failed > 0;
 
         public void RecordStart(TestCase testCase) { }
         public void RecordEnd(TestCase testCase, TestOutcome outcome) { }
@@ -161,35 +183,62 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 /// <summary>Calls the NUnit framework directly, because its adapter insists on a load context of its own.</summary>
 internal sealed class NUnitRunner(Assembly framework) : ITestRunner
 {
-    public WarmResult Run(MutantContext context, string testAssembly)
+    public WarmResult Run(MutantContext context, string testAssembly, WarmRun run)
     {
         var builder = Activator.CreateInstance(Get("Api.DefaultTestAssemblyBuilder"));
         var runner = Activator.CreateInstance(Get("Api.NUnitTestAssemblyRunner"), builder)!;
         var listener = Get("Internal.TestListener").GetProperty("NULL")!.GetValue(null);
-        var filter = Get("Internal.TestFilter").GetField("Empty")!.GetValue(null);
+        var filterType = Get("Internal.TestFilter");
+        var filter = run.Tests is null
+            ? filterType.GetField("Empty")!.GetValue(null)
+            : filterType.GetMethod("FromXml", [typeof(string)])!.Invoke(null,
+                [new XElement("filter", new XElement("or", run.Tests.Select(test => new XElement("test", test)))).ToString()]);
+        var settings = new Dictionary<string, object>();
+        if (run.StopAtFirstFailure)
+            settings["StopOnError"] = true;
 
         object result;
         using (context.EnterContextualReflection())
         {
             var assembly = context.LoadFromAssemblyPath(testAssembly);
             runner.GetType().GetMethod("Load", [typeof(Assembly), typeof(IDictionary<string, object>)])!
-                .Invoke(runner, [assembly, new Dictionary<string, object>()]);
+                .Invoke(runner, [assembly, settings]);
             result = runner.GetType().GetMethod("Run")!.Invoke(runner, [listener, filter])!;
         }
 
         var type = Get("Interfaces.ITestResult");
         int Count(string name) => (int)type.GetProperty(name)!.GetValue(result)!;
-        var state = type.GetProperty("ResultState")!.GetValue(result)!;
-        var status = state.GetType().GetProperty("Status")!.GetValue(state)!.ToString();
+        var status = Status(result);
         var passed = Count("PassCount") + Count("WarningCount");
         var failed = Count("FailCount");
         var message = type.GetProperty("Message")!.GetValue(result) as string;
+        var tests = new HashSet<string>();
+        CollectTests(result, tests);
         return (status, failed, passed) switch
         {
-            ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message),
-            (not "Failed", 0, > 0) => new WarmResult(WarmOutcome.Passed, passed),
+            ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message) { Tests = [.. tests] },
+            (not "Failed", 0, > 0) => new WarmResult(WarmOutcome.Passed, passed) { Tests = [.. tests] },
             _ => new WarmResult(WarmOutcome.Unknown, passed, failed, message ?? $"NUnit ended as {status}.")
         };
+    }
+
+    private void CollectTests(object result, HashSet<string> tests)
+    {
+        var type = Get("Interfaces.ITestResult");
+        var children = ((IEnumerable)type.GetProperty("Children")!.GetValue(result)!).Cast<object>().ToArray();
+        foreach (var child in children)
+            CollectTests(child, tests);
+        var testType = Get("Interfaces.ITest");
+        var test = type.GetProperty("Test")!.GetValue(result)!;
+        if ((bool)testType.GetProperty("IsSuite")!.GetValue(test)! || Status(result) is "Skipped" or "Inconclusive")
+            return;
+        tests.Add((string)testType.GetProperty("FullName")!.GetValue(test)!);
+    }
+
+    private string Status(object result)
+    {
+        var state = Get("Interfaces.ITestResult").GetProperty("ResultState")!.GetValue(result)!;
+        return state.GetType().GetProperty("Status")!.GetValue(state)!.ToString()!;
     }
 
     public void Forget()

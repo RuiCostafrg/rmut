@@ -38,6 +38,51 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
+    public async Task RunsOnlyTheSelectedTests()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        var all = await host.RunAsync(Select(Control));
+        Assert.Equal(4, all.Passed);
+        foreach (var test in all.Tests)
+        {
+            var result = await host.RunAsync(Select(Control), new WarmRun([test]));
+            Assert.Equal((WarmOutcome.Passed, test), (result.Outcome, Assert.Single(result.Tests)));
+        }
+
+        var adds = all.Tests.Single(test => test.Contains("Adds"));
+        var others = all.Tests.Where(test => test != adds).ToArray();
+        Assert.Equal(WarmOutcome.Failed, (await host.RunAsync(Select("add"), new WarmRun([adds]))).Outcome);
+        var missed = await host.RunAsync(Select("add"), new WarmRun(others));
+        Assert.Equal((WarmOutcome.Passed, 3), (missed.Outcome, missed.Passed));
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
+    public async Task RefusesAResultWhenASelectedTestDidNotRun()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+        var all = await host.RunAsync(Select(Control));
+
+        var result = await host.RunAsync(Select(Control), new WarmRun([all.Tests[0], "Tests.Renamed"]));
+
+        Assert.Equal((WarmOutcome.Unknown, "Tests.Renamed did not run."), (result.Outcome, result.Detail));
+    }
+
+    [Fact]
+    public async Task StopsAtTheFirstFailure()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        // This mutant fails every test, so a run that continued would report more than one failure.
+        Assert.Equal((WarmOutcome.Failed, 0, 4), await RunAsync(host, "all"));
+        var stopped = await host.RunAsync(Select("all"), new WarmRun(StopAtFirstFailure: true));
+        Assert.Equal((WarmOutcome.Failed, 1), (stopped.Outcome, stopped.Failed));
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
     public async Task ReusesTheProcessAfterDotNetCachedAProjectType()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));
@@ -158,7 +203,7 @@ public abstract class WarmTestHostTests(string fixture)
         await RunAsync(host, Control);
         using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.RunAsync(Select("hang"), cancellation.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => host.RunAsync(Select("hang"), cancellation: cancellation.Token));
 
         Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
     }
