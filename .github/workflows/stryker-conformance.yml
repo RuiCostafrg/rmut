@@ -26,17 +26,23 @@ jobs:
             scenario: unchanged
           - workload: incremental-switched-replay
             scenario: unchanged
+          - workload: incremental-switched-separate-restore
+            scenario: unchanged
           - workload: incremental-operators
             scenario: test-only
           - workload: incremental-switched-assembly
             scenario: test-only
           - workload: incremental-switched-replay
             scenario: test-only
+          - workload: incremental-switched-separate-restore
+            scenario: test-only
           - workload: incremental-operators
             scenario: production
           - workload: incremental-switched-assembly
             scenario: production
           - workload: incremental-switched-replay
+            scenario: production
+          - workload: incremental-switched-separate-restore
             scenario: production
     env:
       WORKLOAD: ${{ matrix.workload }}

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.Text;
 using System.Text.Json;
@@ -25,6 +26,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? selector;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
+    private readonly bool separateRestore;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private CompilerServer? compilerServer;
@@ -47,7 +49,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 throw new IOException("The switched test assembly must be relative to and inside the test project directory.");
         }
         replayCompiler = options.ReplayCompiler;
-        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}" : "fresh";
+        separateRestore = options.SeparateRestore;
+        var execution = options.Switched ? $"switched:{options.SwitchedTestAssembly}:{replayCompiler}:{separateRestore}" : "fresh";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -372,7 +375,27 @@ internal sealed class EvaluationSession : IAsyncDisposable
         };
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
-        var build = await DotnetProcess.RunAsync(Path.GetDirectoryName(testProject)!, timeout, cancellation, environment, arguments);
+        var directory = Path.GetDirectoryName(testProject)!;
+        var remaining = timeout;
+        var usedSeparateRestore = separateRestore && capture is not null && server is not null;
+        if (usedSeparateRestore)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var restore = await DotnetProcess.RunAsync(directory, timeout, cancellation, environment,
+                ["restore", testProject, "--nologo", .. server!.BuildArguments, .. capture!.CaptureArguments]);
+            if (restore.TimedOut)
+                return new RunResult(Outcome.TimedOut, "Restore timed out.");
+            if (restore.ExitCode != 0)
+                return new RunResult(Outcome.BuildFailed, restore.Diagnostics);
+            remaining -= Stopwatch.GetElapsedTime(started);
+            if (remaining <= TimeSpan.Zero)
+                return new RunResult(Outcome.TimedOut, "Baseline build timed out after restore.");
+            arguments = [.. arguments, "--no-restore"];
+        }
+
+        var build = await DotnetProcess.RunAsync(directory, remaining, cancellation, environment, arguments);
+        if (!build.TimedOut && build.ExitCode == 0 && usedSeparateRestore)
+            log?.Invoke("Separate baseline restore used.");
         if (build.TimedOut)
             return new RunResult(Outcome.TimedOut, "Build timed out.");
         return build.ExitCode == 0 ? new RunResult(Outcome.Passed) : new RunResult(Outcome.BuildFailed, build.Diagnostics);
