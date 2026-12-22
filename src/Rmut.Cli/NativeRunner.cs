@@ -18,6 +18,7 @@ internal static class NativeRunner
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "command")]
     [JsonDerivedType(typeof(Baseline), "baseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
+    [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
@@ -26,6 +27,7 @@ internal static class NativeRunner
     private abstract record Request;
     private sealed record Baseline : Request;
     private sealed record Sources : Request;
+    private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
@@ -42,7 +44,7 @@ internal static class NativeRunner
         if (packagedRid != hostRid)
             throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {hostRid}.");
 
-        using var session = new EvaluationSession(options, timeout, cancellation);
+        await using var session = new EvaluationSession(options, timeout, cancellation, log);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
         var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
         DirectoryInfo? directory = null;
@@ -61,14 +63,16 @@ internal static class NativeRunner
             }
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
+            var compilerStopped = await session.TryStopCompilerAsync();
             if (session.ReusedOutcomesStillValid(cancellation))
             {
-                session.Save(report, cancellation);
+                if (compilerStopped)
+                    session.Save(report, cancellation);
                 return report;
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            using var retry = new EvaluationSession(options with { OutcomeCache = null }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
@@ -115,20 +119,38 @@ internal static class NativeRunner
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
+                        if (session.UsedCapturedDiscovery)
+                            log("Captured source discovery used.");
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
+                        break;
+                    case ReuseSwitched reuse when reuse.Ids is { Length: > 0 } &&
+                        reuse.Ids.All(id => id is { Length: 64 }) &&
+                        reuse.Ids.Distinct(StringComparer.Ordinal).Count() == reuse.Ids.Length:
+                        var outcomes = session.ReuseSwitched(reuse.Ids);
+                        if (outcomes is not null)
+                            foreach (var id in reuse.Ids)
+                                log($"Reused outcome {id}");
+                        await ReplyAsync(outcomes);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
                         var ready = await session.PrepareSwitchedAsync(preparation.Files, cancellation);
+                        if (session.UsedCompilerReplay)
+                            log("Switched compiler replay used.");
+                        else if (session.CompilerReplayRejection is { } reason)
+                            log($"Switched compiler replay unavailable. {reason}");
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
                         if (switched is not null)
+                        {
                             log($"Switched execution {evaluation.Id}");
+                            session.Remember(evaluation.Id, switched, switched: true);
+                        }
                         await ReplyAsync(switched);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&

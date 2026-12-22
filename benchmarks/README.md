@@ -111,3 +111,111 @@ Stryker instruments mutants into a shared build. The run measures these
 configurations end to end. It did not profile their individual phases, so the
 share of the gap attributable to builds, tests, and cache validation is unknown.
 The unchanged and test-only scenarios contributed no timing samples.
+
+
+The hosted production-edit run collected valid evidence and missed all three
+performance targets. Its Rmut configuration used fresh per-mutant builds. The
+`incremental-switched-assembly` workload repeats the same production edit with
+one instrumented Rmut build and direct VSTest assembly execution. Every timed
+Rmut mutant must run through that route. The control still builds each mutant
+separately, and the unchanged and test-only scenarios remain correctness checks.
+
+### Hosted switched production-edit result
+
+The switched candidate completed one warmup and five measured pairs on an
+Ubuntu 24.04 x64 runner with two pinned logical CPUs. In every pair Rmut ran
+all five mutants through the switched assembly. Neither tool reused outcomes,
+and both matched fresh outcomes and identities. The three switched conformance
+scenarios passed separately.
+[Benchmark artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46150622217)
+[Conformance checks](https://github.com/RuiCostafrg/rmut/actions/runs/46150626237)
+
+| Metric | Stryker.NET median (range) | Rmut median (range) | Median paired ratio | Reference target |
+| --- | ---: | ---: | ---: | ---: |
+| Elapsed | 11.80 s (11.66–12.66) | 14.40 s (13.60–16.05) | 1.24× | 0.50× |
+| CPU | 13.40 s (13.16–13.53) | 16.07 s (15.88–16.33) | 1.20× | 0.80× |
+| Peak cgroup memory | 236.7 MiB (235.8–237.1) | 244.0 MiB (242.7–245.2) | 1.03× | 0.80× |
+
+The green workflow confirms valid evidence collection. All three reference
+targets were missed. The fresh-run benchmark above used an AMD EPYC host and
+this run used an Intel Xeon host, so the elapsed times across the two runs
+do not establish a speedup from switching. The switched run did not profile
+individual phases. Unchanged and test-only inputs contributed no timing samples.
+
+### Production-edit discovery profile
+
+The hosted workflow ran an untraced paired benchmark and a separate process
+diagnostic on an AMD EPYC 7763 runner. The parent and candidate diagnostics
+seeded independently and applied the same patch. All four diagnostic runs
+reported the same five mutant IDs and outcomes as the fresh rebuild control.
+[Hosted run and artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46176701594)
+
+| Rmut path | Build calls / seconds | Test calls / seconds | MSBuild query calls / seconds |
+| --- | ---: | ---: | ---: |
+| Fresh rebuilds | 6 / 33.06 | 6 / 8.37 | 1 / 0.47 |
+| Clean switched | 2 / 10.93 | 7 / 7.34 | 1 / 0.46 |
+| Parent incremental | 2 / 10.95 | 7 / 7.36 | 3 / 1.43 |
+| Combined-query incremental | 2 / 11.02 | 7 / 7.43 | 2 / 0.93 |
+
+The diagnostic confirms one fewer MSBuild process. The two SDK builds were
+the largest remaining cost, followed by the seven test invocations. The
+single diagnostic per path establishes which calls ran. A repeated parent
+versus candidate timing comparison would be needed to isolate an end-to-end
+speedup.
+
+All five untraced pairs matched fresh outcomes, ran all five mutants per
+tool and recorded zero reused outcomes. The median paired Rmut-to-Stryker
+ratios were 1.11× elapsed (1.09–1.12), 1.12× CPU (1.10–1.13), and 0.90× peak
+memory (0.89–0.91). All three reference targets were missed.
+
+The private compiler experiment on the clean switched branch shared one
+compiler process across builds but still had memory variability. Its worker
+count and cache policy differ from this production-edit workload. It is
+separate evidence, so this result assigns it no incremental performance
+effect. The production fixture has one test method and one mutated source
+file. Every mutant ran after the edit, so this fixture offers no demonstrated
+safe subset for affected-test invalidation.
+[Private compiler experiment](https://github.com/RuiCostafrg/rmut/actions/runs/46102735349)
+
+The `incremental-switched-replay` experiment applies the same production patch with
+guarded compiler replay at the baseline build path. Each invocation captures its
+own compiler plan. The paired timer includes baseline capture, replay, validation,
+and all mutant tests. Seeds and independent fresh controls are excluded for both
+tools. The diagnostic archives child-process logs separately for each seed and
+production-edit invocation.
+
+### Hosted replay before captured discovery
+
+The production-edit run at `e2ec63f` completed five equal-work pairs and one
+warmup. Median paired ratios were 0.742× elapsed (0.733–0.800, fail), 1.024×
+peak memory (1.012–1.025, fail), and 0.687× CPU (0.683–0.831, inconclusive).
+Each candidate used compiler replay and matched fresh results. Traced totals
+for the candidate seed and production-edit invocation respectively were
+3.19 s and 3.19 s for the baseline SDK build, 7.13 s and 6.45 s for tests,
+and 0.84 s and 0.77 s for the two MSBuild queries. The diagnostic recorded
+process timings but did not sample memory by process. Cgroup peak memory
+does not identify which processes overlapped at the peak.
+[Hosted benchmark and phase logs](https://github.com/RuiCostafrg/rmut/actions/runs/46238862259)
+
+The captured-discovery follow-up benchmarks against this replay revision.
+It retains the same restore policy and checks that the captured production
+target and source list were used during both seed and measured invocation.
+
+### Hosted replay with captured discovery
+
+At `a03527f`, all five measured pairs and the warmup matched independent
+fresh runs. Every Rmut seed and measured invocation used captured discovery
+and replay. Every measured mutant ran and neither tool reused an outcome.
+
+On the same diagnostic runner, the parent made two MSBuild queries in each
+stage and the candidate made one. Query time summed to 0.69 s in the parent
+seed and 0.61 s after the edit, compared with 0.35 s and 0.33 s respectively
+in the candidate. The captured target path still goes through cache
+attribution. These one-off traces demonstrate the removed query.
+
+The candidate's median paired ratios were 0.800× elapsed (0.781–0.968, fail),
+0.920× memory (0.913–0.973, fail) and 0.705× CPU (0.685–0.714, pass).
+The earlier replay run used a different hosted VM. The paired ratios measure
+each candidate against its own Stryker control. They do not isolate the
+end-to-end effect of captured discovery. This run kept restore policy fixed.
+[Hosted benchmark and diagnostic artifacts](https://github.com/RuiCostafrg/rmut/actions/runs/46263773953)
