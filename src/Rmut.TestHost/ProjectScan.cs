@@ -1,5 +1,4 @@
 using System.Reflection.Metadata;
-using System.Reflection.Metadata.Ecma335;
 using System.Reflection.PortableExecutable;
 
 namespace Rmut.TestHost;
@@ -30,21 +29,18 @@ internal static class ProjectScan
         ["System.Reflection.Assembly"] = ["LoadFrom", "UnsafeLoadFrom"]
     };
 
-    public static string? FindUnsafe(string testAssembly)
+    /// <summary>Names the assemblies that a file refers to.</summary>
+    public static string[] References(string path)
     {
-        foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(testAssembly)!, "*.dll").Order(StringComparer.Ordinal))
-        {
-            var name = Path.GetFileNameWithoutExtension(path);
-            if (FrameworkContext.IsFramework(name) || FrameworkContext.IsToolOnly(name))
-                continue;
-            if (FindUnsafeInFile(path) is { } reason)
-                return $"{Path.GetFileName(path)} {reason}";
-        }
-
-        return null;
+        using var stream = File.OpenRead(path);
+        using var image = new PEReader(stream);
+        if (!image.HasMetadata)
+            return [];
+        var metadata = image.GetMetadataReader();
+        return [.. metadata.AssemblyReferences.Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name))];
     }
 
-    private static string? FindUnsafeInFile(string path)
+    public static string? FindUnsafe(string path)
     {
         using var stream = File.OpenRead(path);
         using var image = new PEReader(stream);
@@ -52,10 +48,8 @@ internal static class ProjectScan
             return null;
 
         var metadata = image.GetMetadataReader();
-        if (metadata.GetTableRowCount(TableIndex.ImplMap) != 0)
-            return "calls native code";
         if ((image.PEHeaders.CorHeader!.Flags & CorFlags.ILOnly) == 0 && image.PEHeaders.CorHeader.ManagedNativeHeaderDirectory.Size == 0)
-            return "contains native code";
+            return $"{Path.GetFileName(path)} contains native code";
 
         foreach (var handle in metadata.MemberReferences)
         {
@@ -66,7 +60,7 @@ internal static class ProjectScan
             var typeName = $"{metadata.GetString(type.Namespace)}.{metadata.GetString(type.Name)}";
             var memberName = metadata.GetString(member.Name);
             if (Unsafe.TryGetValue(typeName, out var members) && (members[0] == "*" || members.Contains(memberName)))
-                return $"uses {typeName}.{memberName}";
+                return $"{Path.GetFileName(path)} uses {typeName}.{memberName}";
         }
 
         return null;
