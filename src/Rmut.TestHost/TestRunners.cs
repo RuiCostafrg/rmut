@@ -34,7 +34,7 @@ internal static class TestRunners
             return (null, $"Expected one test adapter, found {adapters.Length}.");
 
         if (Path.GetFileName(adapters[0]).StartsWith("NUnit", StringComparison.OrdinalIgnoreCase))
-            return (new NUnitRunner(framework.LoadFromAssemblyName(new AssemblyName("nunit.framework"))), null);
+            return (new NUnitRunner(framework.LoadFromAssemblyName(new AssemblyName("nunit.framework")), testAssembly), null);
 
         var executors = framework.LoadFromAssemblyPath(adapters[0]).GetTypes()
             .Where(type => type is { IsAbstract: false, IsClass: true } && typeof(ITestExecutor).IsAssignableFrom(type))
@@ -181,9 +181,13 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 }
 
 /// <summary>Calls the NUnit framework directly, because its adapter insists on a load context of its own.</summary>
-internal sealed class NUnitRunner(Assembly framework) : ITestRunner
+internal sealed class NUnitRunner(Assembly framework, string testAssembly) : ITestRunner
 {
-    public WarmResult Run(MutantContext context, string testAssembly, WarmRun run)
+    // NUnit can build only the named tests, which saves most of a short run in a large project.
+    // It may then leave out a setup class that applies to a whole namespace.
+    private bool canNarrow = !ProjectScan.UsesType(testAssembly, "NUnit.Framework", "SetUpFixtureAttribute");
+
+    public WarmResult Run(MutantContext context, string assemblyPath, WarmRun run)
     {
         var builder = Activator.CreateInstance(Get("Api.DefaultTestAssemblyBuilder"));
         var runner = Activator.CreateInstance(Get("Api.NUnitTestAssemblyRunner"), builder)!;
@@ -197,10 +201,14 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
         if (run.StopAtFirstFailure)
             settings["StopOnError"] = true;
 
+        var narrowed = run.Tests is not null && canNarrow;
+        if (narrowed)
+            settings["LOAD"] = run.Tests!.Select(name => name.Split('(')[0]).Distinct().ToList();
+
         object result;
         using (context.EnterContextualReflection())
         {
-            var assembly = context.LoadFromAssemblyPath(testAssembly);
+            var assembly = context.LoadFromAssemblyPath(assemblyPath);
             runner.GetType().GetMethod("Load", [typeof(Assembly), typeof(IDictionary<string, object>)])!
                 .Invoke(runner, [assembly, settings]);
             result = runner.GetType().GetMethod("Run")!.Invoke(runner, [listener, filter])!;
@@ -216,6 +224,9 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
         string? failure = null;
         CollectTests(result, tests, ref failure);
         message = failure ?? message;
+        // A test with a name of its own does not match its method. Build every test from now on.
+        if (narrowed && run.Tests!.Except(tests).Any())
+            canNarrow = false;
         return (status, failed, passed) switch
         {
             ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message) { Tests = [.. tests] },
