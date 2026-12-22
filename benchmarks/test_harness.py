@@ -2,7 +2,9 @@ import hashlib
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
+import run
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import GATES, exit_code, missed_targets, summarize
 
@@ -97,6 +99,21 @@ class PerformanceTests(unittest.TestCase):
     def test_disagreeing_tools_always_fail(self):
         summary = {"equivalent": False, "performance": None}
         self.assertEqual([exit_code(summary, False), exit_code(summary, True)], [1, 1])
+
+
+class MemoryProfileTests(unittest.TestCase):
+    def test_descendants_that_outlive_the_launcher_are_sampled(self):
+        exited = []
+        with tempfile.TemporaryDirectory() as folder:
+            group = mock.MagicMock(path=Path(folder))
+            group.__enter__.return_value = group
+            group.populated.side_effect = [True, True, False]
+            group.measure.return_value = {}
+            with (mock.patch.object(run, "Cgroup", return_value=group),
+                  mock.patch.object(run, "sample_memory", side_effect=lambda *_: exited.append(group.populated.call_count > 0))):
+                result = run.execute(["/bin/true"], folder, Path(folder) / "tool.log", 10, Path(folder), profile=True)
+        self.assertEqual(result["exit_code"], 0)
+        self.assertEqual(exited.count(True), 2)
 
 
 if __name__ == "__main__":
