@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO.Pipes;
 using System.Text.Json;
 using Rmut.TestHost;
@@ -24,8 +25,9 @@ switch (args)
         {
             foreach (var mutant in mutants)
             {
+                var clock = Stopwatch.StartNew();
                 var result = await host.RunAsync(new Dictionary<string, string> { [selector] = mutant });
-                Console.WriteLine($"{mutant} {JsonSerializer.Serialize(result, Protocol.Json)}");
+                Console.WriteLine($"{mutant} {clock.ElapsedMilliseconds} ms {JsonSerializer.Serialize(result, Protocol.Json)}");
             }
             Console.WriteLine($"{host.Starts} process(es) for {mutants.Length} mutant(s)");
         }

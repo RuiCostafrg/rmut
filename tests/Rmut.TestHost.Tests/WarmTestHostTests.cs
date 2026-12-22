@@ -67,11 +67,11 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
-    public async Task NeverReportsAResultForALateCrash()
+    public async Task DoesNotBlameTheNextMutantForALateCrash()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(1));
 
-        // The crash can land before or after the mutant's own result, but never on the next mutant.
+        // The crash can land before or after the mutant's own result.
         Assert.Contains((await host.RunAsync(Select("late-crash"))).Outcome, new[] { WarmOutcome.Crashed, WarmOutcome.Passed });
         Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
         Assert.Equal(2, host.Starts);
