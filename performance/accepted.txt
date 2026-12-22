@@ -1,0 +1,3 @@
+# Slowdowns that were accepted on purpose, one per line: NAME LIMIT REASON
+# A line counts only in the change that adds it. Keep old lines as history.
+# Example: engine.fresh.instructions 1.08 PR #123: checks every edit twice
