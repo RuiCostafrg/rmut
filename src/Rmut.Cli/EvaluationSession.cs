@@ -489,7 +489,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     // The warm process keeps running for the mutants that follow.
     private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation) =>
         useWarmHost && (warm = await WarmExecution.TryStartAsync(template,
-            template.Map(InputPath(switchedTestAssembly!)), selector!, executedTests, timeout, log, cancellation)) is not null;
+            Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!)), selector!, executedTests, timeout, log, cancellation)) is not null;
 
     private async Task<bool> ValidateReplayAsync(Workspace template, CancellationToken cancellation)
     {
