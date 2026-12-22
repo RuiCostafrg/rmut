@@ -78,6 +78,8 @@ jobs:
           sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
           sudo mkdir "$parent/harness"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          python3 -B benchmarks/sample_memory.py "$parent" "$report/memory.jsonl" & sampler=$!
+          trap 'kill $sampler; sudo rmdir "$parent/harness" "$parent"' EXIT
           scenario=()
           if [[ "$WORKLOAD" == incremental-* ]]; then
             scenario=(--scenario incremental --incremental-patch benchmarks/incremental/production.patch)
