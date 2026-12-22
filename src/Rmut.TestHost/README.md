@@ -20,7 +20,7 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 
 - project code was loaded outside the mutant's own context;
 - the adapter reported an error, no tests ran, or a test ended without a clear result;
-- the project cannot run warm: it uses xUnit v3, calls native code, or calls an API from the list in `ProjectScan.cs` that changes the whole process.
+- the project cannot run warm: it uses xUnit v3, a run called native code, or a run loaded code that refers to an API in `ProjectScan.cs` that changes the whole process.
 
 `crashed` and `timedOut` are also not verdicts. The caller should confirm them in a fresh process.
 
@@ -29,4 +29,5 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 - State that .NET itself keeps and that holds no project type is not checked. Examples are a changed switch set through reflection, or a warmed regex cache.
 - Files outside the working copy are not watched. Fresh test processes share those as well.
 - Run settings files are not read. A project that has one must run fresh.
-- Clearing NUnit's and MSTest's own caches relies on private fields. If a version renames them, every mutant gets a new process. That is slower but still correct.
+- Native calls that name a library by its full path are not noticed.
+- The host empties some private caches of the test frameworks and of .NET, so that a finished mutant can unload. If a version renames them, every mutant gets a new process. That is slower but still correct.
