@@ -1,0 +1,44 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace Rmut.TestHost;
+
+public enum WarmOutcome
+{
+    /// <summary>At least one test ran and none failed.</summary>
+    Passed,
+    /// <summary>At least one test failed.</summary>
+    Failed,
+    /// <summary>The run exceeded its time limit and the process was killed.</summary>
+    TimedOut,
+    /// <summary>The process ended before it reported a result.</summary>
+    Crashed,
+    /// <summary>The host cannot vouch for a result. Use a fresh process instead.</summary>
+    Unknown
+}
+
+/// <param name="Retired">Why the process may not run another mutant, or null when it may.</param>
+public sealed record WarmResult(
+    WarmOutcome Outcome, int Passed = 0, int Failed = 0, string? Detail = null, string? Retired = null);
+
+internal sealed record HostReady(string? Unsupported);
+
+internal sealed record HostRequest(Dictionary<string, string> Environment);
+
+internal static class Protocol
+{
+    // Reflection-based caches in the shared JSON options must never see project types, so keep a private instance.
+    public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false) }
+    };
+
+    public static async Task WriteAsync<T>(TextWriter writer, T message, CancellationToken cancellation = default)
+    {
+        await writer.WriteLineAsync(JsonSerializer.Serialize(message, Json).AsMemory(), cancellation);
+        await writer.FlushAsync(cancellation);
+    }
+
+    public static async Task<T?> ReadAsync<T>(TextReader reader, CancellationToken cancellation = default) where T : class =>
+        await reader.ReadLineAsync(cancellation) is { } line ? JsonSerializer.Deserialize<T>(line, Json) : null;
+}
