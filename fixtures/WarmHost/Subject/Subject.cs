@@ -99,7 +99,8 @@ public static class Subject
         return Environment.GetEnvironmentVariable("WARM_LEAK") is not null ? "Environment leaked."
             : Environment.GetEnvironmentVariable("PATH") is null ? "PATH was lost."
             : File.Exists(Path.Combine(AppContext.BaseDirectory, LeakedFile)) ? "A file leaked."
-            : Environment.CurrentDirectory != AppContext.BaseDirectory.TrimEnd(Path.DirectorySeparatorChar) ? "The directory leaked."
+            // Look for a file here instead of comparing paths, which can differ through a symbolic link.
+            : !File.Exists("Subject.dll") ? "The directory leaked."
             : CultureInfo.CurrentCulture.Name == "fr-FR" ? "The culture leaked."
             : threads == 97 ? "The thread pool leaked."
             : Trace.Listeners.Count == 0 ? "The trace listeners leaked."
