@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -123,22 +124,23 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
-                if profile:
-                    with log.with_name("memory.jsonl").open("w") as memory:
-                        while process.poll() is None:
+                memory = log.with_name("memory.jsonl").open("w") if profile else None
+                with memory or contextlib.nullcontext():
+                    while memory and process.poll() is None:
+                        sample_memory(group, memory)
+                        try:
+                            process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                    # Descendants can outlive the launcher, so sample until the group is empty.
+                    while group.populated():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Process tree stayed alive past timeout")
+                        if memory:
                             sample_memory(group, memory)
-                            try:
-                                process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
-                            except subprocess.TimeoutExpired:
-                                if time.monotonic() >= deadline:
-                                    raise
-                    code = process.returncode
-                else:
-                    code = process.wait(timeout=timeout)
-                while group.populated():
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Process tree stayed alive past timeout")
-                    time.sleep(0.01)
+                        time.sleep(0.05 if memory else 0.01)
             except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
