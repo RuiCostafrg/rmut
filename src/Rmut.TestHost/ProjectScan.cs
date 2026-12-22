@@ -34,23 +34,14 @@ internal static class ProjectScan
     {
         foreach (var path in Directory.EnumerateFiles(Path.GetDirectoryName(testAssembly)!, "*.dll").Order(StringComparer.Ordinal))
         {
-            if (FrameworkContext.IsFramework(Path.GetFileNameWithoutExtension(path)) || IsToolOnly(path))
+            var name = Path.GetFileNameWithoutExtension(path);
+            if (FrameworkContext.IsFramework(name) || FrameworkContext.IsToolOnly(name))
                 continue;
             if (FindUnsafeInFile(path) is { } reason)
                 return $"{Path.GetFileName(path)} {reason}";
         }
 
         return null;
-    }
-
-    // Packages for test runs copy these next to the tests, but only the VSTest processes load them.
-    private static bool IsToolOnly(string path)
-    {
-        var name = Path.GetFileNameWithoutExtension(path);
-        return name.Equals("testhost", StringComparison.OrdinalIgnoreCase) ||
-            name.EndsWith("testadapter", StringComparison.OrdinalIgnoreCase) ||
-            name.StartsWith("nunit.engine", StringComparison.OrdinalIgnoreCase) ||
-            name is "testcentric.engine.metadata" or "Microsoft.ApplicationInsights";
     }
 
     private static string? FindUnsafeInFile(string path)

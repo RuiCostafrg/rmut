@@ -50,15 +50,15 @@ internal sealed class ProcessState(string root)
         }
     }
 
-    /// <summary>Project code in the default context keeps its static state and has a second identity.</summary>
-    public string? FindStrayAssembly()
+    /// <summary>Project code in the default context keeps its static state from one mutant to the next.</summary>
+    public string? FindStray()
     {
         foreach (var assembly in AssemblyLoadContext.Default.Assemblies)
         {
             if (assembly.IsDynamic || !defaultAssemblies.Add(assembly.Location))
                 continue;
             if (assembly.Location.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                return $"{assembly.GetName().Name} was loaded outside the mutant's context.";
+                return assembly.GetName().Name;
         }
 
         return null;

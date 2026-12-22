@@ -1,4 +1,6 @@
+using System.Collections;
 using System.Reflection;
+using System.Runtime.Loader;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel.Adapter;
 using Microsoft.VisualStudio.TestPlatform.ObjectModel.Logging;
@@ -64,15 +66,16 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 
     public void Forget()
     {
-        // MSTest keeps the last run's cancellation token, whose callbacks captured the run's execution context.
-        var services = executorType.Assembly.GetReferencedAssemblies().Prepend(executorType.Assembly.GetName())
-            .Where(name => name.Name!.StartsWith("MSTest", StringComparison.Ordinal))
-            .Select(name => System.Runtime.Loader.AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.LoadFromAssemblyName(name))
-            .Select(assembly => assembly.GetType("Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.PlatformServiceProvider"))
-            .FirstOrDefault(type => type is not null);
-        const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static | BindingFlags.Instance;
-        if (services?.GetProperty("Instance", any)?.GetValue(null) is { } instance)
-            services.GetProperty("TestRunCancellationToken", any)?.SetValue(instance, null);
+        // MSTest recreates its service object, which holds most of its caches, when the next run asks for it.
+        foreach (var assembly in AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies)
+        {
+            if (assembly.GetName().Name != "MSTestAdapter.PlatformServices")
+                continue;
+            const string name = "Microsoft.VisualStudio.TestPlatform.MSTest.TestAdapter.";
+            assembly.GetType(name + "PlatformServiceProvider")?
+                .GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic)?.SetValue(null, null);
+            FrameworkCaches.Clear(assembly.GetType(name + "Execution.TestMethodInfo"));
+        }
     }
 
     private sealed class RunContext(string directory) : IRunContext, IRunSettings
@@ -183,13 +186,20 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
     {
         // Both are caches keyed by the project's types and methods.
         foreach (var name in new[] { "TestMetadataCache", "MethodInfoCache" })
-        {
-            var fields = framework.GetType($"NUnit.Framework.Internal.Builders.{name}")?
-                .GetFields(BindingFlags.Static | BindingFlags.NonPublic) ?? [];
-            foreach (var field in fields)
-                (field.GetValue(null) as System.Collections.IDictionary)?.Clear();
-        }
+            FrameworkCaches.Clear(framework.GetType($"NUnit.Framework.Internal.Builders.{name}"));
     }
 
     private Type Get(string name) => framework.GetType($"NUnit.Framework.{name}", throwOnError: true)!;
+}
+
+internal static class FrameworkCaches
+{
+    public static void Clear(Type? type)
+    {
+        foreach (var field in type?.GetFields(BindingFlags.Static | BindingFlags.NonPublic) ?? [])
+        {
+            if (typeof(IDictionary).IsAssignableFrom(field.FieldType))
+                (field.GetValue(null) as IDictionary)?.Clear();
+        }
+    }
 }

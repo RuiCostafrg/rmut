@@ -64,9 +64,13 @@ internal sealed class HostLoop
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
-        var (result, context) = RunOnce();
-        if (state.FindStrayAssembly() is { } stray)
-            return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, stray, stray);
+        var (result, context, isolated) = RunOnce();
+        var stray = framework.FindStray() ?? state.FindStray() ?? (isolated ? null : Path.GetFileNameWithoutExtension(testAssembly));
+        if (stray is not null)
+        {
+            var reason = $"{stray} was loaded outside the mutant's context. {result.Detail}".TrimEnd();
+            return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, reason, reason);
+        }
 
         // Restore first: a console writer or trace listener of the mutant would keep its context alive.
         var changed = state.Restore();
@@ -74,14 +78,13 @@ internal sealed class HostLoop
 
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
-        if (context.IsAlive) { Unloaded(context); Diag.Walk(context); }
         var retired = changed ?? (Unloaded(context) ? null : "The mutant's code is still in use.");
         return result with { Retired = retired };
     }
 
     // A separate frame, so that no local variable keeps the context alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private (WarmResult, WeakReference) RunOnce()
+    private (WarmResult, WeakReference, bool) RunOnce()
     {
         var context = new MutantContext(testAssembly, framework);
         var result = new WarmResult(WarmOutcome.Unknown);
@@ -89,8 +92,10 @@ internal sealed class HostLoop
         var thread = new Thread(() => result = RunGuarded(context), 0) { IsBackground = true };
         thread.Start();
         thread.Join();
+        // A framework that kept the previous mutant's assembly would never load it into this context.
+        var isolated = context.Assemblies.Any(assembly => assembly.Location == testAssembly);
         context.Unload();
-        return (result, new WeakReference(context));
+        return (result, new WeakReference(context), isolated);
     }
 
     private WarmResult RunGuarded(MutantContext context)
