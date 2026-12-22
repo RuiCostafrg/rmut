@@ -36,6 +36,23 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public void WorkspacePathsFollowLinksInEveryParent()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+
+        using var files = new TemporaryDirectory();
+        var root = Workspace.RealPath(files.Directory.FullName);
+        var target = Directory.CreateDirectory(Path.Combine(root, "real", "inner", "work")).FullName;
+        Directory.CreateSymbolicLink(Path.Combine(root, "outer"), "real");
+        Directory.CreateSymbolicLink(Path.Combine(root, "chained"), Path.Combine(root, "outer", "inner"));
+
+        Assert.Equal(target, Workspace.RealPath(Path.Combine(root, "outer", "inner", "work")));
+        Assert.Equal(target, Workspace.RealPath(Path.Combine(root, "chained", "work")));
+        Assert.Equal(target, Workspace.RealPath(target));
+    }
+
+    [Fact]
     public async Task OutcomeReuseRequiresCompleteInputsAndAnIntactCache()
     {
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
