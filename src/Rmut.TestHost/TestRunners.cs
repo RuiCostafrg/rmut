@@ -248,9 +248,9 @@ internal sealed class NUnitRunner(Assembly framework) : ITestRunner
 
     public void Forget()
     {
-        // Both are caches keyed by the project's types and methods.
-        foreach (var name in new[] { "TestMetadataCache", "MethodInfoCache" })
-            FrameworkCaches.Clear(framework.GetType($"NUnit.Framework.Internal.Builders.{name}"));
+        // These are caches keyed by the project's types and methods.
+        foreach (var name in new[] { "Builders.TestMetadataCache", "Builders.MethodInfoCache", "CSharpPatternBasedAwaitAdapter" })
+            FrameworkCaches.Clear(framework.GetType($"NUnit.Framework.Internal.{name}"));
     }
 
     private Type Get(string name) => framework.GetType($"NUnit.Framework.{name}", throwOnError: true)!;
