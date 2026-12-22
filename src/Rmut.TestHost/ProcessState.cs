@@ -19,7 +19,8 @@ internal sealed class ProcessState(string root)
     private readonly (int Worker, int Port) maximum = Threads(ThreadPool.GetMaxThreads);
     private readonly TraceListener[] listeners = [.. Trace.Listeners.Cast<TraceListener>()];
     private readonly bool autoFlush = Trace.AutoFlush;
-    private readonly HashSet<string> defaultAssemblies = [];
+    private readonly HashSet<string> platformAssemblies =
+        [.. ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES") ?? "").Split(Path.PathSeparator)];
     private readonly Dictionary<string, (long Length, long Written)> files = ReadFiles(root);
 
     /// <summary>Restores what can be restored, then names the first thing that could not be.</summary>
@@ -55,9 +56,9 @@ internal sealed class ProcessState(string root)
     {
         foreach (var assembly in AssemblyLoadContext.Default.Assemblies)
         {
-            if (assembly.IsDynamic || !defaultAssemblies.Add(assembly.Location))
-                continue;
-            if (assembly.Location.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            // Only the runtime and this host belong here. Do not compare with the project's directory:
+            // the runtime resolves symbolic links, so its paths can look unrelated.
+            if (!assembly.IsDynamic && !platformAssemblies.Contains(assembly.Location))
                 return assembly.GetName().Name;
         }
 

@@ -90,6 +90,44 @@ public abstract class WarmTestHostTests(string fixture)
     }
 
     [Fact]
+    public async Task RefusesAResultWhenProjectCodeEscapesItsContext()
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select("load-from"))).Outcome);
+        Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Fact]
+    public async Task IsolatesMutantsInALinkedDirectory()
+    {
+        // Creating a link needs extra rights on Windows. macOS always reaches its temporary directory through one.
+        if (OperatingSystem.IsWindows())
+            return;
+        var links = Directory.CreateTempSubdirectory("rmut-link-");
+        try
+        {
+            await using var host = new WarmTestHost(_ =>
+            {
+                var copy = WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly);
+                var link = Path.Combine(links.FullName, Path.GetFileName(copy.Root));
+                Directory.CreateSymbolicLink(link, copy.Root);
+                return new WarmWorkspace(link, Path.Combine(link, Path.GetFileName(copy.TestAssembly)), copy.Owner);
+            }, TimeSpan.FromMinutes(1));
+
+            Assert.Equal((WarmOutcome.Passed, 4, 0), await RunAsync(host, Control));
+            Assert.Equal((WarmOutcome.Failed, 3, 1), await RunAsync(host, "add"));
+            Assert.Equal(1, host.Starts);
+            Assert.Equal(WarmOutcome.Unknown, (await host.RunAsync(Select("load-from"))).Outcome);
+        }
+        finally
+        {
+            links.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task CancellationStopsTheRun()
     {
         await using var host = CreateHost(TimeSpan.FromMinutes(5));

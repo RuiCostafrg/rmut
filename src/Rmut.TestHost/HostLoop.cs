@@ -93,7 +93,7 @@ internal sealed class HostLoop
         thread.Start();
         thread.Join();
         // A framework that kept the previous mutant's assembly would never load it into this context.
-        var isolated = context.Assemblies.Any(assembly => assembly.Location == testAssembly);
+        var isolated = context.Assemblies.Any(assembly => assembly.GetName().Name == Path.GetFileNameWithoutExtension(testAssembly));
         context.Unload();
         return (result, new WeakReference(context), isolated);
     }

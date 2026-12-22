@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 
 namespace WarmFixture;
@@ -75,6 +76,10 @@ public static class Subject
                 break;
             case "late-crash":
                 new Thread(() => { Thread.Sleep(30); throw new InvalidOperationException("late"); }).Start();
+                break;
+            case "load-from":
+                // Reflection hides this call from the scan for unsafe calls.
+                typeof(Assembly).GetMethod("LoadFrom", [typeof(string)])!.Invoke(null, [typeof(Subject).Assembly.Location]);
                 break;
             case "overflow":
                 Recurse(0);
