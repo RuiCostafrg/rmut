@@ -1,6 +1,7 @@
 # Compiler replay for more projects: design for review
 
-Status: proposal. Nothing here is built.
+Status: reviewed. The two measuring steps are approved. The option itself is not:
+that decision waits for the numbers.
 
 ## The question
 
@@ -47,10 +48,21 @@ So byte identity is necessary and not sufficient. The other checks close these g
 |---|---|---|
 | 1 | The replay of S0 is byte-identical: assembly, symbols, reference assembly. The arguments include `/deterministic+`. | Wrong or missing arguments |
 | 2 | Every copy of the production assembly in the build outputs has the same bytes as the compiler's output. | A rewriting step that acts on S0 |
-| 3 | Every file named in the arguments, except the mutated sources, has the same digest before and after each replay. | Changed inputs |
+| 3 | Every file named in the arguments, except the mutated sources, has the same digest before and after each replay. This includes additional files, editor settings, and the generators and analyzers themselves. | Changed inputs |
 | 4 | The reference assembly for S1 equals the one for S0. This check exists today. | Other projects would need a new compile |
 | 5 | The build trace contains only known steps, as described below. | Gaps 1, 2 and 3 for S1 |
 | 6 | The instrumented assembly contains the mutant selector, and the control run passes with the same number of tests. These checks exist today. | A stale or broken copy |
+
+Generators and analyzers run again inside the replayed compile of S1, as they would
+in MSBuild. They are covered only because check 3 includes every file they are given.
+A generator that reads any other file, the environment or the network is not covered.
+
+### Acceptance rule
+
+Checks 1 to 6 run in every build. They are accepted as a design only if this
+measurement holds: build S0 and S1 fully with MSBuild and compare **every** file in the
+test output. The files that differ must be exactly the production assembly and its
+symbols. The replay for S1 must then reproduce both files byte for byte.
 
 ## The open question: custom steps around the compile
 
@@ -60,15 +72,17 @@ assembly, and writes a documentation file. It does not run for the project
 in our workload, because that project writes no documentation file. It does run for
 `NodaTime.csproj`. Checks 1 to 4 pass whether or not it runs.
 
-**Proposal: refuse unknown steps, and decide from the steps that ran.** A small
+**Decision: refuse unknown steps, and decide from the steps that ran.** A small
 MSBuild logger records each target and task that runs, and the file that defines it.
 Rmut accepts the build only when both of these hold:
 
-- Every task that ran, in any project of the build, comes from the selected SDK or
-  from a package task that we audited and pinned by hash. SDK tasks that run
-  arbitrary commands or code, such as `Exec`, are refused. So are inline tasks.
+- Every task that ran, in any project of the build, comes from the selected SDK.
+  SDK tasks that run arbitrary commands or code, such as `Exec`, are refused. So are
+  inline tasks and, in the first version, every task from a package.
 - Every target that ran and is defined outside the SDK contains no tasks, or only
-  tasks from that audited list.
+  SDK tasks that this rule accepts.
+
+This refuses Noda Time today, because `InheritDocTask` runs in `NodaTime.csproj`.
 
 Recording what ran is better than reading project files. A target that is
 switched off by a condition is not counted, and a target that arrives through a
@@ -85,16 +99,11 @@ Two holes remain after this rule:
   target outside the SDK if a task input names a mutated source or the compiled
   assembly. The logger must therefore record task inputs too.
 
-## An alternative for refused projects
+## Left out
 
-Rmut could learn from one full comparison. The first time it sees a project, it builds
-S1 with both MSBuild and the replay, and compares every output file. If they match, it
-stores that fact with a key over the SDK, project files, imports, packages, environment
-and options. Later runs with the same key use the replay.
-
-This costs more on the first run and helps only runs after an edit. It is also weaker
-evidence, because it compares two sources and not all sources. I suggest leaving it
-out of the first version and never using it to accept a step that rule 5 refused.
+Rmut could compare one full build of S1 with the replay, remember the result, and
+trust the replay in later runs. It compares two sources and not all sources, so it is
+weaker evidence. The first version does not include it.
 
 ## Interaction with the split build
 
@@ -117,17 +126,10 @@ and the logger has a cost. In the Noda Time clean run the first build takes abou
 
 ## Order of work
 
-1. Measure only: run the logger on Noda Time and FluentValidation, and list the steps
+1. Approved. Measure only: run the logger on Noda Time and FluentValidation, and list the steps
    that ran, those the rule refuses, and the logger's cost. Use no replay results.
-2. In the same runs, build S1 both ways and compare every output file. A difference in a
+2. Approved. In the same runs, apply the acceptance rule above. A difference in a
    build that the checks accepted means that the design is wrong.
-3. Only then add an opt-in option. Its tests need one project for each gap: a step
+3. Not approved yet. Add an opt-in option. Its tests need one project for each gap: a step
    that rewrites only S1, a generated file that depends on the source, a property that
    reads a source file, and a target that copies a source file. Each must be refused.
-
-## Decisions for the reviewer
-
-1. Is refusing every unknown step the right default?
-2. May the audited list include package tasks pinned by hash, or only SDK tasks at first?
-   I suggest SDK tasks only.
-3. Is step 1 worth doing now, given the small saving for Noda Time?
