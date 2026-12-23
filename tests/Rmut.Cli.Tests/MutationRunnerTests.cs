@@ -391,6 +391,28 @@ public sealed class MutationRunnerTests
         Assert.All(report.Mutants, mutant => Assert.Equal(Outcome.BuildFailed, mutant.Outcome));
     }
 
+    [Theory]
+    [InlineData(120, true)]
+    [InlineData(20, false)]
+    public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        for (var index = 0; index < files; index++)
+            fixture.Add($"prod/Extra{index}.cs", $"internal static class Extra{index};");
+        var log = new List<string>();
+
+        var normal = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: true, _ => { });
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, log.Add);
+
+        Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Equal(restarts ? ["Private compiler restarted after Calculator."] : [],
+            log.Where(line => line.StartsWith("Private compiler restarted", StringComparison.Ordinal)));
+        Assert.Equal(normal.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)),
+            report.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
+    }
+
     [Fact]
     public async Task AnalyzerErrorOnlyInInstrumentedCodeWithoutOriginalAnalyzersKeepsOutcomes()
     {

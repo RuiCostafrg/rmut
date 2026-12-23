@@ -57,6 +57,14 @@ def main():
         raise ValueError("The logged build keeps analyzers on")
     output.mkdir(parents=True)
     output = output.resolve()
+    hook = "-p:CustomAfterMicrosoftCommonTargets="
+    for index, option in enumerate(options):
+        if option.startswith(hook):
+            # Rmut deleted its own copy of this file. Its log line contains the text.
+            copy = output / "restart.targets"
+            copy.write_text(next(json.loads(line.split(": ", 1)[1]) for line in log.read_text().splitlines()
+                                 if line.startswith("Original build targets: ")))
+            options[index] = hook + str(copy)
     framework = options[options.index("--framework"):][:2]
     normal = build(spec, checkout, manifest, patch, output, "normal", [*NORMAL, *framework])
     option = build(spec, checkout, manifest, patch, output, "option", options,

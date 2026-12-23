@@ -378,9 +378,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         RunResult build;
         var stopped = false;
+        // The SDK hook that this uses may already be taken. The build without analyzers runs on one node.
+        using var restart = skipAnalyzers && !compilerServer.HasSdkCommonTargetsHook() ? new CompilerRestart(compilerServer) : null;
         try
         {
-            build = await BuildAsync(privateProject, cancellation, server: compilerServer, skipAnalyzers: skipAnalyzers);
+            build = await BuildAsync(privateProject, cancellation, server: compilerServer, skipAnalyzers: skipAnalyzers, restart: restart);
+            foreach (var large in restart?.Projects ?? [])
+                log?.Invoke($"Private compiler restarted after {large}.");
         }
         finally
         {
@@ -1190,7 +1194,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
-        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false, bool skipAnalyzers = false)
+        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false, bool skipAnalyzers = false, CompilerRestart? restart = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -1226,6 +1230,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "-p:RunAnalyzers=false", "-maxcpucount:1"];
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
+        if (restart is not null)
+            arguments = [.. arguments, restart.BuildArgument];
+        if (profilePhases && restart is not null)
+            log?.Invoke($"Original build targets: {System.Text.Json.JsonSerializer.Serialize(restart.Contents)}");
         if (profilePhases && skipAnalyzers)
             log?.Invoke($"Original build arguments: {System.Text.Json.JsonSerializer.Serialize(arguments)}");
         if (profilePhases)
