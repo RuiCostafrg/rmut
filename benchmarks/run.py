@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ import sys
 import time
 import uuid
 
-from reports import differential, rmut_records, stryker_records
+from reports import differential, rmut_records, stryker_block_filter_audit, stryker_records
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,7 +82,28 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def sample_memory(group, stream):
+    started = time.time()
+    current = int((group.path / "memory.current").read_text())
+    peak = int((group.path / "memory.peak").read_text())
+    charge = counters(group.path, "memory.stat")
+    processes = []
+    for pid in (group.path / "cgroup.procs").read_text().split():
+        proc = Path("/proc") / pid
+        try:
+            command = (proc / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+            pss = next((int(line.split()[1]) for line in (proc / "smaps_rollup").read_text().splitlines()
+                        if line.startswith("Pss:")), None)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        processes.append({"pid": int(pid), "command": command, "pss_kib": pss})
+    print(json.dumps({"time": started, "sample_finished": time.time(),
+                      "memory_current_bytes": current, "memory_peak_bytes": peak,
+                      "charge": {key: int(charge[key]) for key in ("anon", "file", "kernel", "shmem")},
+                      "processes": processes}), file=stream)
+
+
+def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
             with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
@@ -102,11 +124,23 @@ def execute(command, cwd, log, timeout, parent=None):
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
-                code = process.wait(timeout=timeout)
-                while group.populated():
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Process tree stayed alive past timeout")
-                    time.sleep(0.01)
+                memory = log.with_name("memory.jsonl").open("w") if profile else None
+                with memory or contextlib.nullcontext():
+                    while memory and process.poll() is None:
+                        sample_memory(group, memory)
+                        try:
+                            process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                    # Descendants can outlive the launcher, so sample until the group is empty.
+                    while group.populated():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Process tree stayed alive past timeout")
+                        if memory:
+                            sample_memory(group, memory)
+                        time.sleep(0.05 if memory else 0.01)
             except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
@@ -140,15 +174,22 @@ def extract_source(spec, workspace, checkout, manifest):
         subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
 
 
-def tool_command(tool, args, spec, workspace, directory, *, seed=False):
-    run_dir = workspace.parent
+def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
+    run_dir = directory if fresh else workspace.parent
     if tool == "rmut":
         report = directory / "rmut.json"
         command = [str(args.rmut), "run", "--project", spec["project"],
                    "--test-project", spec["test_project"], "--json", str(report)]
+        options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
+        if fresh:
+            pairs = zip(options[::2], options[1::2], strict=True)
+            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
+            if spec.get("verify_outcome_reuse"):
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline"))
+            options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
-            for arg in spec.get("rmut_seed_args" if seed else "rmut_args", [])
+            for arg in options
         )
         return command, workspace, report
 
@@ -166,6 +207,9 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False):
     if spec.get("shared_operators"):
         config["ignore-mutations"] = [*IGNORED_MUTATORS, *spec.get("additional_ignored_mutators", [])]
     config.update(spec.get("stryker_seed_config" if seed else "stryker_config", {}))
+    if fresh:
+        config.pop("since", None)
+        config.pop("baseline", None)
     config_file = directory / "stryker-config.json"
     write_json(config_file, {"stryker-config": config})
     return (
@@ -185,53 +229,208 @@ def run_tool(tool, args, spec, run_dir):
         if args.scenario == "incremental":
             subprocess.run(["git", "init", "-q", "-b", "benchmark-base"], cwd=workspace,
                            check=True)
+            commit = ["git", "-c", "user.name=Benchmark", "-c", "user.email=benchmark@example.invalid",
+                      "-c", "commit.gpgsign=false", "commit", "-q"]
+            disk_baseline = tool == "stryker" and spec.get("verify_outcome_reuse")
+            if disk_baseline:
+                # Stryker 5.1.0 also enables Git filtering with Disk baseline and defaults to master.
+                # Seed against an empty parent so every frozen source file is eligible.
+                subprocess.run([*commit, "--allow-empty", "-m", "Empty benchmark base"], cwd=workspace, check=True)
+                subprocess.run(["git", "branch", "master"], cwd=workspace, check=True)
             subprocess.run(["git", "add", "-f", "."], cwd=workspace, check=True)
-            subprocess.run(["git", "-c", "user.name=Benchmark", "-c",
-                            "user.email=benchmark@example.invalid", "-c", "commit.gpgsign=false",
-                            "commit", "-qm", "Frozen source"], cwd=workspace, check=True)
+            subprocess.run([*commit, "-m", "Frozen source"], cwd=workspace, check=True)
             seed_dir = run_dir / "seed"
             seed_dir.mkdir()
             seed = invoke(tool, args, spec, workspace, seed_dir, seed=True)
             result["seed"] = seed[0]
             if seed[0].get("error") or not seed[1] or differential(seed[1], seed[1])["unfinished"]:
                 raise ValueError("Incremental seed did not produce a completed mutation report")
-            if "incremental_patch" in spec:
-                patch = args.manifest.resolve().parent / spec["incremental_patch"]
-                subprocess.run(["git", "apply", str(patch)], cwd=workspace, check=True)
+            if disk_baseline:
+                subprocess.run(["git", "branch", "-f", "master", "HEAD"], cwd=workspace, check=True)
+            if args.incremental_patch is not None:
+                subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=workspace, check=True)
         sample, records = invoke(tool, args, spec, workspace, run_dir)
         result.update(sample)
+        if args.scenario == "incremental":
+            fresh_dir = run_dir / "fresh"
+            fresh_dir.mkdir()
+            # Recreate the source to exclude build outputs from either incremental stage.
+            fresh_workspace = fresh_dir / "source"
+            shutil.copytree(args.output / "input", fresh_workspace, symlinks=True)
+            if args.incremental_patch is not None:
+                subprocess.run(["git", "apply", str(args.incremental_patch)], cwd=fresh_workspace, check=True)
+            fresh_sample, fresh_records = invoke(tool, args, spec, fresh_workspace, fresh_dir, fresh=True)
+            result["fresh"] = fresh_sample
+            result["seed_differential"] = differential(seed[1], records)
+            result["fresh_differential"] = differential(fresh_records, records)
+            if fresh_sample.get("error"):
+                raise ValueError("Fresh control did not produce a completed mutation report")
+            if tool == "rmut" and any(result["fresh_differential"].values()):
+                raise ValueError("Rmut incremental outcomes differ from fresh execution")
+            if tool == "rmut" and spec.get("verify_outcome_reuse"):
+                if sample["mutant_ids"] != fresh_sample["mutant_ids"]:
+                    raise ValueError("Rmut changed mutant IDs between cached and fresh execution")
+                expected = 0 if args.incremental_patch is not None else len(records)
+                if seed[0]["reused_outcomes"] != 0 or sample["reused_outcomes"] != expected:
+                    raise ValueError(f"Expected {expected} Rmut cache hits after an independent seed")
+            if args.measure:
+                if any(result["fresh_differential"].values()) or any(
+                    row["outcome"] not in {"killed", "survived"} for row in records.values()
+                ) or sample["reused_outcomes"] != 0:
+                    raise ValueError("Production benchmark requires fresh parity and execution of every mutant")
+                if tool == "stryker" and (sample.get("git_changed_files") != 1 or any(
+                    row["reason"] != "Mutant changed compared to target commit" for row in records.values()
+                )):
+                    raise ValueError("Stryker did not execute every mutant because of the production edit")
+            if tool == "stryker" and spec.get("verify_outcome_reuse"):
+                if seed[0]["reused_outcomes"] or not sample["baseline_loaded"]:
+                    raise ValueError("Stryker did not load an independently seeded baseline")
     except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as error:
         result["error"] = str(error)
     write_json(run_dir / "result.json", result)
     return result, records
 
 
-def invoke(tool, args, spec, workspace, directory, *, seed=False):
-    command, cwd, report = tool_command(tool, args, spec, workspace, directory, seed=seed)
+def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
+    command, cwd, report = tool_command(tool, args, spec, workspace, directory, seed=seed, fresh=fresh)
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
+        profile = getattr(args, "memory_profile", False)
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed else None))
+                              args.cgroup if profile or (args.measure and not seed and not fresh) else None,
+                              profile=profile))
         if tool == "stryker":
-            report = workspace.parent / "reports" / "mutation-report.json"
+            report = (directory if fresh else workspace.parent) / "reports" / "mutation-report.json"
             if not report.is_file():
                 raise ValueError("Stryker did not write a JSON report")
             if seed:
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             records = stryker_records(data, workspace, spec["project"])
+            if args.workload == "smart-enum":
+                result["block_filter"] = stryker_block_filter_audit(data)
+            if args.scenario == "incremental":
+                log = (directory / "tool.log").read_text()
+                result["baseline_loaded"] = "Found baseline report for current branch" in log
+                if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
+                    raise ValueError("Stryker did not confirm the two-worker budget")
+                changes = re.findall(r"\b(\d+) files changed\b", log)
+                if len(changes) == 1:
+                    result["git_changed_files"] = int(changes[0])
+                result["reused_outcomes"] = sum(
+                    row["outcome"] in ("killed", "survived") and row["reason"] == "Result based on previous run"
+                    for row in records.values()
+                )
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
-            if spec.get("require_switched") and not seed:
+            hits = []
+            if args.scenario == "incremental":
+                hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
+                                  (directory / "tool.log").read_text(), re.M)
+                ids = {mutant["id"] for mutant in data["mutants"]}
+                if len(ids) != len(data["mutants"]) or len(set(hits)) != len(hits) or set(hits) - ids:
+                    raise ValueError("Invalid Rmut mutant or cache-hit identities")
+                result["mutant_ids"] = sorted(ids)
+                result["reused_outcomes"] = len(hits)
+                timing = re.findall(r"^Outcome cache (validation|attribution|fingerprint|precheck|save): ([0-9.]+) s$",
+                                    (directory / "tool.log").read_text(), re.M)
+                result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
+            if spec.get("require_captured_attribution") and not fresh:
+                result["captured_attribution"] = (
+                    "Captured cache attribution used." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["captured_attribution"]:
+                    raise ValueError("Rmut did not validate the captured cache attribution")
+            baseline_times = re.findall(r"^Original baseline test: ([0-9.]+) s$",
+                                        (directory / "tool.log").read_text(), re.M)
+            if baseline_times:
+                result["original_baseline_seconds"] = float(baseline_times[-1])
+            if spec.get("require_direct_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                result["direct_baseline"] = "Guarded direct baseline used." in log
+                if not result["direct_baseline"]:
+                    raise ValueError("Rmut did not use the guarded direct original baseline; see tool.log")
+            log = (directory / "tool.log").read_text().splitlines()
+            overlap = [float(match[1]) for line in log
+                       if (match := re.fullmatch(r"Outcome cache replay preparation overlap: ([0-9.]+) s", line))]
+            if overlap:
+                result["cache_replay_overlap_seconds"] = overlap[-1]
+            if spec.get("verify_cache_overlap") and not fresh:
+                if hits and overlap:
+                    raise ValueError("Rmut deferred validation despite reusing outcomes")
+                if not hits and not overlap:
+                    raise ValueError("Rmut did not record deferred cache validation; see tool.log")
+            phases = [match.groups() for line in log if (match := re.fullmatch(
+                r"(Original baseline restore|Original baseline build|Switched compiler invocation): ([0-9.]+) s", line))]
+            if phases:
+                result["build_phase_seconds"] = {phase: float(seconds) for phase, seconds in phases}
+            switched_times = [match.groups() for line in log
+                              if (match := re.fullmatch(r"Switched (control|mutant) test: ([0-9.]+) s", line))]
+            if switched_times:
+                result["switched_test_seconds"] = {
+                    phase: [float(seconds) for stage, seconds in switched_times if stage == phase]
+                    for phase in ("control", "mutant")
+                }
+            if spec.get("require_direct_switched_tests") and not fresh:
+                controls = log.count("Guarded direct switched control used.")
+                mutants = log.count("Guarded direct switched mutant used.")
+                expected = len(data["mutants"]) - len(hits)
+                if (controls, mutants) != (int(expected > 0), expected):
+                    raise ValueError("Rmut did not use the guarded direct launcher for every switched test")
+            if spec.get("require_two_worker_batches") and not fresh:
+                batches = (directory / "tool.log").read_text().splitlines().count("Switched batch: 2.")
+                result["two_worker_batches"] = batches
+                expected = 0 if hits and len(hits) == len(data["mutants"]) else len(data["mutants"]) // 2
+                if batches != expected:
+                    raise ValueError("Rmut did not dispatch the expected two-worker batches")
+            if spec.get("require_replay_before_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                if "Baseline: Passed" not in log:
+                    raise ValueError(f"Rmut original baseline did not pass ({data['baseline']['outcome']}); see tool.log")
+                baseline = log.index("Baseline: Passed")
+                replay_marker = "Shared compiler replay completed before baseline tests."
+                replay_before = replay_marker in log and log.index(replay_marker) < baseline
+                result["replay_before_baseline"] = replay_before
+                if any(line.startswith(("Reused outcome ", "Switched execution ")) for line in log[:baseline]):
+                    raise ValueError("Rmut reported mutation outcomes before validating the original baseline")
+                if hits and len(hits) == len(data["mutants"]):
+                    if replay_marker in log:
+                        raise ValueError("Rmut replayed compilation despite reusing all outcomes")
+                elif not replay_before:
+                    raise ValueError("Rmut did not use shared replay before baseline testing")
+            if spec.get("require_standalone_replay") and not fresh:
+                result["compiler_stopped_before_baseline"] = (
+                    "Private compiler stopped before baseline tests." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["compiler_stopped_before_baseline"]:
+                    raise ValueError("Rmut kept the private compiler during the baseline test")
+            if spec.get("require_separate_restore") and not fresh:
+                result["separate_restore"] = "Separate baseline restore used." in (directory / "tool.log").read_text().splitlines()
+                if not result["separate_restore"]:
+                    raise ValueError("Rmut did not use a separate baseline restore")
+            if spec.get("require_captured_discovery") and not fresh:
+                result["captured_discovery"] = "Captured source discovery used." in (directory / "tool.log").read_text().splitlines()
+                if not result["captured_discovery"]:
+                    raise ValueError("Rmut did not use captured source discovery")
+            if spec.get("require_compiler_replay") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                if any(line.startswith("Private compiler cleanup failed:") for line in log):
+                    raise ValueError("Rmut could not stop its private compiler")
+                result["compiler_replay"] = "Switched compiler replay used." in log
+                if not result["compiler_replay"] and len(hits) != len(data["mutants"]):
+                    raise ValueError("Rmut did not use the guarded compiler replay")
+            if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
                 expected_ids = [mutant["id"] for mutant in data["mutants"]]
                 result["switched_mutants"] = len(switched_ids)
-                if sorted(switched_ids) != sorted(expected_ids):
+                reused_ids = hits if args.scenario == "incremental" else []
+                if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
-        if records and not any(row["outcome"] != "ignored" for row in records.values()):
+        stock_incremental = tool == "stryker" and args.scenario == "incremental" and not seed and not fresh
+        if records and not stock_incremental and not any(row["outcome"] != "ignored" for row in records.values()):
             raise ValueError("Mutation report contained only exclusions")
         if not records:
             raise ValueError("Mutation report contained no mutants or exclusions")
@@ -270,6 +469,16 @@ def summarize(pairs):
     return summary
 
 
+def missed_targets(performance):
+    return [metric for metric, row in (performance or {}).items() if row["verdict"] != "pass"]
+
+
+def exit_code(summary, require_targets):
+    if not summary["equivalent"]:
+        return 1
+    return 1 if require_targets and missed_targets(summary["performance"]) else 0
+
+
 def source_hash(root):
     entries = []
     for file in sorted(root.rglob("*")):
@@ -301,15 +510,23 @@ def main():
     parser.add_argument("--rmut", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cgroup", type=Path)
+    parser.add_argument("--memory-profile", action="store_true")
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
+    parser.add_argument("--incremental-patch", type=Path)
     parser.add_argument("--pairs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=1)
     parser.add_argument("--timeout", type=int, default=900)
+    parser.add_argument("--require-targets", action="store_true",
+                        help="exit 1 when a performance target is missed or inconclusive")
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    if args.memory_profile and (args.measure or args.cgroup is None or args.scenario != "incremental"):
+        parser.error("--memory-profile requires an incremental compare with --cgroup")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
+    if args.require_targets and args.scenario == "incremental":
+        parser.error("performance targets apply only to the clean scenario")
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     args.stryker = args.stryker.resolve(strict=True)
@@ -328,9 +545,19 @@ def main():
         parser.error("--output must be outside the fixture source")
     if "source" not in spec and args.checkout is None:
         parser.error(f"Provide --checkout containing the frozen revision {spec['revision']}")
+    if args.scenario == "incremental" and args.incremental_patch is None and "incremental_patch" in spec:
+        args.incremental_patch = args.manifest.resolve().parent / spec["incremental_patch"]
+    if args.incremental_patch is not None:
+        if args.scenario != "incremental":
+            parser.error("--incremental-patch requires --scenario incremental")
+        args.incremental_patch = args.incremental_patch.resolve(strict=True)
+    if spec.get("verify_outcome_reuse") and args.scenario != "incremental":
+        parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
-        if args.measure:
-            parser.error("incremental measurement requires verified Rmut cache reuse")
+        production_patch = ROOT / "benchmarks/incremental/production.patch"
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline"} or
+                             args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
+            parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
             "stryker_seed_config", "stryker_config", "rmut_seed_args", "rmut_args",
         )):
@@ -351,6 +578,8 @@ def main():
     write_json(args.output / "environment.json", {
         "workload": args.workload, "spec": spec, "scenario": args.scenario,
         "source_sha256": source_hash(args.output / "input"),
+        "incremental_patch_sha256": hashlib.sha256(args.incremental_patch.read_bytes()).hexdigest()
+        if args.incremental_patch is not None else None,
         "stryker_tool": version.strip(), "rmut_tool": rmut_version.strip(),
         "dotnet": subprocess.check_output(["dotnet", "--info"], env=ENV, text=True, timeout=30),
         "host": list(os.uname()), "affinity": sorted(os.sched_getaffinity(0)),
@@ -362,14 +591,15 @@ def main():
             "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
-        "cgroup": str(args.cgroup) if args.measure else None,
+        "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,
+        "memory_profile": args.memory_profile,
         "package_sha256": {
             "stryker": package_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
             "rmut": package_hash(args.rmut, "rmut", candidate_version[1]),
         },
     })
 
-    if args.measure:
+    if args.measure or args.memory_profile:
         try:
             preflight(args.cgroup, args.output)
         except (OSError, ValueError) as error:
@@ -416,10 +646,12 @@ def main():
         summary["performance"] = summarize(measured)
     write_json(args.output / "summary.json", summary)
     print(json.dumps(summary, indent=2))
-    passed = equivalent and (
-        not args.measure or all(row["verdict"] == "pass" for row in summary["performance"].values())
-    )
-    return 0 if passed else 1
+    if args.scenario == "clean" and (missed := missed_targets(summary["performance"])):
+        prefix = "::warning title=Performance targets not met::" if os.getenv("GITHUB_ACTIONS") else ""
+        print(prefix + "Performance targets not met: " + ", ".join(
+            f"{metric} {summary['performance'][metric]['median_paired_ratio']:.3f}x of Stryker.NET, "
+            f"target {summary['performance'][metric]['gate']:.2f}x" for metric in missed))
+    return exit_code(summary, args.require_targets)
 
 
 if __name__ == "__main__":
