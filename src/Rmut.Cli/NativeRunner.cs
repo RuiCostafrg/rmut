@@ -17,18 +17,24 @@ internal static class NativeRunner
 
     [JsonPolymorphic(TypeDiscriminatorPropertyName = "command")]
     [JsonDerivedType(typeof(Baseline), "baseline")]
+    [JsonDerivedType(typeof(ValidateBaseline), "validateBaseline")]
     [JsonDerivedType(typeof(Sources), "sources")]
+    [JsonDerivedType(typeof(ReuseSwitched), "reuseSwitched")]
     [JsonDerivedType(typeof(Prepare), "prepare")]
+    [JsonDerivedType(typeof(EvaluateSwitchedBatch), "evaluateSwitchedBatch")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(Log), "log")]
     [JsonDerivedType(typeof(Finish), "finish")]
     private abstract record Request;
     private sealed record Baseline : Request;
+    private sealed record ValidateBaseline : Request;
     private sealed record Sources : Request;
+    private sealed record ReuseSwitched(string[] Ids) : Request;
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
+    private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
-    private sealed record Evaluate(int Index, string MutatedSource) : Request;
+    private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
 
@@ -38,27 +44,56 @@ internal static class NativeRunner
         var assembly = typeof(NativeRunner).Assembly;
         var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "RmutNativeRid").Value;
-        if (packagedRid != RuntimeInformation.RuntimeIdentifier)
-            throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {RuntimeInformation.RuntimeIdentifier}.");
+        var hostRid = PortableRid(RuntimeInformation.RuntimeIdentifier);
+        if (packagedRid != hostRid)
+            throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {hostRid}.");
 
-        using var session = new EvaluationSession(options, timeout, cancellation);
+        await using var session = new EvaluationSession(options, timeout, cancellation, log);
         var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
-        var packagedBinary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
-        // NuGet extraction may discard executable permissions. Restore them on a private copy.
-        var directory = Directory.CreateTempSubdirectory("rmut-engine-");
+        var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
+        DirectoryInfo? directory = null;
         try
         {
-            var binary = Path.Combine(directory.FullName, binaryName);
-            File.Copy(packagedBinary, binary);
+            // NuGet extraction may discard executable permissions. Restore them on a private copy.
+            // Windows has no such permission, and it can keep the file locked for a moment after
+            // the engine exits, so a copy could not be deleted.
             if (!OperatingSystem.IsWindows())
-                File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            {
+                directory = Directory.CreateTempSubdirectory("rmut-engine-");
+                var copy = Path.Combine(directory.FullName, binaryName);
+                File.Copy(binary, copy);
+                File.SetUnixFileMode(copy, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                binary = copy;
+            }
 
-            return await RunEngineAsync(binary, session, log, cancellation);
+            var report = await RunEngineAsync(binary, session, log, cancellation);
+            var compilerStopped = await session.TryStopCompilerAsync();
+            if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
+            {
+                if (compilerStopped)
+                    session.Save(report, cancellation);
+                return report;
+            }
+
+            log("Outcome inputs changed during execution. Retrying with fresh execution.");
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false }, timeout, cancellation);
+            return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
         {
-            directory.Delete(recursive: true);
+            directory?.Delete(recursive: true);
         }
+    }
+
+    // Distribution builds of .NET report their own identifier, such as ubuntu.25.10-x64.
+    internal static string PortableRid(string runtimeIdentifier)
+    {
+        var system = OperatingSystem.IsWindows() ? "win"
+            : OperatingSystem.IsMacOS() ? "osx"
+            : runtimeIdentifier.StartsWith("alpine", StringComparison.Ordinal) ||
+              runtimeIdentifier.Contains("musl", StringComparison.Ordinal) ? "linux-musl"
+            : "linux";
+        return $"{system}-{RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()}";
     }
 
     private static async Task<RunReport> RunEngineAsync(
@@ -84,30 +119,65 @@ internal static class NativeRunner
                 switch (request)
                 {
                     case Baseline:
-                        await ReplyAsync(await session.BaselineAsync(cancellation));
+                        var baseline = await session.BaselineAsync(cancellation);
+                        await ReplyAsync(new { result = baseline, deferred = session.BaselineDeferred });
+                        break;
+                    case ValidateBaseline:
+                        await ReplyAsync(await session.ValidateDeferredBaselineAsync(cancellation));
                         break;
                     case Sources:
                         var sources = await session.DiscoverAsync(cancellation);
+                        if (session.UsedCapturedDiscovery)
+                            log("Captured source discovery used.");
                         sourceCount = sources.Paths.Count;
                         await ReplyAsync(sources);
+                        break;
+                    case ReuseSwitched reuse when reuse.Ids is { Length: > 0 } &&
+                        reuse.Ids.All(id => id is { Length: 64 }) &&
+                        reuse.Ids.Distinct(StringComparer.Ordinal).Count() == reuse.Ids.Length:
+                        var outcomes = session.ReuseSwitched(reuse.Ids);
+                        await ReplyAsync(outcomes);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
                         preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
                             file.Content is not null):
                         var ready = await session.PrepareSwitchedAsync(preparation.Files, cancellation);
+                        if (session.UsedCompilerReplay)
+                            log("Switched compiler replay used.");
+                        else if (session.CompilerReplayRejection is { } reason)
+                            log($"Switched compiler replay unavailable. {reason}");
                         log(ready ? "Switched build ready." : "Switched build unavailable. Using fresh execution.");
                         await ReplyAsync(ready);
                         break;
+                    case EvaluateSwitchedBatch batch when session.SwitchedWorkers == 2 &&
+                        batch.Ids is { Length: 2 } && batch.Ids.All(id => id is { Length: 64 }) &&
+                        batch.Ids[0] != batch.Ids[1]:
+                        log("Switched batch: 2.");
+                        var results = await Task.WhenAll(batch.Ids.Select(id => session.EvaluateSwitchedAsync(id, cancellation)));
+                        for (var index = 0; index < results.Length; index++)
+                            RecordSwitched(batch.Ids[index], results[index]);
+                        await ReplyAsync(results);
+                        break;
                     case EvaluateSwitched evaluation when evaluation.Id is { Length: 64 }:
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
-                        if (switched is not null)
-                            log($"Switched execution {evaluation.Id}");
+                        RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
                         break;
-                    case Evaluate evaluation when (uint)evaluation.Index < (uint)sourceCount &&
+                    case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
+                        (uint)evaluation.Index < (uint)sourceCount &&
                         evaluation.MutatedSource is not null:
-                        await ReplyAsync(await session.EvaluateMutantAsync(
-                            evaluation.Index, evaluation.MutatedSource, cancellation));
+                        var key = evaluation.Id;
+                        if (session.TryReuse(key, out var reused))
+                        {
+                            log($"Reused outcome {evaluation.Id}");
+                            session.Remember(key, reused);
+                            await ReplyAsync(reused);
+                            break;
+                        }
+                        var result = await session.EvaluateMutantAsync(
+                            evaluation.Index, evaluation.MutatedSource, cancellation);
+                        session.Remember(key, result);
+                        await ReplyAsync(result);
                         break;
                     case Log message when message.Text is not null:
                         log(message.Text);
@@ -118,7 +188,10 @@ internal static class NativeRunner
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
-                        return finish.Report;
+                        var validatedBaseline = await session.ValidateDeferredBaselineAsync(cancellation);
+                        return validatedBaseline is { Outcome: not Outcome.Passed }
+                            ? new RunReport(validatedBaseline, [])
+                            : finish.Report;
                     default:
                         throw new IOException("Invalid request from the Rust engine.");
                 }
@@ -148,6 +221,14 @@ internal static class NativeRunner
                 }
                 await engine.WaitForExitAsync();
             }
+        }
+
+        void RecordSwitched(string id, RunResult? result)
+        {
+            if (result is null)
+                return;
+            log($"Switched execution {id}");
+            session.Remember(id, result, switched: true);
         }
 
         Task ReplyAsync<T>(T response) =>

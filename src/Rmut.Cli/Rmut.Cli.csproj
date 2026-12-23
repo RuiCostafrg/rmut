@@ -7,7 +7,7 @@
     <PackAsTool>true</PackAsTool>
     <PackageId>Rmut</PackageId>
     <ToolCommandName>rmut</ToolCommandName>
-    <Description>Rmut mutation testing tool for C# projects. This package contains the Rust engine for $(NETCoreSdkRuntimeIdentifier).</Description>
+    <Description>Rmut mutation testing tool for C# projects. This package contains the Rust engine for $(NETCoreSdkPortableRuntimeIdentifier).</Description>
     <NativeManifest>$(MSBuildProjectDirectory)/../Rmut.Native/Cargo.toml</NativeManifest>
     <NativeTargetDirectory>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'cargo'))</NativeTargetDirectory>
     <NativeBinaryName>rmut-native</NativeBinaryName>
@@ -18,14 +18,14 @@
     <PackageReference Include="Microsoft.Build.Framework" Version="18.0.2" IncludeAssets="compile" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
-    <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkRuntimeIdentifier)" />
+    <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkPortableRuntimeIdentifier)" />
     <None Include="$(NativeTargetDirectory)/release/$(NativeBinaryName)"
           Link="$(NativeBinaryName)" CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest" Pack="false" />
   </ItemGroup>
   <Target Name="BuildNativeEngine" BeforeTargets="PrepareForBuild">
-    <Error Condition="'$(RuntimeIdentifier)' != '' And '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'"
-           Text="Rmut builds its Rust engine for the SDK host ($(NETCoreSdkRuntimeIdentifier)). Build on the target runtime." />
+    <Error Condition="'$(RuntimeIdentifier)' != '' And '$(RuntimeIdentifier)' != '$(NETCoreSdkPortableRuntimeIdentifier)'"
+           Text="Rmut builds its Rust engine for the SDK host ($(NETCoreSdkPortableRuntimeIdentifier)). Build on the target runtime." />
     <Exec Command="cargo build --release --locked --manifest-path &quot;$(NativeManifest)&quot; --target-dir &quot;$(NativeTargetDirectory)&quot;" />
   </Target>
 </Project>
