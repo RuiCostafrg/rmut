@@ -263,6 +263,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return await TestOriginalAsync(privateProject, cancellation);
     }
 
+    private const string AnalyzersOffMessage = "Original build: code analyzers off, one MSBuild node.";
+
     private async Task<RunResult> BuildOriginalProjectAsync(string privateProject, CancellationToken cancellation)
     {
         if (projectArtifacts is not null)
@@ -273,12 +275,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (restored)
             {
                 var production = baselineWorkspace.Map(InputPath(project));
-                var target = await QueryTargetPathAsync(production, projectFramework, cancellation);
-                var testTarget = await QueryTargetPathAsync(privateProject, testFramework, cancellation);
+                var targets = await Task.WhenAll(QueryTargetPathAsync(production, projectFramework, cancellation),
+                    QueryTargetPathAsync(privateProject, testFramework, cancellation));
+                var (target, testTarget) = (targets[0], targets[1]);
                 if (target is not null && testTarget is not null && File.Exists(target))
                 {
                     var before = await File.ReadAllBytesAsync(target, cancellation);
-                    var build = await BuildAsync(privateProject, cancellation);
+                    // The restored tree contains files that restore generated, so the inputs are checked in the clean copy.
+                    var skipAnalyzers = skipOriginalAnalyzers && inputSnapshot is { } inputs &&
+                        OriginalBuildGuard.CheckInputs(inputs.Root) is null &&
+                        OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject) is null;
+                    if (skipAnalyzers)
+                        log?.Invoke(AnalyzersOffMessage);
+                    var build = await BuildAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
+                    if (skipAnalyzers)
+                        OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
                     var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(target));
                     if (build.Outcome == Outcome.Passed && File.Exists(target) && File.Exists(dependency))
                     {
@@ -321,7 +332,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return null;
         }
 
-        log?.Invoke("Original build: code analyzers off, one MSBuild node.");
+        log?.Invoke(AnalyzersOffMessage);
         var build = useProjectCompilerServer
             ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation, skipAnalyzers: true)
             : await BuildAsync(privateProject, cancellation, skipAnalyzers: true);
@@ -334,10 +345,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             LogProfilePhase("Original build package check", started);
             if (reason is null)
             {
-                // The SDK leaves these files so that the next build with analyzers compiles every project again.
-                // Without them, that build compiles, with analyzers, only the project whose source changed.
-                foreach (var marker in Directory.GetFiles(baselineWorkspace.Root, "*.BuildWithSkipAnalyzers", SearchOption.AllDirectories))
-                    File.Delete(marker);
+                OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
                 return build;
             }
         }

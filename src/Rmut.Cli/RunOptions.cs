@@ -130,7 +130,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         var originalBuild = paths.GetValueOrDefault("--switched-original-build", "normal");
         if (originalBuild is not ("normal" or "without-analyzers") ||
-            (originalBuild == "without-analyzers" && (projectBuild != "reuse-baseline" || artifacts is not null)))
+            (originalBuild == "without-analyzers" && projectBuild != "reuse-baseline"))
             return false;
 
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,

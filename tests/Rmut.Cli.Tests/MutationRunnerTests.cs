@@ -375,6 +375,49 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task ProjectsThatMustCompileAgainRunAnalyzers()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("test/.editorconfig", FailingRule);
+        // Without a separate reference assembly, every change of the production assembly reaches the test project.
+        fixture.Add("Directory.Build.targets", "<Project><PropertyGroup><ProduceReferenceAssembly>false</ProduceReferenceAssembly></PropertyGroup></Project>");
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: false, log.Add);
+
+        Assert.Contains(AnalyzersOff, log);
+        Assert.DoesNotContain("MSBuild reused baseline build for switched project.", log);
+        Assert.All(report.Mutants, mutant => Assert.Equal(Outcome.BuildFailed, mutant.Outcome));
+    }
+
+    [Fact]
+    public async Task AnalyzerErrorOnlyInInstrumentedCodeWithoutOriginalAnalyzersKeepsOutcomes()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        // A method may have no branch. The original code has none, and each mutant switch adds one.
+        fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1502.severity = error\n");
+        fixture.Add("prod/CodeMetricsConfig.txt", "CA1502(Method): 1\n");
+        fixture.Add("Directory.Build.targets", "<Project><ItemGroup><AdditionalFiles Include=\"CodeMetricsConfig.txt\" Condition=\"Exists('CodeMetricsConfig.txt')\" /></ItemGroup></Project>");
+        List<string> normalLog = [], log = [];
+
+        var normal = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: false, normalLog.Add);
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: false, log.Add);
+
+        Assert.Equal(Outcome.Passed, normal.Baseline.Outcome);
+        Assert.Contains(AnalyzersOff, log);
+        foreach (var lines in new[] { normalLog, log })
+        {
+            Assert.Contains(lines, line => line.StartsWith("Incremental switched MSBuild failed: ", StringComparison.Ordinal) && line.Contains("CA1502", StringComparison.Ordinal));
+            Assert.Contains("Switched build unavailable. Using fresh execution.", lines);
+        }
+        Assert.Contains(report.Mutants, mutant => mutant.Outcome == Outcome.Killed);
+        Assert.Equal(normal.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)),
+            report.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
+    }
+
+    [Fact]
     public async Task SkippingOriginalAnalyzersKeepsOutcomes()
     {
         using var outside = OutsideTheTestBuild();
@@ -445,6 +488,7 @@ public sealed class MutationRunnerTests
     [InlineData("a.props", "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>", false)]
     [InlineData("a.props", "<Project>", false)]
     [InlineData("Directory.Build.rsp", "-p:Setting=true", false)]
+    [InlineData("a.csproj.BuildWithSkipAnalyzers", "", false)]
     [InlineData("global.json", "{ \"msbuild-sdks\": { \"Company.Sdk\": \"1.0.0\" } }", false)]
     public void AnalyzersStayOnWhenAnImportCannotBeFollowed(string file, string content, bool accepted)
     {

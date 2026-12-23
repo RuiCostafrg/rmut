@@ -38,8 +38,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean, incremental]
-        version: [a, b]
+        scenario: [incremental]
+        version: [c]
     env:
       SCENARIO: ${{ matrix.scenario }}
       FIRST_BUILD: ${{ matrix.version }}
@@ -112,6 +112,51 @@ jobs:
             !${{ runner.temp }}/nodatime-evidence/**/work/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
 
+  profile:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Install tools and fetch pinned upstream source
+        run: |
+          test "$(dotnet --version)" = 10.0.404
+          python3 -B -m unittest discover -s benchmarks -v
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+          git init --quiet "$RUNNER_TEMP/upstream"
+          git -C "$RUNNER_TEMP/upstream" fetch --quiet --depth=1 \
+            "$(jq -r '."nodatime-tokens".repository' benchmarks/nodatime-warm.json)" \
+            "$(jq -r '."nodatime-tokens".revision' benchmarks/nodatime-warm.json)"
+      - name: Profile the first build
+        run: |
+          parent="/sys/fs/cgroup/rmut-profile-$GITHUB_RUN_ID"
+          lscpu | grep 'Model name'
+          sudo mkdir "$parent"
+          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
+          sudo mkdir "$parent/harness"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          (
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/profile_first_build.py "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/rmut/rmut" "$parent" "$RUNNER_TEMP/profile"
+          )
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: profile
+          path: ${{ runner.temp }}/profile
+
   tests:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -132,7 +177,7 @@ jobs:
         if: matrix.part == 'new'
         run: |
           dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Analyzers|FullyQualifiedName~ChosenAnalyzer' | tee new.log
-          grep -E 'Passed: +30' new.log
+          grep -E 'Passed: +33' new.log
       - name: Other CLI tests
         if: matrix.part == 'others'
         run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName!~Analyzers&FullyQualifiedName!~ChosenAnalyzer'

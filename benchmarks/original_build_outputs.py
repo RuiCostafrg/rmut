@@ -9,14 +9,20 @@ import run
 NORMAL = ["--disable-build-servers", "--nologo"]
 
 
-def build(spec, checkout, manifest, patch, output, name, options):
+def build(spec, checkout, manifest, patch, output, name, options, *, seeded=False):
     # Portable symbols and some assemblies contain the path, so both builds use the same one.
     work = output / "work"
     shutil.rmtree(work, ignore_errors=True)
     run.extract_source(spec, work, checkout, manifest)
+    project = work / spec["test_project"]
+    if seeded:
+        # Rmut's edited build starts from the outputs of the seed build, without the SDK's markers.
+        with (output / f"{name}-seed.log").open("w") as log:
+            subprocess.run(["dotnet", "build", str(project), *options], cwd=project.parent, env=run.ENV, stdout=log, stderr=log, check=True)
+        for marker in work.rglob("*.BuildWithSkipAnalyzers"):
+            marker.unlink()
     if patch:
         subprocess.run(["git", "apply", str(patch.resolve())], cwd=work, check=True)
-    project = work / spec["test_project"]
     with (output / f"{name}.log").open("w") as log:
         subprocess.run(["dotnet", "build", str(project), *options], cwd=project.parent, env=run.ENV, stdout=log, stderr=log, check=True)
     for option in options:
@@ -53,7 +59,8 @@ def main():
     output = output.resolve()
     framework = options[options.index("--framework"):][:2]
     normal = build(spec, checkout, manifest, patch, output, "normal", [*NORMAL, *framework])
-    option = build(spec, checkout, manifest, patch, output, "option", options)
+    option = build(spec, checkout, manifest, patch, output, "option", options,
+                   seeded="--project-build-artifacts" in spec["rmut_args"])
     different = differences(normal, option)
     shutil.rmtree(output / "work")
     run.write_json(output / "comparison.json", {"options": options, "files": len(normal), "different": different})

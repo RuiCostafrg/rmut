@@ -29,9 +29,25 @@ internal static partial class OriginalBuildGuard
     [GeneratedRegex(@"\$\((?<name>[^)]*)\)")]
     private static partial Regex PropertyReference();
 
+    private const string Markers = "*.BuildWithSkipAnalyzers";
+
+    /// <summary>
+    /// The SDK leaves these files so that the next build with analyzers compiles every project again. Without them,
+    /// that build compiles, with analyzers, only what changed. CheckInputs refuses a workspace that already has one,
+    /// so every marker found here comes from the build without analyzers.
+    /// </summary>
+    public static void DeleteMarkers(string root)
+    {
+        foreach (var marker in Directory.GetFiles(root, Markers, SearchOption.AllDirectories))
+            File.Delete(marker);
+    }
+
     /// <summary>Checks everything known before restore. Returns the reason for a normal build, or null.</summary>
     public static string? CheckInputs(string root) => Guarded(() =>
     {
+        if (Directory.EnumerateFiles(root, Markers, SearchOption.AllDirectories).FirstOrDefault() is { } marker)
+            return $"The project already has {Path.GetRelativePath(root, marker)}.";
+
         foreach (System.Collections.DictionaryEntry variable in Environment.GetEnvironmentVariables())
         {
             var name = (string)variable.Key;
