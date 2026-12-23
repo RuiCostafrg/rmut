@@ -32,51 +32,72 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  affected:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        part: [new, sabotage]
+        start: [1, 2, 3, 4, 5]
     steps:
+      # The choice depends only on the processor and comes before anything is installed or measured.
+      - name: Read the processor
+        id: cpu
+        run: |
+          model=$(lscpu | sed -n 's/^Model name: *//p')
+          echo "PROCESSOR start ${{ matrix.start }}: $model"
+          if grep -qE 'EPYC 9V45|6973P-C|6975P-C' <<< "$model"; then echo 'affected=true' >> "$GITHUB_OUTPUT"; fi
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        if: steps.cpu.outputs.affected
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        if: steps.cpu.outputs.affected
         with:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: New tests on two CPUs of the machine
-        if: matrix.part == 'new'
+      - name: Install benchmark tools
+        if: steps.cpu.outputs.affected
         run: |
-          taskset --cpu-list 0,1 dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~ExtraBaselineThread|FullyQualifiedName~BaselineThat' | tee new.log
-          grep -E 'Passed: +10' new.log
-      - name: Other CLI tests
-        if: matrix.part == 'others'
+          test "$(dotnet --version)" = 10.0.404
+          python3 -B -m unittest discover -s benchmarks -v
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+      - name: Measure with and without the extra thread
+        if: steps.cpu.outputs.affected
         run: |
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName!~ExtraBaselineThread&FullyQualifiedName!~BaselineThat' | tee others.log
-          grep -E 'Passed: +25' others.log
-      - name: Broken versions must fail the new tests
-        if: matrix.part == 'sabotage'
-        run: |
-          bad=0
-          check() {
-            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; bad=1; }
-            grep -qE 'Failed: +1,' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
-            echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
-          }
-          python3 - <<'P'
-          p = 'src/Rmut.Cli/BaselineTestPlan.cs'; s = open(p).read()
-          a = '        return System.Environment.ProcessorCount + 1;'; assert s.count(a) == 1
-          open(p, 'w').write(s.replace(a, '        System.Environment.SetEnvironmentVariable(MinimumThreadsVariable, "3");\n' + a))
-          P
-          check leak ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest
-          sed -i 's/"DOTNET_ThreadPool_", StringComparison/"DOTNET_Nothing_", StringComparison/' src/Rmut.Cli/BaselineTestPlan.cs
-          git diff --quiet && exit 1
-          check override ExtraBaselineThreadLeavesTheUsersOwnSettingAlone
-          sed -i 's/if (session.BaselineNeedsDefaultThreads)/if (false)/' src/Rmut.Cli/NativeRunner.cs
-          git diff --quiet && exit 1
-          check rerun BaselineThatFailsWithAnExtraThreadIsRepeatedWithoutIt
-          exit $bad
+          parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          report="$RUNNER_TEMP/benchmark-evidence"
+          mkdir -p "$report"
+          exec > >(tee "$report/runner.log") 2>&1
+          lscpu
+          git rev-parse HEAD
+          sudo mkdir "$parent"
+          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
+          sudo mkdir "$parent/harness"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          order=(incremental-switched-warm-split-threads incremental-switched-warm-split)
+          if (( ${{ matrix.start }} % 2 == 0 )); then order=(incremental-switched-warm-split incremental-switched-warm-split-threads); fi
+          (
+            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
+            for workload in "${order[@]}"; do
+              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+                --scenario incremental --incremental-patch benchmarks/incremental/production.patch \
+                --stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --timeout 300 \
+                --pairs 5 --warmups 1 --output "$report/$workload"
+            done
+          )
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: ${{ always() && steps.cpu.outputs.affected }}
+        with:
+          name: affected-${{ matrix.start }}
+          path: |
+            ${{ runner.temp }}/benchmark-evidence/**/*.json
+            ${{ runner.temp }}/benchmark-evidence/**/*.log
+            !${{ runner.temp }}/benchmark-evidence/**/source/**
+            !${{ runner.temp }}/benchmark-evidence/**/input/**
