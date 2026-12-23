@@ -331,12 +331,14 @@ public sealed class MutationRunnerTests
 
         Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
-        Assert.Equal(warm.Mutants.Select(mutant => $"Warm execution {mutant.Id}"),
+        // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
             log.Where(line => line.StartsWith("Warm execution ", StringComparison.Ordinal)));
-        // One baseline run by VSTest, then the warm control and one warm run for each mutant.
+        // One baseline run by VSTest, then the warm control and one warm run for each switched mutant.
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
-        Assert.Equal(Enumerable.Repeat(WarmHost, warm.Mutants.Count + 1), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
         fixture.AssertInputsUnchanged();
     }
 
@@ -356,6 +358,54 @@ public sealed class MutationRunnerTests
         Assert.NotEqual(WarmHost, Assert.Single(File.ReadAllLines(record)));
         Assert.DoesNotContain(log, line => line.StartsWith("Warm execution ", StringComparison.Ordinal));
         fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SplitBuildMatchesFreshExecutionWithoutCompilingTwice()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var split = await fixture.RunWarmAsync(log.Add, split: true);
+
+        Assert.True(log.Any(line => line.StartsWith("Split build finish: ", StringComparison.Ordinal)), string.Join('\n', log));
+        Assert.Equal(Outcome.Passed, split.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
+        var hosts = File.ReadAllLines(record);
+        Assert.NotEqual(WarmHost, hosts[0]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SplitBuildStartsOverWhenMSBuildCompilesAgain()
+    {
+        // The source is dated after every build output, so MSBuild never finds the compiled files up to date.
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", replayable: true);
+        fixture.DateSources(DateTime.UtcNow.AddHours(1));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var split = await fixture.RunWarmAsync(log.Add, split: true);
+
+        Assert.Contains(log, line => line.StartsWith("Split build rejected. MSBuild did not accept", StringComparison.Ordinal));
+        Assert.Contains("Retrying with the normal build.", log);
+        Assert.Equal(Outcome.Passed, split.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
+    }
+
+    [Fact]
+    public async Task SplitBuildReportsAFailingBaselineWithoutMutants()
+    {
+        using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add, split: true);
+
+        Assert.Contains(log, line => line.StartsWith("Split build finish: ", StringComparison.Ordinal));
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
     }
 
     private const string WarmHost = "rmut-testhost";
@@ -514,7 +564,7 @@ public sealed class MutationRunnerTests
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 
-        public Task<RunReport> RunWarmAsync(Action<string> log) =>
+        public Task<RunReport> RunWarmAsync(Action<string> log, bool split = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = true,
@@ -523,8 +573,15 @@ public sealed class MutationRunnerTests
                 SeparateRestore = true,
                 ReplayBeforeBaselineTest = true,
                 DirectBaseline = true,
-                WarmTestHost = true
+                WarmTestHost = true,
+                SplitBuild = split
             }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
+
+        public void DateSources(DateTime time)
+        {
+            foreach (var file in root.GetFiles("*.cs", SearchOption.AllDirectories))
+                file.LastWriteTimeUtc = time;
+        }
 
         public void AssertInputsUnchanged()
         {
