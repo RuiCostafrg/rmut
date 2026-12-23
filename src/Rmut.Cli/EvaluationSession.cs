@@ -24,9 +24,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly OutcomeCache? cache;
     private readonly TimeSpan timeout;
     // Outside the workspace, so the cache fingerprint never sees it.
-    private readonly string compilerInputs = Path.Combine(Path.GetTempPath(), $"rmut-inputs-{Guid.NewGuid():N}.json");
+    private readonly string compilerInputs = Path.Combine(Path.GetTempPath(), $"rmut-inputs-{Guid.NewGuid():N}");
     private readonly List<string> originals = [];
     private readonly string? selector;
+    private readonly string? mutateFile;
+    private readonly string? testFramework;
     private readonly bool strykerDiscovery;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -82,6 +84,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":direct-all";
         else if (directBaseline)
             execution += ":direct-baseline";
+        mutateFile = options.MutateFile is { } file ? Path.GetFullPath(file) : null;
+        testFramework = options.TestFramework;
+        if (mutateFile is not null)
+            execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -347,7 +353,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (!File.Exists(InputPath(originalPath)))
+            if ((mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) ||
+                !File.Exists(InputPath(originalPath)))
                 continue;
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
@@ -360,6 +368,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation)));
         }
 
+        if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
+            result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery);
     }
 
@@ -558,6 +568,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         finally
         {
             File.Delete(compilerInputs);
+            File.Delete(compilerInputs + ".result");
             await TryStopCompilerAsync();
         }
     }
@@ -570,7 +581,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         CompilerInputs[]? compilations;
         try
         {
-            using var stream = File.OpenRead(compilerInputs);
+            using var stream = File.OpenRead(compilerInputs + ".result");
             compilations = await JsonSerializer.DeserializeAsync<CompilerInputs[]>(stream, cancellationToken: cancellation);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -644,6 +655,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
             : ["build", testProject, "--nologo", .. server.BuildArguments];
+        if (testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (additionalArguments is not null)
@@ -722,6 +735,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (assembly is null && testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (baseline is { } plan)
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",

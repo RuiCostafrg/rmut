@@ -370,6 +370,43 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task MutatesOneFileForOneTargetOfMultiTargetedProjects()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+            #if NET10_0
+                public static int Tested() => 3 + 2;
+            #else
+                public static int Tested() => 9 - 4;
+            #endif
+            }
+            """, new Dictionary<string, string>
+            {
+                ["Directory.Build.props"] = "<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>",
+                ["prod/Calculator.csproj"] = """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup><TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks></PropertyGroup>
+                    </Project>
+                    """,
+                ["test/Calculator.Tests.csproj"] = Fixture.TestProject.Replace("<PropertyGroup>",
+                    "<PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks>", StringComparison.Ordinal),
+                ["prod/Other.cs"] = "public static class Other { public static int Value() => 7 + 2; }"
+            });
+        var report = await fixture.RunNativeAsync(mutateFile: "prod/Calculator.cs", testFramework: "net10.0");
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.True(report.Error is null, report.Error?.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(("prod/Calculator.cs", 4, Outcome.Killed), (mutant.Path, mutant.Line, mutant.Outcome));
+
+        report = await fixture.RunNativeAsync(mutateFile: "prod/Missing.cs", testFramework: "net10.0");
+        Assert.Equal(Outcome.RunnerError, report.Error?.Outcome);
+        Assert.Contains("Missing.cs", report.Error?.Details, StringComparison.Ordinal);
+        fixture.AssertInputsUnchanged();
+    }
+
     private const string ReplayableSource = """
         public static class Calculator
         {
@@ -580,9 +617,15 @@ public sealed class MutationRunnerTests
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
-            OutcomeCacheOptions? outcomeCache = null) =>
+            OutcomeCacheOptions? outcomeCache = null, string? mutateFile = null, string? testFramework = null) =>
             NativeRunner.RunAsync(options with
-                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
+                {
+                    Switched = switched,
+                    SwitchedTestAssembly = switchedTestAssembly,
+                    OutcomeCache = outcomeCache,
+                    MutateFile = mutateFile is null ? null : Path.Combine(root.FullName, mutateFile),
+                    TestFramework = testFramework
+                },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 

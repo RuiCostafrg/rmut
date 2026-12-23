@@ -12,12 +12,12 @@ public sealed class CompileInputsLogger : ILogger
     public string? Parameters { get; set; }
 
     private readonly Dictionary<BuildEventContext, Capture> compilations = [];
-    private string output = "";
+    private string request = "";
 
     public void Initialize(IEventSource eventSource)
     {
-        output = Parameters ?? throw new LoggerException("A compile input capture path is required.");
-        var project = File.ReadAllText(output);
+        request = Parameters ?? throw new LoggerException("A compile input capture path is required.");
+        var project = File.ReadAllText(request);
         ((IEventSource3)eventSource).IncludeTaskInputs();
         eventSource.TaskStarted += (_, task) =>
         {
@@ -43,7 +43,9 @@ public sealed class CompileInputsLogger : ILogger
         };
     }
 
-    public void Shutdown() => File.WriteAllText(output, JsonSerializer.Serialize(compilations.Values
+    // `dotnet build --framework` restores in a separate process, which loads this logger too.
+    // Keep the request intact for the build that follows.
+    public void Shutdown() => File.WriteAllText(request + ".result", JsonSerializer.Serialize(compilations.Values
         .Select(capture => new CompilerInputs(capture.Arguments, capture.GeneratedSources))));
 
     private sealed class Capture
