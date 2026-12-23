@@ -40,6 +40,15 @@ internal static class ProjectScan
         return [.. metadata.AssemblyReferences.Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name))];
     }
 
+    public static bool UsesType(string path, string space, string name)
+    {
+        using var stream = File.OpenRead(path);
+        using var image = new PEReader(stream);
+        var metadata = image.GetMetadataReader();
+        return metadata.TypeReferences.Select(metadata.GetTypeReference).Any(type =>
+            metadata.GetString(type.Name) == name && metadata.GetString(type.Namespace) == space);
+    }
+
     public static string? FindUnsafe(string path)
     {
         using var stream = File.OpenRead(path);

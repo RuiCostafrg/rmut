@@ -35,7 +35,7 @@ internal sealed class HostLoop
         await Protocol.WriteAsync(replies, new HostReady(unsupported));
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
-            var result = loop.Run(request.Environment);
+            var result = loop.Run(request.Environment, request.Run);
             await Protocol.WriteAsync(replies, result);
             if (result.Retired is not null)
                 return;
@@ -59,12 +59,12 @@ internal sealed class HostLoop
         }
     }
 
-    private WarmResult Run(Dictionary<string, string> environment)
+    private WarmResult Run(Dictionary<string, string> environment, WarmRun run)
     {
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
-        var (result, context, isolated, unsafeCode) = RunOnce();
+        var (result, context, isolated, unsafeCode) = RunOnce(run);
         if (unsafeCode is not null)
             return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, unsafeCode, unsafeCode, Unsupported: true);
         var stray = framework.FindStray() ?? state.FindStray() ?? (isolated ? null : Path.GetFileNameWithoutExtension(testAssembly));
@@ -86,12 +86,12 @@ internal sealed class HostLoop
 
     // A separate frame, so that no local variable keeps the context alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private (WarmResult, WeakReference, bool, string?) RunOnce()
+    private (WarmResult, WeakReference, bool, string?) RunOnce(WarmRun run)
     {
         var context = new MutantContext(testAssembly, framework, Scan);
         var result = new WarmResult(WarmOutcome.Unknown);
         // A new thread gives each run clean thread statics, async locals and thread culture.
-        var thread = new Thread(() => result = RunGuarded(context), 0) { IsBackground = true };
+        var thread = new Thread(() => result = RunGuarded(context, run), 0) { IsBackground = true };
         thread.Start();
         thread.Join();
         // A framework that kept the previous mutant's assembly would never load it into this context.
@@ -102,11 +102,15 @@ internal sealed class HostLoop
 
     private string? Scan(string path) => scanned.GetOrAdd(path, ProjectScan.FindUnsafe);
 
-    private WarmResult RunGuarded(MutantContext context)
+    private WarmResult RunGuarded(MutantContext context, WarmRun run)
     {
         try
         {
-            return runner.Run(context, testAssembly);
+            var result = runner.Run(context, testAssembly, run);
+            // A selected test that did not run could have been the one to fail.
+            return result.Outcome == WarmOutcome.Passed && run.Tests?.Except(result.Tests).FirstOrDefault() is { } missing
+                ? result with { Outcome = WarmOutcome.Unknown, Detail = $"{missing} did not run." }
+                : result;
         }
         catch (Exception ex)
         {

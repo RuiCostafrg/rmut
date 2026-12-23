@@ -25,9 +25,9 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
     /// <summary>Why this project cannot use a warm process, once that is known.</summary>
     public string? Unsupported { get; private set; }
 
-    /// <summary>Runs every test with the given environment variables set, which select the mutant.</summary>
+    /// <summary>Runs the tests with the given environment variables set, which select the mutant.</summary>
     public async Task<WarmResult> RunAsync(
-        IReadOnlyDictionary<string, string> environment, CancellationToken cancellation = default)
+        IReadOnlyDictionary<string, string> environment, WarmRun? run = null, CancellationToken cancellation = default)
     {
         cancellation.ThrowIfCancellationRequested();
         if (Unsupported is not null)
@@ -48,7 +48,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                     return result = new WarmResult(WarmOutcome.Unknown, Detail: Unsupported, Retired: Unsupported);
             }
 
-            await current.SendAsync(new HostRequest(new(environment)), deadline.Token);
+            await current.SendAsync(new HostRequest(new(environment), run ?? new WarmRun()), deadline.Token);
             result = await current.ReceiveAsync<WarmResult>(deadline.Token);
             if (result.Unsupported)
                 Unsupported = result.Detail;
