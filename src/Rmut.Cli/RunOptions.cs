@@ -7,7 +7,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, string? MutateFile = null, bool AllOperators = false, bool AttributeCoverage = false, bool DirectAssemblyLaunch = false,
-    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null)
+    string? ProjectFramework = null, string? TestFramework = null, bool IncludeRelationalReversals = false, bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, string? ProjectArtifacts = null, bool WarmTestHost = false, bool SplitBuild = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -18,7 +18,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--mutate-file" or "--project-framework" or "--test-framework" or "--relational-operators" or "--operators" or "--coverage" or "--switched-project-build" or "--switched-project-compiler" or "--project-build-artifacts" or "--switched-assembly-launch") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--mutate-file" or "--project-framework" or "--test-framework" or "--relational-operators" or "--operators" or "--coverage" or "--switched-project-build" or "--switched-project-compiler" or "--project-build-artifacts" or "--switched-assembly-launch" or "--switched-test-host" or "--switched-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -47,6 +47,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (compiler == "private-server-replay" && assembly is null))
             return false;
 
+        var testHost = paths.GetValueOrDefault("--switched-test-host", "fresh");
+        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null && paths.GetValueOrDefault("--switched-project-build") != "reuse-baseline"))
+            return false;
+
         var restore = paths.GetValueOrDefault("--switched-restore", "integrated");
         if (restore is not ("integrated" or "separate") ||
             (restore == "separate" && compiler != "private-server-replay"))
@@ -57,10 +61,16 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (replayProcess != "shared" && compiler != "private-server-replay"))
             return false;
 
+        var build = paths.GetValueOrDefault("--switched-build", "together");
+        if (build is not ("together" or "split") ||
+            (build == "split" && replayProcess != "before-baseline-test"))
+            return false;
+
         var workers = paths.GetValueOrDefault("--switched-workers", "1");
         var isolation = paths.GetValueOrDefault("--switched-tests-isolated");
         if (workers is not ("1" or "2") ||
             (workers == "2" && (execution != "switched" || assembly is null || isolation != "true")) ||
+            (workers == "2" && testHost == "warm") ||
             (workers == "1" && isolation is not null))
             return false;
 
@@ -122,7 +132,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", paths.GetValueOrDefault("--mutate-file"), operators == "all", coverage == "attributed", launcher == "direct",
-            projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler == "private-server", artifacts);
+            projectFramework, testFramework, relationalOperators == "boundary-and-reversal", projectBuild == "reuse-baseline", projectCompiler == "private-server", artifacts, testHost == "warm", build == "split");
         return true;
     }
 

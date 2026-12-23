@@ -64,6 +64,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
+    private readonly bool useWarmHost;
+    private int baselineExecuted;
+    private WarmExecution? warm;
+    private readonly bool splitBuild;
+    private bool finishPending;
+    public bool SplitBuildMismatch { get; private set; }
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
@@ -129,6 +135,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":seeded-project-artifacts";
         if (directAssemblyLaunch)
             execution += ":direct-assembly-launch";
+        splitBuild = options.SplitBuild;
+        if (splitBuild)
+            execution += ":split";
+        useWarmHost = options.WarmTestHost;
+        if (useWarmHost)
+            execution += ":warm";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         var workspaceStarted = Stopwatch.GetTimestamp();
         if (cache is not null)
@@ -199,7 +211,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
-            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection);
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, splitBuild, out var rejection);
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
@@ -208,6 +220,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         compilerServer = server;
         replayCompilerSdk = server;
+        if (compilerReplay.Split is { } split)
+        {
+            var reason = await StartSplitBuildAsync(split, compilerReplay, server, privateProject, cancellation);
+            if (reason is null)
+            {
+                replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                baselinePending = finishPending = true;
+                return new RunResult(Outcome.Passed);
+            }
+
+            log?.Invoke($"Split build unavailable. {reason}");
+            using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            baselineWorkspace.RestoreSnapshot(clean);
+        }
+
         var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
         if (build.Outcome != Outcome.Passed)
         {
@@ -315,6 +342,75 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return await BuildAsync(privateProject, cancellation);
     }
 
+    private static Dictionary<string, string> PrivateBuildEnvironment => new()
+    {
+        ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+        ["MSBUILDUSESERVER"] = "0",
+        ["MSBUILDDISABLENODEREUSE"] = "1"
+    };
+
+    private Task<ProcessResult> RunSplitStepAsync(string privateProject, CancellationToken cancellation, params string[] arguments)
+    {
+        var environment = PrivateBuildEnvironment;
+        environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
+        return DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation, environment,
+            ["build", privateProject, "--nologo", "-nodeReuse:false", .. arguments]);
+    }
+
+    /// <summary>Compiles the original projects without MSBuild in memory, or explains why that is not possible.</summary>
+    private async Task<string?> StartSplitBuildAsync(SplitBuild split, CompilerReplay replay, CompilerServer server,
+        string privateProject, CancellationToken cancellation)
+    {
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            // This also restores the packages.
+            var plan = await RunSplitStepAsync(privateProject, cancellation, [.. replay.CaptureArguments, .. split.CaptureArguments]);
+            if (plan.TimedOut || plan.ExitCode != 0)
+                return "MSBuild could not write the compiler arguments.";
+            log?.Invoke(FormattableString.Invariant(
+                $"Split build capture: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            if (!await replay.HasSupportedImportsAsync(server, cancellation))
+                return "The SDK imports are unsupported.";
+            started = Stopwatch.GetTimestamp();
+            var reason = await split.CompileAsync(server, replay.PlanPath, timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Split build compilation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            return reason;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>Lets MSBuild finish the split build. A mismatch makes the caller start over with the normal build.</summary>
+    private async Task<bool> FinishSplitBuildAsync(CancellationToken cancellation)
+    {
+        if (!finishPending || compilerReplay is not { Split: { } split } replay)
+            return !SplitBuildMismatch;
+
+        finishPending = false;
+        var started = Stopwatch.GetTimestamp();
+        string? reason;
+        try
+        {
+            var finish = await RunSplitStepAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation,
+                ["--no-restore", .. replay.CaptureArguments, .. split.FinishArguments]);
+            reason = finish.TimedOut || finish.ExitCode != 0 ? "MSBuild could not finish the build." : split.FindMismatch();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            reason = ex.Message;
+        }
+
+        log?.Invoke(reason is null
+            ? FormattableString.Invariant($"Split build finish: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s")
+            : $"Split build rejected. {reason}");
+        SplitBuildMismatch = reason is not null;
+        return reason is null;
+    }
+
     private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)
     {
         BaselineTestPlan? plan = null;
@@ -346,6 +442,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (!await TryStopCompilerAsync())
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
+        else if (!await FinishSplitBuildAsync(cancellation))
+            deferredBaseline = new RunResult(Outcome.RunnerError, "The split build did not match a normal build.");
         else
         {
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
@@ -570,9 +668,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     CompilerReplayRejection = "The private compiler did not shut down before validation.";
                 if (replayed == true && compilerStopped && original is not null)
                 {
-                    staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
-                    baselineWorkspace.RestoreSnapshot(original);
-                    original = null;
+                    if (finishPending && replay.Split is { } split)
+                    {
+                        // The instrumented assembly goes into a copy of the finished build, taken before tests run in it.
+                        var (assembly, symbols) = split.ReadProduction();
+                        baselineWorkspace.RestoreSnapshot(original);
+                        original = null;
+                        if (await FinishSplitBuildAsync(cancellation))
+                        {
+                            staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                            split.Install(staged, assembly, symbols);
+                        }
+                    }
+                    else
+                    {
+                        staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                        baselineWorkspace.RestoreSnapshot(original);
+                        original = null;
+                    }
                     log?.Invoke("Shared compiler replay completed before baseline tests.");
                     if ((await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
                         return false;
@@ -638,6 +751,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 log?.Invoke(FormattableString.Invariant($"Switched build: {Stopwatch.GetElapsedTime(buildStarted).TotalSeconds:F6} s"));
             if (build.Outcome != Outcome.Passed)
                 return false;
+
+            if (await TryStartWarmAsync(template, cancellation))
+            {
+                switchedWorkspace = template;
+                template = null;
+                return true;
+            }
 
             if (directAssemblyLaunch)
                 assemblyLauncher = await AssemblyTestLauncher.TryCreateAsync(
@@ -737,6 +857,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 !bytes.AsSpan().SequenceEqual(productionBytes))
                 return false;
 
+            if (await TryStartWarmAsync(baselineWorkspace, cancellation, testTarget))
+            {
+                log?.Invoke("MSBuild reused baseline build for switched project.");
+                switchedWorkspace = baselineWorkspace;
+                return true;
+            }
+
             var controlStarted = Stopwatch.GetTimestamp();
             using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
             LogProfilePhase("Switched control workspace", controlStarted);
@@ -773,6 +900,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            var warmStarted = Stopwatch.GetTimestamp();
+            if (warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+            {
+                log?.Invoke(FormattableString.Invariant($"Warm mutant: {Stopwatch.GetElapsedTime(warmStarted).TotalSeconds:F6} s"));
+                return warmResult;
+            }
+
             var covered = coveringTests?.GetValueOrDefault(id);
             var witness = sharedCoverageWitnesses.Contains(id) ? sharedCoverageTests : null;
             if (!skipCoverage && (covered ?? witness) is { } eligible)
@@ -870,6 +1004,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return validated;
     }
 
+    // The warm process keeps running for the mutants that follow.
+    private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation, string? assembly = null)
+    {
+        if (!useWarmHost || (assembly ?? switchedTestAssembly) is null)
+            return false;
+        assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
+        var started = Stopwatch.GetTimestamp();
+        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, baselineExecuted, timeout, log, cancellation);
+        log?.Invoke(FormattableString.Invariant($"Warm control: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return warm is not null;
+    }
+
     private async Task<bool> ValidateReplayAsync(Workspace template, CancellationToken cancellation)
     {
         var testAssembly = Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
@@ -879,6 +1025,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             (await File.ReadAllBytesAsync(production, cancellation)).AsSpan()
                 .IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0)
             return false;
+
+        if (await TryStartWarmAsync(template, cancellation))
+            return true;
 
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
         return (await TestSwitchedAsync(template, control, cancellation, useDirectPlan: true)).Outcome == Outcome.Passed;
@@ -911,6 +1060,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var projectSnapshot = projectBuildSnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
+        if (warm is not null)
+            await warm.DisposeAsync();
         try
         {
             await CompleteCacheValidationAsync();
@@ -985,12 +1136,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--framework", testFramework];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
-        var environment = server is null ? null : new Dictionary<string, string>
-        {
-            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
-            ["MSBUILDUSESERVER"] = "0",
-            ["MSBUILDDISABLENODEREUSE"] = "1"
-        };
+        var environment = server is null ? null : PrivateBuildEnvironment;
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
@@ -1183,6 +1329,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             if (profilePhases)
                 log?.Invoke($"VSTest executed {total} tests, {failed} failed.");
+            baselineExecuted = total;
             return (test.ExitCode, total, failed) switch
             {
                 (0, > 0, 0) => new RunResult(Outcome.Passed),
