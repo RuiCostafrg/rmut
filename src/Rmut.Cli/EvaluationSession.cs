@@ -5,10 +5,11 @@ using System.Text;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis.CSharp;
 
 namespace Rmut.Cli;
 
-internal sealed record SourceFile(string Path, string Content);
+internal sealed record SourceFile(string Path, string Content, string? ActiveContent);
 internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
@@ -22,6 +23,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly Workspace? inputSnapshot;
     private readonly OutcomeCache? cache;
     private readonly TimeSpan timeout;
+    // Outside the workspace, so the cache fingerprint never sees it.
+    private readonly string compilerInputs = Path.Combine(Path.GetTempPath(), $"rmut-inputs-{Guid.NewGuid():N}.json");
     private readonly List<string> originals = [];
     private readonly string? selector;
     private readonly bool strykerDiscovery;
@@ -100,13 +103,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         var privateProject = baselineWorkspace.Map(InputPath(testProject));
         if (!replayCompiler || switchedTestAssembly is null)
-            return await EvaluateAsync(privateProject, cancellation);
+            return await EvaluateOriginalAsync(privateProject, cancellation);
 
         var server = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
         if (server is null)
         {
             CompilerReplayRejection = "Could not resolve the private compiler.";
-            return await EvaluateAsync(privateProject, cancellation);
+            return await EvaluateOriginalAsync(privateProject, cancellation);
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
@@ -114,7 +117,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
-            return await EvaluateAsync(privateProject, cancellation);
+            return await EvaluateOriginalAsync(privateProject, cancellation);
         }
 
         compilerServer = server;
@@ -126,7 +129,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             await TryStopCompilerAsync();
             using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             baselineWorkspace.RestoreSnapshot(clean);
-            return await EvaluateAsync(privateProject, cancellation);
+            return await EvaluateOriginalAsync(privateProject, cancellation);
         }
 
         if (!standaloneReplay || await TryStopCompilerAsync())
@@ -141,6 +144,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return build;
         }
         return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
+    {
+        await File.WriteAllTextAsync(compilerInputs, baselineWorkspace.Map(InputPath(project)), cancellation);
+        var build = await BuildAsync(privateProject, cancellation, additionalArguments:
+        [
+            "-property:ProvideCommandLineArgs=true",
+            // Enable task-parameter events without printing a diagnostic console log.
+            "-verbosity:diagnostic",
+            "-consoleloggerparameters:Verbosity=minimal",
+            // Name the logger as text. Its type needs an MSBuild assembly that only the SDK has.
+            $"-logger:Rmut.Cli.{nameof(CompileInputsLogger)},{typeof(EvaluationSession).Assembly.Location};{compilerInputs}"
+        ]);
+        // An SDK older than .NET 10 cannot load the logger. MSBuild then stops before it builds anything.
+        if (build.Outcome == Outcome.BuildFailed && build.Details?.Contains(nameof(CompileInputsLogger), StringComparison.Ordinal) == true)
+            return await EvaluateAsync(privateProject, cancellation);
+        return build.Outcome == Outcome.Passed ? await TestAsync(privateProject, cancellation) : build;
     }
 
     private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)
@@ -266,9 +287,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
             (await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
             return new SourceList(new RunResult(Outcome.RunnerError, "Original baseline tests did not pass."), [], null, false);
 
-        var (result, paths, targetPath) = captured is null
-            ? await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation)
-            : (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath);
+        var compiler = captured is null ? await ReadCompilerInputsAsync(production, cancellation) : null;
+        // The compiler inputs lack the target path, which only the cache needs.
+        var (result, paths, targetPath) = captured is not null
+            ? (new RunResult(Outcome.Passed), captured.Sources, captured.TargetPath)
+            : compiler is not null && cache is null
+                ? (new RunResult(Outcome.Passed), compiler.Sources, null)
+                : await DiscoverSourcesAsync(production, baselineWorkspace.Root, cancellation);
+        if (compiler is not null && result.Outcome == Outcome.Passed)
+        {
+            paths = compiler.Sources;
+            if (paths.FirstOrDefault(path => !Workspace.Contains(baselineWorkspace.Root, path)) is { } external)
+                return new SourceList(new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {external}"),
+                    [], null, false);
+        }
         if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
@@ -320,8 +352,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
             var content = await File.ReadAllTextAsync(InputPath(originalPath), cancellation);
+            if (SourceProjection.IsGenerated(source, content))
+                continue;
+
             originals.Add(originalPath);
-            files.Add(new SourceFile(displayPath, content));
+            files.Add(new SourceFile(displayPath, content,
+                compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation)));
         }
 
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery);
@@ -521,8 +557,40 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         finally
         {
+            File.Delete(compilerInputs);
             await TryStopCompilerAsync();
         }
+    }
+
+    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions);
+
+    // Returns null when the baseline build did not record exactly one production compile.
+    private async Task<ProductionCompile?> ReadCompilerInputsAsync(string project, CancellationToken cancellation)
+    {
+        CompilerInputs[]? compilations;
+        try
+        {
+            using var stream = File.OpenRead(compilerInputs);
+            compilations = await JsonSerializer.DeserializeAsync<CompilerInputs[]>(stream, cancellationToken: cancellation);
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        if (compilations is not [{ Arguments.Length: > 0 } inputs])
+            return null;
+
+        var directory = Path.GetDirectoryName(project)!;
+        var compiler = CSharpCommandLineParser.Default.Parse(inputs.Arguments, directory, null);
+        var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var generated = inputs.GeneratedSources.Select(path => Path.GetFullPath(path, directory)).ToHashSet(comparer);
+        var sources = compiler.SourceFiles
+            .Select(file => file.Path)
+            .Where(path => !generated.Contains(path) && Path.GetExtension(path).Equals(".cs", StringComparison.OrdinalIgnoreCase))
+            .Distinct(comparer)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        return new ProductionCompile(sources, compiler.ParseOptions);
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
@@ -570,13 +638,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
-        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null)
+        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null,
+        string[]? additionalArguments = null)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
             : ["build", testProject, "--nologo", .. server.BuildArguments];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
+        if (additionalArguments is not null)
+            arguments = [.. arguments, .. additionalArguments];
         var environment = server is null ? null : new Dictionary<string, string>
         {
             ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
