@@ -32,143 +32,84 @@ permissions:
   contents: read
 
 jobs:
-  measure:
-    runs-on: ubuntu-24.04
-    timeout-minutes: ${{ (github.ref_name == 'perf/incremental-integrated-baseline' || inputs.workload == 'incremental-switched-integrated-baseline' || github.ref_name == 'perf/incremental-cache-overlap' || inputs.workload == 'incremental-switched-cache-overlap' || github.ref_name == 'perf/incremental-direct-tests' || inputs.workload == 'incremental-switched-direct-tests' || github.ref_name == 'perf/incremental-direct-baseline' || inputs.workload == 'incremental-switched-direct-baseline' || github.ref_name == 'perf/incremental-cache-attribution' || inputs.workload == 'incremental-switched-captured-attribution' || github.ref_name == 'perf/incremental-matched-workers' || inputs.workload == 'incremental-switched-two-workers' || github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
+  platforms:
+    runs-on: ${{ matrix.os }}
+    # GitHub reports longer queue times for macOS ARM64 runners.
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+    defaults:
+      run:
+        shell: bash
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify macOS runner architecture
+        if: runner.os == 'macOS'
+        run: |
+          uname -m
+          sw_vers
+          test "$(uname -m)" = arm64
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 0
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.404
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: Install and verify benchmark tools
+          dotnet-version: 10.0.x
+      - name: Verify macOS .NET SDK architecture
+        if: runner.os == 'macOS'
         run: |
-          test "$(dotnet --version)" = 10.0.404
-          rustc --version
-          cargo --version
-          python3 -B -m unittest discover -s benchmarks -v
-          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
-          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark \
-            --output "$RUNNER_TEMP/feed"
-          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" \
-            --add-source "$RUNNER_TEMP/feed"
-      - name: Run paired benchmark
-        env:
-          WORKLOAD: ${{ inputs.workload || (github.ref_name == 'perf/incremental-integrated-baseline' && 'incremental-switched-integrated-baseline') || (github.ref_name == 'perf/incremental-cache-overlap' && 'incremental-switched-cache-overlap') || (github.ref_name == 'perf/incremental-direct-tests' && 'incremental-switched-direct-tests') || (github.ref_name == 'perf/incremental-direct-baseline' && 'incremental-switched-direct-baseline') || (github.ref_name == 'perf/incremental-cache-attribution' && 'incremental-switched-captured-attribution') || (github.ref_name == 'perf/incremental-matched-workers' && 'incremental-switched-two-workers') || (github.ref_name == 'perf/incremental-replay-before-test' && 'incremental-switched-replay-before-test') || (github.ref_name == 'perf/incremental-memory-profile' && 'incremental-switched-standalone-replay') || (github.ref_name == 'perf/incremental-separate-restore' && 'incremental-switched-separate-restore') || (github.ref_name == 'perf/incremental-compiler-replay' && 'incremental-switched-replay') || (startsWith(github.ref_name, 'perf/incremental-') && github.ref_name != 'perf/incremental-outcome-reuse' && 'incremental-switched-assembly') || (github.ref_name == 'perf/incremental-outcome-reuse' && 'incremental-operators') || 'switched-operators' }}
-          REQUIRE_TARGETS: ${{ inputs.require-targets && '--require-targets' || '' }}
+          info=$(dotnet --info)
+          printf '%s\n' "$info"
+          grep -Eq '^[[:space:]]*RID:[[:space:]]+osx-arm64[[:space:]]*$' <<< "$info"
+      - run: cargo test --locked --manifest-path src/Rmut.Native/Cargo.toml
+      - run: dotnet test tests/Rmut.Engine.Tests --configuration Release
+      - name: Run CLI tests
+        if: runner.os != 'macOS'
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release
+      - name: Run macOS CLI tests in a separate process session
+        if: runner.os == 'macOS'
+        # Keep .NET process-tree cancellation away from the runner's process group.
+        # https://github.com/dotnet/runtime/issues/131944
+        run: >-
+          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed'
+      - name: Run warm test host tests
+        if: runner.os != 'macOS'
+        run: dotnet test tests/Rmut.TestHost.Tests --configuration Release
+      - name: Run macOS warm test host tests in a separate process session
+        if: runner.os == 'macOS'
+        run: >-
+          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
+          dotnet test tests/Rmut.TestHost.Tests --configuration Release
+      - name: Pack and smoke-test the installed tool
         run: |
-          parent="/sys/fs/cgroup/rmut-benchmark-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          report="$RUNNER_TEMP/benchmark-evidence"
-          mkdir -p "$report"
-          exec > >(tee "$report/runner.log") 2>&1
-          set -x
-          uname -a
-          lscpu
-          uptime
-          nproc
-          git rev-parse HEAD
-          cat /sys/fs/cgroup/cgroup.controllers /sys/fs/cgroup/cgroup.subtree_control
-          sudo mkdir "$parent"
-          trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
-          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
-          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
-          sudo mkdir "$parent/harness"
-          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          scenario=()
-          if [[ "$WORKLOAD" == incremental-* ]]; then
-            scenario=(--scenario incremental --incremental-patch benchmarks/incremental/production.patch)
-          fi
-          (
-            # Sibling groups share the delegated parent as their migration boundary.
-            sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            common=(--stryker "$RUNNER_TEMP/stryker/dotnet-stryker" --rmut "$RUNNER_TEMP/rmut/rmut" --cgroup "$parent" --timeout 300)
-            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$WORKLOAD" "${scenario[@]}" \
-              "${common[@]}" --pairs 5 --warmups 1 --output "$report/results" \
-              ${REQUIRE_TARGETS:+"$REQUIRE_TARGETS"}
-            case "$WORKLOAD" in
-              incremental-switched-integrated-baseline) control=incremental-switched-cache-overlap ;;
-              incremental-switched-cache-overlap) control=incremental-switched-direct-tests ;;
-              incremental-switched-direct-tests) control=incremental-switched-direct-baseline ;;
-              incremental-switched-direct-baseline) control=incremental-switched-captured-attribution ;;
-              incremental-switched-captured-attribution) control=incremental-switched-two-workers ;;
-              incremental-switched-two-workers) control=incremental-switched-replay-before-test ;;
-              incremental-switched-standalone-replay|incremental-switched-replay-before-test)
-                control=incremental-switched-separate-restore ;;
-              *) control= ;;
-            esac
-            if [[ -n "$control" ]]; then
-              taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$control" "${scenario[@]}" \
-                "${common[@]}" --pairs 5 --warmups 1 --output "$report/control"
-              if [[ "$WORKLOAD" != incremental-switched-captured-attribution ]]; then
-                for variant in "$control" "$WORKLOAD"; do
-                  taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$variant" "${scenario[@]}" \
-                    "${common[@]}" --memory-profile --output "$report/memory/$variant"
-                done
-              fi
-            fi
-          )
-      - name: Profile switched process tree
-        if: ${{ !cancelled() && inputs.profile && !startsWith(inputs.workload, 'incremental-') }}
-        env:
-          WORKLOAD: ${{ inputs.workload }}
+          dotnet pack src/Rmut.Cli --configuration Release --no-build \
+            -p:PackageVersion=0.0.0-ci --output "$RUNNER_TEMP/rmut-feed"
+          bash scripts/smoke-package.sh "$RUNNER_TEMP/rmut-feed" 0.0.0-ci
+
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Collect production line coverage
         run: |
-          command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_switched.py \
-            "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/profile" "$WORKLOAD"
-      - name: Profile production edit against fresh and clean controls
-        if: ${{ !cancelled() && (github.ref_name == 'perf/incremental-discovery-evaluation' || github.ref_name == 'perf/incremental-compiler-replay' || github.ref_name == 'perf/incremental-separate-restore') }}
-        run: |
-          parent="$RUNNER_TEMP/parent-source"
-          mkdir "$parent"
-          parent_rev=736a3fe
-          workload=incremental-switched-assembly
-          if [[ "$GITHUB_REF_NAME" == perf/incremental-compiler-replay ]]; then
-            # This parent already supports private-server-replay and only lacks captured discovery.
-            parent_rev=e2ec63f
-            workload=incremental-switched-replay
-          elif [[ "$GITHUB_REF_NAME" == perf/incremental-separate-restore ]]; then
-            parent_rev=90562f3
-            workload=incremental-switched-separate-restore
-          fi
-          git archive "$parent_rev" | tar -x -C "$parent"
-          dotnet pack "$parent/src/Rmut.Cli" --configuration Release -p:PackageVersion=0.0.2-benchmark \
-            --output "$RUNNER_TEMP/parent-feed"
-          dotnet tool install Rmut --version 0.0.2-benchmark --tool-path "$RUNNER_TEMP/parent-rmut" \
-            --add-source "$RUNNER_TEMP/parent-feed"
-          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          taskset --cpu-list "$affinity" python3 -B benchmarks/profile_incremental.py \
-            "$RUNNER_TEMP/parent-rmut/rmut" "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/benchmark-evidence/incremental-profile" \
-            --workload "$workload"
-      - name: Save benchmark evidence
+          dotnet test tests/Rmut.Engine.Tests --configuration Release --collect 'XPlat Code Coverage' \
+            --results-directory "$RUNNER_TEMP/coverage/engine"
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' \
+            --results-directory "$RUNNER_TEMP/coverage/cli"
+      - name: Require the production coverage floors
+        shell: bash
+        run: python3 scripts/check-coverage.py "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: paired-benchmark
-          if-no-files-found: warn
-          path: |
-            ${{ runner.temp }}/benchmark-evidence/runner.log
-            ${{ runner.temp }}/benchmark-evidence/results/*.json
-            ${{ runner.temp }}/benchmark-evidence/results/*.log
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/pair.json
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/*.log
-            ${{ runner.temp }}/benchmark-evidence/control/**/*.json
-            ${{ runner.temp }}/benchmark-evidence/control/**/*.log
-            ${{ runner.temp }}/benchmark-evidence/memory/**/*.jsonl
-            ${{ runner.temp }}/benchmark-evidence/memory/**/*.json
-            ${{ runner.temp }}/benchmark-evidence/memory/**/*.log
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/*.json
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/stryker/reports/*.json
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/seed/*
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/fresh/*.log
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/*/fresh/*.json
-            ${{ runner.temp }}/benchmark-evidence/results/pair-*/stryker/fresh/reports/*.json
-            ${{ runner.temp }}/benchmark-evidence/incremental-profile/**/*.json
-            ${{ runner.temp }}/benchmark-evidence/incremental-profile/**/*.jsonl
-            ${{ runner.temp }}/benchmark-evidence/incremental-profile/**/*.log
-            ${{ runner.temp }}/benchmark-evidence/profile/*.log
-            ${{ runner.temp }}/benchmark-evidence/profile/*.json*
+          name: dotnet-coverage
+          path: ${{ runner.temp }}/coverage/**/coverage.cobertura.xml
+          retention-days: 14
