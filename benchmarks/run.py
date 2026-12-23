@@ -193,7 +193,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch", "--switched-test-host", "--switched-build"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -549,6 +549,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 reused_ids = hits if args.scenario == "incremental" else []
                 if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
+                if spec.get("require_warm_host"):
+                    warm_ids = re.findall(r"^Warm execution ([a-fA-F0-9]{64})$", (directory / "tool.log").read_text(), re.M)
+                    result["warm_mutants"] = len(warm_ids)
+                    if sorted(warm_ids) != sorted(switched_ids):
+                        raise ValueError("Rmut did not run every switched mutant in the warm host")
                 if "mutation_file" in spec and log.count("Switched build ready.") != int(bool(switched_ids)):
                     raise ValueError("Expected one shared mutant build for scoped switched execution")
                 if spec.get("require_msbuild_project_switch") and log.count(
