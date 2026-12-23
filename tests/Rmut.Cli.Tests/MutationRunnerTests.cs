@@ -426,7 +426,7 @@ public sealed class MutationRunnerTests
         RunReport report;
         string[] processes = [];
         if (OperatingSystem.IsWindows())
-            report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+            report = await fixture.RunDirectAsync(log.Add);
         else
         {
             // Records the arguments and the setting of every process that Rmut starts through the SDK host.
@@ -438,7 +438,7 @@ public sealed class MutationRunnerTests
                 $"printf '%s|%s\\n' \"${ThreadsVariable}\" \"$*\" >> '{processLog}'\nexec '{host}' \"$@\"\n");
             File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
             using (new EnvironmentVariable("DOTNET_HOST_PATH", wrapper))
-                report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+                report = await fixture.RunDirectAsync(log.Add);
             processes = File.ReadAllLines(processLog);
         }
 
@@ -447,7 +447,7 @@ public sealed class MutationRunnerTests
         var minimum = Environment.ProcessorCount + 1;
         var setting = DirectBaselineSupported ? minimum.ToString("X") : "";
         var hosts = File.ReadAllLines(record);
-        Assert.EndsWith("|" + setting, hosts[0]);
+        Assert.True(hosts[0].EndsWith("|" + setting, StringComparison.Ordinal), hosts[0] + '\n' + string.Join('\n', log));
         Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
         Assert.Contains(DirectBaselineSupported ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
         // No process inherits the setting, and only one command line passes it on to a test process.
@@ -467,11 +467,11 @@ public sealed class MutationRunnerTests
         var fresh = await fixture.RunNativeAsync();
         File.Delete(record);
         var log = new List<string>();
-        var report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+        var report = await fixture.RunDirectAsync(log.Add);
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
-        Assert.Equal(DirectBaselineSupported ? 1 : 0, log.Count(line => line == StartedOver));
+        Assert.True(log.Count(line => line == StartedOver) == (DirectBaselineSupported ? 1 : 0), string.Join('\n', log));
         var baselines = File.ReadAllLines(record).Where(line => !line.StartsWith(WarmHost, StringComparison.Ordinal)).ToArray();
         if (DirectBaselineSupported)
         {
@@ -489,12 +489,12 @@ public sealed class MutationRunnerTests
             $"Assert.Fail(\"threads:\" + System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\") + \";\"); Calculator.Tested();",
             replayable: true, audited: true);
         var log = new List<string>();
-        var report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+        var report = await fixture.RunDirectAsync(log.Add);
 
         Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
         Assert.Contains("threads:;", report.Baseline.Details);
         Assert.Empty(report.Mutants);
-        Assert.Equal(DirectBaselineSupported ? 1 : 0, log.Count(line => line == StartedOver));
+        Assert.True(log.Count(line => line == StartedOver) == (DirectBaselineSupported ? 1 : 0), string.Join('\n', log));
     }
 
     [Fact]
@@ -506,7 +506,7 @@ public sealed class MutationRunnerTests
         var log = new List<string>();
         RunReport report;
         using (new EnvironmentVariable(ThreadsVariable, "1F"))
-            report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+            report = await fixture.RunDirectAsync(log.Add);
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.All(File.ReadAllLines(record), line => Assert.EndsWith("|1F", line));
@@ -720,6 +720,25 @@ public sealed class MutationRunnerTests
                 ExtraBaselineThread = extraThread
             }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
 
+        /// <summary>Runs with the extra baseline thread, outside the test session that surrounds these tests.</summary>
+        public async Task<RunReport> RunDirectAsync(Action<string> log)
+        {
+            // The surrounding `dotnet test` sets these, and the direct baseline refuses to run when it finds them.
+            var ambient = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(name => name.StartsWith("VSTEST", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("TESTINGPLATFORM", StringComparison.OrdinalIgnoreCase))
+                .Select(name => new EnvironmentVariable(name, null)).ToArray();
+            try
+            {
+                return await RunWarmAsync(log, split: true, extraThread: true);
+            }
+            finally
+            {
+                foreach (var variable in ambient)
+                    variable.Dispose();
+            }
+        }
+
         public void DateSources(DateTime time)
         {
             foreach (var file in root.GetFiles("*.cs", SearchOption.AllDirectories))
@@ -741,7 +760,7 @@ public sealed class MutationRunnerTests
         private readonly string name;
         private readonly string? previous;
 
-        public EnvironmentVariable(string name, string value)
+        public EnvironmentVariable(string name, string? value)
         {
             this.name = name;
             previous = Environment.GetEnvironmentVariable(name);
