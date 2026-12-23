@@ -318,6 +318,51 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, false, true)]
+    public async Task CompilerReplayReportsKillsAndSurvivorsInEveryOrder(bool separateRestore, bool standalone, bool beforeBaseline)
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", ReplayableSource, replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunReplayAsync(log.Add, separateRestore, standalone, beforeBaseline);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal([Outcome.Killed, Outcome.Survived], report.Mutants.Select(mutant => mutant.Outcome));
+        AssertLogged(log, "Switched compiler replay used.");
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task ReplayBeforeAFailingBaselineReportsNoMutants()
+    {
+        using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());", ReplayableSource, replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunReplayAsync(log.Add, separateRestore: true, standalone: false, beforeBaseline: true);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+        // Otherwise the baseline would have run first and this would prove nothing about its order.
+        AssertLogged(log, "Shared compiler replay completed before baseline tests.");
+        fixture.AssertInputsUnchanged();
+    }
+
+    private const string ReplayableSource = """
+        public static class Calculator
+        {
+            public static int Tested() => 3 + 2;
+            public static int Untested() => 3 + 2;
+        }
+        """;
+
+    // Other systems may fall back to a normal build. The outcomes must be the same there.
+    private static void AssertLogged(List<string> log, string line)
+    {
+        if (OperatingSystem.IsLinux())
+            Assert.True(log.Contains(line), string.Join('\n', log));
+    }
+
     [Fact]
     public async Task UnsupportedConditionalCompilationDoesNotProduceFalseSurvivors()
     {
@@ -397,7 +442,7 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source)
+        public Fixture(string assertion, string source = Source, bool replayable = false)
         {
             inputs = new()
             {
@@ -435,6 +480,17 @@ public sealed class MutationRunnerTests
                     """
             };
 
+            if (replayable)
+            {
+                // Compiler replay accepts only projects that carry their own settings.
+                inputs.Remove("Directory.Build.props");
+                const string framework = "<TargetFramework>net10.0</TargetFramework>";
+                inputs["prod/Calculator.csproj"] =
+                    $"""<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup>{framework}</PropertyGroup></Project>""";
+                inputs["test/Calculator.Tests.csproj"] =
+                    inputs["test/Calculator.Tests.csproj"].Replace("<PropertyGroup>", "<PropertyGroup>" + framework);
+            }
+
             foreach (var (relative, content) in inputs)
             {
                 var path = Path.Combine(root.FullName, relative);
@@ -456,6 +512,17 @@ public sealed class MutationRunnerTests
                 { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
+
+        public Task<RunReport> RunReplayAsync(Action<string> log, bool separateRestore, bool standalone, bool beforeBaseline) =>
+            NativeRunner.RunAsync(options with
+            {
+                Switched = true,
+                SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+                ReplayCompiler = true,
+                SeparateRestore = separateRestore,
+                StandaloneReplay = standalone,
+                ReplayBeforeBaselineTest = beforeBaseline
+            }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
 
         public void AssertInputsUnchanged()
         {
