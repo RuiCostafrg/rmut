@@ -45,8 +45,8 @@ jobs:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: CLI tests
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal'
+      - name: New tests
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'Name~Warm|Name~SplitBuild'
       - name: The order tests must fail when the warm control starts too early
         run: |
           python3 - <<'P'
@@ -59,3 +59,6 @@ jobs:
             if dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "Name=$t" > "$t.log" 2>&1; then echo "SABOTAGE NOT DETECTED $t"; exit 1; fi
             grep -E 'error CS|Assert\.|Failed!|Expected|Actual' "$t.log" | head -8
           done
+          git checkout -- src
+      - name: CLI tests
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal'
