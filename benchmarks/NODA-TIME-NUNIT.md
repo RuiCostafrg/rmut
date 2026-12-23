@@ -27,7 +27,7 @@ The private-compiler trial compares the same baseline-reuse path with standalone
 The first-build trial adds `--switched-original-build without-analyzers`. It is off by default and needs `--switched-project-build reuse-baseline`. It cannot be combined with `--project-build-artifacts`. The option changes only the build of the original projects: Rmut passes `-p:RunAnalyzers=false` and `-maxcpucount:1`. The instrumented build and every fresh build keep their normal command, with analyzers and the normal node count.
 
 The SDK marks a build without analyzers with `*.BuildWithSkipAnalyzers` files, so that the next build with analyzers compiles every project again. That costs more than the option saves. Rmut deletes these files from its private copy after the original build. The instrumented build then compiles, with analyzers, only the project whose source changed. The other projects never run analyzers in that run, unless a mutant needs a fresh build.
- Rmut writes one log line when it applies the option.
+Rmut writes one log line when it applies the option.
 
 Know these two things before you use it:
 
