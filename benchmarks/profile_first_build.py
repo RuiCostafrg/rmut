@@ -1,7 +1,7 @@
 """Diagnostic: what is resident at the memory peak when the private compiler builds the original projects.
 
 Usage: profile_first_build.py CHECKOUT RMUT CGROUP_PARENT OUTPUT. No timing result comes from this script."""
-import json, os, shlex, shutil, statistics, sys
+import hashlib, json, os, shlex, shutil, statistics, sys
 from pathlib import Path
 import run
 
@@ -34,29 +34,37 @@ def report(name, log):
               ", ".join(f"{label(p['command'])} {(p['pss_kib'] or 0)/1024:.0f}" for p in sorted(s["processes"], key=lambda p: -(p["pss_kib"] or 0)) if (p["pss_kib"] or 0) > 5000))
 
 
-# The whole run, sampled.
-for turn in range(2):
-    fresh(); folder = output / f"run-{turn}"; folder.mkdir()
-    result = run.execute([rmut, "run", "--project", spec["project"], "--test-project", spec["test_project"], *spec["rmut_args"]],
-                         work, folder / "tool.log", 300, parent, profile=True)
-report("whole run (b)", folder / "tool.log")
-
 # The first build alone. Environment settings reach the compiler server because MSBuild starts it.
 server = ["-nodeReuse:false", "-p:UseSharedCompilation=true", "-p:SharedCompilationId=rmutprofile", "-p:RunAnalyzers=false", "-maxcpucount:1"]
-variants = {"b": {}, "workstation-gc": {"DOTNET_gcServer": "0"}, "no-pgo": {"DOTNET_TieredPGO": "0"},
-            "workstation-gc-no-pgo": {"DOTNET_gcServer": "0", "DOTNET_TieredPGO": "0"},
-            "standalone": None}
-rows = {name: [] for name in variants}
-for turn in range(3):
+targets = output / "stop.targets"
+stop = f"dotnet exec {sdk}/Roslyn/bincore/VBCSCompiler.dll -pipename:rmutprofile -shutdown"
+# Stops the server after the compile of a project with many source files. MSBuild starts a new one for the next project.
+targets.write_text(f"""<Project><Target Name="RmutStopCompiler" AfterTargets="CoreCompile" Condition="'$(RmutStopAbove)' != ''">
+  <ItemGroup><RmutSource Include="@(Compile)" /></ItemGroup>
+  <PropertyGroup><RmutSources>@(RmutSource-&gt;Count())</RmutSources></PropertyGroup>
+  <Message Importance="high" Text="RMUT $(MSBuildProjectName) $(RmutSources)" />
+  <Exec Command="{stop}" Condition="$(RmutSources) &gt; $(RmutStopAbove)" />
+</Target></Project>""")
+hook = [f"-p:CustomAfterMicrosoftCommonTargets={targets}"]
+variants = {"b": [], "hook-only": [*hook, "-p:RmutStopAbove=1000000"], "stop-after-large": [*hook, "-p:RmutStopAbove=100"],
+            "stop-after-each": [*hook, "-p:RmutStopAbove=0"], "standalone": None}
+rows, reference = {name: [] for name in variants}, None
+for turn in range(4):
     for name in list(variants)[turn:] + list(variants)[:turn]:
         fresh(); folder = output / f"{name}-{turn}"; folder.mkdir()
-        options = server if variants[name] is not None else ["--disable-build-servers", "-p:RunAnalyzers=false", "-maxcpucount:1"]
-        command = shlex.join(["env", *(f"{k}={v}" for k, v in (variants[name] or {}).items()), "dotnet", "build", str(work / spec["test_project"]), "--framework", "net10.0", "--nologo", *options])
-        script = command + "; code=$?" + (f"; dotnet exec {sdk}/Roslyn/bincore/VBCSCompiler.dll -pipename:rmutprofile -shutdown" if variants[name] is not None else "") + "; exit $code"
-        result = run.execute(["bash", "-c", script], work, folder / "tool.log", 300, parent, profile=turn == 2)
+        options = server + variants[name] if variants[name] is not None else ["--disable-build-servers", "-p:RunAnalyzers=false", "-maxcpucount:1"]
+        command = shlex.join(["dotnet", "build", str(work / spec["test_project"]), "--framework", "net10.0", "--nologo", *options])
+        script = command + "; code=$?" + (f"; {stop}" if variants[name] is not None else "") + "; exit $code"
+        result = run.execute(["bash", "-c", script], work, folder / "tool.log", 300, parent, profile=turn == 3)
         assert result["exit_code"] == 0, (folder / "tool.log").read_text()[-2000:]
-        rows[name].append(result)
-        if turn == 2: report(name, folder / "tool.log")
+        files = (work / spec["test_project"]).parent / "bin"
+        digests = {str(p.relative_to(files)): hashlib.sha256(p.read_bytes()).hexdigest() for p in files.rglob("*") if p.is_file()}
+        reference = reference or digests
+        assert digests == reference, f"{name} changed the test output"
+        if turn < 3: rows[name].append(result)
+        else: report(name, folder / "tool.log")
+        if turn == 3: print("RESULT", name, [l.strip() for l in (folder / "tool.log").read_text().splitlines() if "RMUT " in l])
+print("RESULT all variants wrote the same", len(reference), "test output files")
 for name, found in rows.items():
     print(f"RESULT {name}: MiB", [round(r["peak_memory_bytes"] / 2**20) for r in found], "seconds", [round(r["elapsed_seconds"], 1) for r in found], "cpu", [round(r["cpu_seconds"], 1) for r in found])
 shutil.rmtree(work)
