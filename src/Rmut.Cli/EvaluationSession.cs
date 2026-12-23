@@ -50,6 +50,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool splitBuild;
     private bool finishPending;
     public bool SplitBuildMismatch { get; private set; }
+    private readonly bool extraBaselineThread;
+    public bool BaselineNeedsDefaultThreads { get; private set; }
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
@@ -87,6 +89,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         splitBuild = options.SplitBuild;
         if (splitBuild)
             execution += ":split";
+        extraBaselineThread = options.ExtraBaselineThread;
+        if (extraBaselineThread)
+            execution += ":extra-baseline-thread";
         useWarmHost = options.WarmTestHost;
         if (useWarmHost)
             execution += ":warm";
@@ -247,8 +252,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
+        var threads = extraBaselineThread ? plan?.ExtraThreadMinimum() : null;
+        if (extraBaselineThread)
+            log?.Invoke(threads is null
+                ? "Baseline thread pool minimum unchanged."
+                : $"Baseline thread pool minimum: {threads}");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: threads);
+        BaselineNeedsDefaultThreads = threads is not null && result.Outcome != Outcome.Passed;
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -769,7 +780,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
+        int? minimumThreads = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -781,6 +793,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+        if (minimumThreads is { } minimum)
+            arguments = [.. arguments, $"--environment:{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}"];
         if (selection is { } selector)
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]

@@ -36,6 +36,16 @@ same suite as running the project. Projects that configure runsettings, filters,
 adapters, or test targets through MSBuild should use project-based execution.
 The original baseline and fresh fallback still run through the test project.
 
+With `--switched-baseline direct`, `--switched-baseline-threads extra` starts the original
+baseline test with one more thread pool thread than the CPUs it may use. Without it, the
+xUnit adapter can block every pool thread, and the test then waits about 0.8 seconds
+for .NET to add another. The setting is off by default. It
+reaches only that baseline test process, and Rmut leaves your own thread pool settings
+alone. If the baseline does not pass with it, Rmut starts over without it and reports
+that second result. One risk remains: a test that fails only when the pool is
+short of threads can pass, so Rmut would miss that failure. Tests can also see the
+`DOTNET_ThreadPool_ForceMinWorkerThreads` variable.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 Use `--execution switched --switched-test-assembly RELATIVE_DLL --switched-workers 2 --switched-tests-isolated true` only when concurrent test

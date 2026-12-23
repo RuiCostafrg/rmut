@@ -408,6 +408,141 @@ public sealed class MutationRunnerTests
         Assert.Empty(report.Mutants);
     }
 
+    private const string ThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
+
+    // The guarded direct baseline exists only here. Elsewhere the option must change nothing.
+    private static bool DirectBaselineSupported =>
+        OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+
+    [Fact]
+    public async Task ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true, audited: true);
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var log = new List<string>();
+        RunReport report;
+        string[] processes = [];
+        if (OperatingSystem.IsWindows())
+            report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+        else
+        {
+            // Records the arguments and the setting of every process that Rmut starts through the SDK host.
+            var processLog = Path.Combine(runs.Directory.FullName, "processes.txt");
+            var wrapper = Path.Combine(runs.Directory.FullName, "dotnet");
+            var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+                Path.GetFullPath("../../../dotnet", RuntimeEnvironment.GetRuntimeDirectory());
+            File.WriteAllText(wrapper, "#!/bin/sh\n" +
+                $"printf '%s|%s\\n' \"${ThreadsVariable}\" \"$*\" >> '{processLog}'\nexec '{host}' \"$@\"\n");
+            File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            using (new EnvironmentVariable("DOTNET_HOST_PATH", wrapper))
+                report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+            processes = File.ReadAllLines(processLog);
+        }
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        var minimum = Environment.ProcessorCount + 1;
+        var setting = DirectBaselineSupported ? minimum.ToString("X") : "";
+        var hosts = File.ReadAllLines(record);
+        Assert.EndsWith("|" + setting, hosts[0]);
+        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
+        Assert.Contains(DirectBaselineSupported ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
+        // No process inherits the setting, and only one command line passes it on to a test process.
+        Assert.All(processes, line => Assert.StartsWith("|", line));
+        Assert.Equal(DirectBaselineSupported ? 1 : 0, processes.Count(line => line.Contains(ThreadsVariable, StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task BaselineThatFailsWithAnExtraThreadIsRepeatedWithoutIt()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) +
+            $"Assert.Null(System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\")); Assert.Equal(5, Calculator.Tested());",
+            replayable: true, audited: true);
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        Assert.Equal(DirectBaselineSupported ? 1 : 0, log.Count(line => line == StartedOver));
+        var baselines = File.ReadAllLines(record).Where(line => !line.StartsWith(WarmHost, StringComparison.Ordinal)).ToArray();
+        if (DirectBaselineSupported)
+        {
+            Assert.EndsWith($"|{Environment.ProcessorCount + 1:X}", baselines[0]);
+            baselines = baselines[1..];
+        }
+        Assert.EndsWith("|", Assert.Single(baselines));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task BaselineThatAlwaysFailsIsReportedFromTheRunWithoutTheExtraThread()
+    {
+        using var fixture = new Fixture(
+            $"Assert.Fail(\"threads:\" + System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\") + \";\"); Calculator.Tested();",
+            replayable: true, audited: true);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Contains("threads:;", report.Baseline.Details);
+        Assert.Empty(report.Mutants);
+        Assert.Equal(DirectBaselineSupported ? 1 : 0, log.Count(line => line == StartedOver));
+    }
+
+    [Fact]
+    public async Task ExtraBaselineThreadLeavesTheUsersOwnSettingAlone()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true, audited: true);
+        var log = new List<string>();
+        RunReport report;
+        using (new EnvironmentVariable(ThreadsVariable, "1F"))
+            report = await fixture.RunWarmAsync(log.Add, split: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith("|1F", line));
+        Assert.Contains("Baseline thread pool minimum unchanged.", log);
+    }
+
+    [Theory]
+    [InlineData("direct", "extra", true)]
+    [InlineData("direct-all", "extra", true)]
+    [InlineData("direct", "default", false)]
+    [InlineData("direct", null, false)]
+    public void ExtraBaselineThreadIsOffUnlessRequested(string baseline, string? threads, bool expected)
+    {
+        Assert.True(RunOptions.TryParse(ThreadArguments(baseline, threads), out var options));
+        Assert.Equal(expected, options.ExtraBaselineThread);
+    }
+
+    [Theory]
+    [InlineData("project", "extra")]
+    [InlineData("direct", "3")]
+    public void ExtraBaselineThreadNeedsTheDirectBaseline(string baseline, string threads) =>
+        Assert.False(RunOptions.TryParse(ThreadArguments(baseline, threads), out _));
+
+    private static string[] ThreadArguments(string baseline, string? threads) =>
+        ["run", "--project", "a.csproj", "--test-project", "b.csproj", "--execution", "switched",
+            "--switched-test-assembly", "bin/b.dll", "--switched-compiler", "private-server-replay",
+            "--switched-baseline", baseline, .. threads is null ? Array.Empty<string>() : ["--switched-baseline-threads", threads]];
+
+    private const string StartedOver =
+        "The baseline did not pass with an extra thread. Starting over with the default thread pool.";
+
+    private static string RecordThreads(string path) =>
+        $"System.IO.File.AppendAllText({System.Text.Json.JsonSerializer.Serialize(path)}, " +
+        "System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name + \"|\" + " +
+        $"System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\") + \"\\n\"); ";
+
     private const string WarmHost = "rmut-testhost";
 
     private static string RecordHost(string path) =>
@@ -493,7 +628,7 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source, bool replayable = false)
+        public Fixture(string assertion, string source = Source, bool replayable = false, bool audited = false)
         {
             inputs = new()
             {
@@ -542,6 +677,13 @@ public sealed class MutationRunnerTests
                     inputs["test/Calculator.Tests.csproj"].Replace("<PropertyGroup>", "<PropertyGroup>" + framework);
             }
 
+            if (audited)
+            {
+                // The direct baseline accepts only these versions.
+                inputs["test/Calculator.Tests.csproj"] = inputs["test/Calculator.Tests.csproj"]
+                    .Replace("17.14.1", "18.12.0").Replace("3.1.4", "3.1.5");
+            }
+
             foreach (var (relative, content) in inputs)
             {
                 var path = Path.Combine(root.FullName, relative);
@@ -564,7 +706,7 @@ public sealed class MutationRunnerTests
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 
-        public Task<RunReport> RunWarmAsync(Action<string> log, bool split = false) =>
+        public Task<RunReport> RunWarmAsync(Action<string> log, bool split = false, bool extraThread = false) =>
             NativeRunner.RunAsync(options with
             {
                 Switched = true,
@@ -574,7 +716,8 @@ public sealed class MutationRunnerTests
                 ReplayBeforeBaselineTest = true,
                 DirectBaseline = true,
                 WarmTestHost = true,
-                SplitBuild = split
+                SplitBuild = split,
+                ExtraBaselineThread = extraThread
             }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
 
         public void DateSources(DateTime time)
@@ -591,6 +734,21 @@ public sealed class MutationRunnerTests
         }
 
         public void Dispose() => root.Delete(recursive: true);
+    }
+
+    private sealed class EnvironmentVariable : IDisposable
+    {
+        private readonly string name;
+        private readonly string? previous;
+
+        public EnvironmentVariable(string name, string value)
+        {
+            this.name = name;
+            previous = Environment.GetEnvironmentVariable(name);
+            Environment.SetEnvironmentVariable(name, value);
+        }
+
+        public void Dispose() => Environment.SetEnvironmentVariable(name, previous);
     }
 
     private sealed class TemporaryDirectory : IDisposable

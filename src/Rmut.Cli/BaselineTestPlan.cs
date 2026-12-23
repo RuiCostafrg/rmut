@@ -96,6 +96,31 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
         }
     }
 
+    public const string MinimumThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
+
+    /// <summary>
+    /// The thread pool minimum that keeps the xUnit adapter from stalling the test process, or null when the user
+    /// already configured the pool. By default the pool starts one thread for each CPU and adds more only after a
+    /// delay. The adapter and VSTest can block that many threads while they wait for work queued on the same pool.
+    /// </summary>
+    public int? ExtraThreadMinimum()
+    {
+        foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
+        {
+            var name = (string)entry.Key;
+            if (name.StartsWith("DOTNET_ThreadPool_", StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("COMPlus_ThreadPool_", StringComparison.OrdinalIgnoreCase))
+                return null;
+        }
+
+        var settings = File.ReadAllText(Path.ChangeExtension(Assembly, ".runtimeconfig.json"));
+        if (settings.Contains("System.Threading.ThreadPool.", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        // This respects the CPU affinity and quota that the test process will inherit.
+        return System.Environment.ProcessorCount + 1;
+    }
+
     private static string? FindAmbientTestOverride()
     {
         foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
