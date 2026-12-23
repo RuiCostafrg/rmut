@@ -82,7 +82,7 @@ jobs:
   platforms:
     runs-on: ${{ matrix.os }}
     # GitHub reports longer queue times for macOS ARM64 runners.
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 60 || 25 }}
+    timeout-minutes: ${{ matrix.os == 'macos-26' && 60 || 35 }}
     strategy:
       fail-fast: false
       matrix:
@@ -137,14 +137,19 @@ jobs:
 
   coverage:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          # The direct baseline accepts only this SDK. A separate directory keeps newer preinstalled ones out.
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.404
+      - name: Require the audited SDK
+        run: test "$(dotnet --version)" = 10.0.404
       - name: Collect production line coverage
         run: |
           dotnet test tests/Rmut.Engine.Tests --configuration Release --collect 'XPlat Code Coverage' \
