@@ -331,14 +331,14 @@ public sealed class MutationRunnerTests
 
         Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
-        // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
-        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
-        Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
-            log.Where(line => line.StartsWith("Warm execution ", StringComparison.Ordinal)));
         // One baseline run by VSTest, then the warm control and one warm run for each switched mutant.
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
         Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Warm execution ", StringComparison.Ordinal)));
         fixture.AssertInputsUnchanged();
     }
 
