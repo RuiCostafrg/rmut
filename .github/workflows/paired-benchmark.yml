@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [new, others, sabotage]
+        part: [new, sabotage]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -61,10 +61,11 @@ jobs:
       - name: Broken versions must fail the new tests
         if: matrix.part == 'sabotage'
         run: |
+          bad=0
           check() {
-            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; exit 1; }
-            grep -qE 'Failed: +1,' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; exit 1; }
-            echo "DETECTED $1"; git checkout -- src
+            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; bad=1; }
+            grep -qE 'Failed: +1,' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
+            echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
           }
           python3 - <<'P'
           p = 'src/Rmut.Cli/BaselineTestPlan.cs'; s = open(p).read()
@@ -78,30 +79,4 @@ jobs:
           sed -i 's/if (session.BaselineNeedsDefaultThreads)/if (false)/' src/Rmut.Cli/NativeRunner.cs
           git diff --quiet && exit 1
           check rerun BaselineThatFailsWithAnExtraThreadIsRepeatedWithoutIt
-  stryker:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        copy: [1, 2, 3, 4, 5, 6]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.404
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: Stryker test process
-        run: |
-          command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
-          lscpu | grep 'Model name'
-          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
-          python3 -B benchmarks/stryker_wait.py "$RUNNER_TEMP/wait" "$RUNNER_TEMP/stryker/dotnet-stryker"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: stryker-${{ matrix.copy }}
-          path: ${{ runner.temp }}/wait
+          exit $bad
