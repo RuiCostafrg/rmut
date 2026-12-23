@@ -360,6 +360,21 @@ public sealed class MutationRunnerTests
     }
 
     [Fact]
+    public async Task ProjectsWithoutMutantsAreNotBuiltAgainForAnalyzers()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("test/.editorconfig", FailingRule);
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: false, log.Add);
+
+        // Compiling the test project again, with analyzers, would have failed this build.
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Contains(report.Mutants, mutant => mutant.Outcome == Outcome.Killed);
+    }
+
+    [Fact]
     public async Task SkippingOriginalAnalyzersKeepsOutcomes()
     {
         using var outside = OutsideTheTestBuild();

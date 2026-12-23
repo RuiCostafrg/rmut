@@ -333,7 +333,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             reason = OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject);
             LogProfilePhase("Original build package check", started);
             if (reason is null)
+            {
+                // The SDK leaves these files so that the next build with analyzers compiles every project again.
+                // Without them, that build compiles, with analyzers, only the project whose source changed.
+                foreach (var marker in Directory.GetFiles(baselineWorkspace.Root, "*.BuildWithSkipAnalyzers", SearchOption.AllDirectories))
+                    File.Delete(marker);
                 return build;
+            }
         }
         else
             reason = "The build without analyzers failed.";
