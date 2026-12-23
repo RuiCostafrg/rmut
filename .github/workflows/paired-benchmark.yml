@@ -35,12 +35,6 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        scenario: [clean, incremental, incremental-artifacts]
-    env:
-      SCENARIO: ${{ matrix.scenario }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -63,45 +57,24 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" fetch --quiet --depth=1 \
             "$(jq -r '."nodatime-tokens".repository' benchmarks/nodatime-warm.json)" \
             "$(jq -r '."nodatime-tokens".revision' benchmarks/nodatime-warm.json)"
-      - name: Check parity and measure installed tools
+      - name: Break down the first build
         run: |
-          report="$RUNNER_TEMP/nodatime-evidence"
-          mkdir -p "$report"
-          exec > >(tee "$report/runner.log") 2>&1
+          parent="/sys/fs/cgroup/rmut-first-$GITHUB_RUN_ID"
           lscpu | grep 'Model name'
-          git rev-parse HEAD
-          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
-          manifest=benchmarks/nodatime-warm.json
-          workload=nodatime-tokens
-          edit=()
-          if [[ "$SCENARIO" != clean ]]; then
-            workload=incremental-nodatime-tokens
-            edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-tokens-production.patch)
-          fi
-          if [[ "$SCENARIO" == incremental-artifacts ]]; then manifest=benchmarks/nodatime-warm-artifacts.json; fi
-          common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
-            --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
-            --rmut "$RUNNER_TEMP/rmut/rmut")
-          RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
-            "${common[@]}" "${edit[@]}" --output "$report/parity"
-          parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
           trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
           echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
           sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
           sudo mkdir "$parent/harness"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
-              "${common[@]}" "${edit[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/first_build.py "$RUNNER_TEMP/first" "$RUNNER_TEMP/upstream" "$parent"
           )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: noda-${{ matrix.scenario }}
+          name: first-build
           path: |
-            ${{ runner.temp }}/nodatime-evidence/**/*.json
-            ${{ runner.temp }}/nodatime-evidence/**/*.log
-            !${{ runner.temp }}/nodatime-evidence/**/source/**
-            !${{ runner.temp }}/nodatime-evidence/**/input/**
-            !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
+            ${{ runner.temp }}/first/*.log
+            ${{ runner.temp }}/first/*.json
