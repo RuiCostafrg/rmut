@@ -150,6 +150,31 @@ The saving is smaller than the first column, because replay adds two compiler ru
 and the logger has a cost. In the Noda Time clean run the first build takes about
 12 s, and this design does not make it faster.
 
+## Results of the measuring steps
+
+One run for each project, with one instrumented source each
+([run 51392042536](https://github.com/RuiCostafrg/rmut/actions/runs/51392042536)).
+Rmut used no replay result.
+
+| | Noda Time | FluentValidation |
+|---|---|---|
+| Strict rule | refuses: `InheritDocTask` in `NodaTime.csproj`, and nothing else | accepts |
+| Refined rule (open proposal) | accepts | accepts |
+| Functions that read files, the environment, the registry or the clock, in imported files | none | none |
+| Test output files | 157 | 94 |
+| Files that differ between full builds of S0 and S1 | the production assembly and its symbols | the production assembly, which contains its symbols |
+| Replay of S0 and of S1 against the full builds | identical | identical |
+| Steps that ran for only one of S0 and S1 | none | none |
+| Median build time added by the logger | none measurable | 0.1 s of 7.9 s |
+| One replayed compile | 1.4 s | 1.7 s |
+
+An earlier run on a slower machine showed 1.8 s of logger cost for Noda Time, with
+a similar spread between its own builds. The cost needs more builds to be exact.
+
+The acceptance measurement holds for both projects. It covers one edit in each
+project, so it does not prove the rule for other edits. The refined rule still has
+the hole described above.
+
 ## Order of work
 
 1. Approved. Measure only: run the logger on Noda Time and FluentValidation, and list the steps
