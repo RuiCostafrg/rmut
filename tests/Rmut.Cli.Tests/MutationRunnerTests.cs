@@ -467,8 +467,25 @@ public sealed class MutationRunnerTests
     private const string ThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
 
     // The guarded direct baseline exists only here. Elsewhere the option must change nothing.
-    private static bool DirectBaselineSupported =>
-        OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64;
+    // The coverage job in ci.yml installs the audited SDK, and the platform jobs use the newest one.
+    private static readonly bool DirectBaselineSupported =
+        OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
+        SdkVersion() == BaselineTestPlan.AuditedSdk;
+
+    private static string SdkVersion()
+    {
+        var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+            Path.GetFullPath("../../../dotnet", RuntimeEnvironment.GetRuntimeDirectory());
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(host, "--version")
+        {
+            // The fixtures are built below this directory, so both find the same SDK.
+            WorkingDirectory = Path.GetTempPath(),
+            RedirectStandardOutput = true
+        })!;
+        var version = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return version;
+    }
 
     [Fact]
     public async Task ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest()
