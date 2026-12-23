@@ -23,6 +23,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool includeRelationalReversals;
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
+    private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private string? productionTargetPath;
@@ -131,6 +132,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         useProjectCompilerServer = options.UseProjectCompilerServer;
         if (useProjectCompilerServer)
             execution += ":private-project-compiler";
+        skipOriginalAnalyzers = options.SkipOriginalAnalyzers;
+        if (skipOriginalAnalyzers)
+            execution += ":original-without-analyzers";
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
         if (directAssemblyLaunch)
@@ -293,9 +297,51 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
 
+        if (skipOriginalAnalyzers &&
+            await TryBuildWithoutAnalyzersAsync(privateProject, cancellation) is { } result)
+            return result;
+
         return useProjectCompilerServer
             ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation)
             : await BuildAsync(privateProject, cancellation);
+    }
+
+    /// <summary>
+    /// Builds the original projects without analyzers and on one MSBuild node. Returns null, with a clean workspace,
+    /// when the normal build has to run instead.
+    /// </summary>
+    private async Task<RunResult?> TryBuildWithoutAnalyzersAsync(string privateProject, CancellationToken cancellation)
+    {
+        var started = Stopwatch.GetTimestamp();
+        var reason = OriginalBuildGuard.CheckInputs(baselineWorkspace.Root);
+        LogProfilePhase("Original build input check", started);
+        if (reason is not null)
+        {
+            log?.Invoke($"Original build: using the normal build. {reason}");
+            return null;
+        }
+
+        log?.Invoke("Original build: code analyzers off, one MSBuild node.");
+        var build = useProjectCompilerServer
+            ? await BuildProjectWithPrivateCompilerAsync(privateProject, cancellation, skipAnalyzers: true)
+            : await BuildAsync(privateProject, cancellation, skipAnalyzers: true);
+        if (build.Outcome == Outcome.RunnerError)
+            return build;
+        if (build.Outcome == Outcome.Passed)
+        {
+            started = Stopwatch.GetTimestamp();
+            reason = OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject);
+            LogProfilePhase("Original build package check", started);
+            if (reason is null)
+                return build;
+        }
+        else
+            reason = "The build without analyzers failed.";
+
+        using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+        baselineWorkspace.RestoreSnapshot(clean);
+        log?.Invoke($"Original build: starting over with the normal build. {reason}");
+        return null;
     }
 
     private async Task<string?> QueryTargetPathAsync(string projectPath, string? framework, CancellationToken cancellation)
@@ -310,17 +356,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> BuildProjectWithPrivateCompilerAsync(string privateProject,
-        CancellationToken cancellation)
+        CancellationToken cancellation, bool skipAnalyzers = false)
     {
         compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
         if (compilerServer is null)
-            return await BuildAsync(privateProject, cancellation);
+            return await BuildAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
 
         RunResult build;
         var stopped = false;
         try
         {
-            build = await BuildAsync(privateProject, cancellation, server: compilerServer);
+            build = await BuildAsync(privateProject, cancellation, server: compilerServer, skipAnalyzers: skipAnalyzers);
         }
         finally
         {
@@ -335,6 +381,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke("MSBuild private baseline compiler stopped before tests.");
             return build;
         }
+
+        if (skipAnalyzers)
+            return build;
 
         // A failed build may leave partially produced assets and intermediates.
         using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
@@ -1127,7 +1176,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
-        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false)
+        bool rejectFrameworkTypeConflicts = false, CompilerReplay? capture = null, CompilerServer? server = null, bool skipRestore = false, bool skipAnalyzers = false)
     {
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
@@ -1159,8 +1208,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, "--no-restore"];
         }
 
+        if (skipAnalyzers)
+            arguments = [.. arguments, "-p:RunAnalyzers=false", "-maxcpucount:1"];
         if (skipRestore)
             arguments = [.. arguments, "--no-restore"];
+        if (profilePhases && skipAnalyzers)
+            log?.Invoke($"Original build arguments: {System.Text.Json.JsonSerializer.Serialize(arguments)}");
         if (profilePhases)
             arguments = [.. arguments, "-clp:PerformanceSummary", "--tl:off", "--verbosity", "normal"];
         var buildStarted = Stopwatch.GetTimestamp();

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 
 from reports import differential, rmut_records, stryker_records
+import original_build_outputs
 from run import GATES, summarize
 
 
@@ -61,6 +62,21 @@ class PerformanceTests(unittest.TestCase):
         self.assertEqual(summary["elapsed_seconds"]["verdict"], "inconclusive")
         self.assertEqual(summary["elapsed_seconds"]["ratio_of_medians"], 0.45)
         self.assertEqual(summary["cpu_seconds"]["verdict"], "pass")
+
+
+class OriginalBuildOutputTests(unittest.TestCase):
+    def test_changed_missing_and_extra_files_are_reported(self):
+        normal = {"same.dll": "1", "changed.dll": "1", "missing.dll": "1"}
+        option = {"same.dll": "1", "changed.dll": "2", "extra.dll": "1"}
+        self.assertEqual(original_build_outputs.differences(normal, normal), [])
+        self.assertEqual(original_build_outputs.differences(normal, option), ["changed.dll", "extra.dll", "missing.dll"])
+
+    def test_arguments_come_from_the_single_logged_build(self):
+        line = 'Original build arguments: ["build","/tmp/x.csproj","-p:RunAnalyzers=false"]'
+        self.assertEqual(original_build_outputs.option_arguments(f"other\n{line}\n"), ["-p:RunAnalyzers=false"])
+        for log in ("other", f"{line}\n{line}"):
+            with self.assertRaises(ValueError):
+                original_build_outputs.option_arguments(log)
 
 
 if __name__ == "__main__":

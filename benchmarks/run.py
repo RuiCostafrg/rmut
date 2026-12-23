@@ -193,7 +193,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse") or "mutation_file" in spec:
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch", "--switched-test-host", "--switched-build"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--coverage", "--switched-project-build", "--switched-project-compiler", "--project-build-artifacts", "--switched-assembly-launch", "--switched-test-host", "--switched-build", "--switched-original-build"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -569,6 +569,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["direct_project_mutants"] = accepted
                     if accepted != len(switched_ids):
                         raise ValueError("Expected complete direct test results for every switched mutant")
+                if spec.get("require_original_without_analyzers"):
+                    lines = [line for line in log if line.startswith("Original build: ")]
+                    if lines != ["Original build: code analyzers off, one MSBuild node."]:
+                        raise ValueError(f"Expected one original build without analyzers, got {lines}")
                 if spec.get("require_private_project_compiler") and (
                     log.count("MSBuild private baseline compiler stopped before tests.") != 1
                     or any(line.startswith("Private compiler cleanup failed:") for line in log)

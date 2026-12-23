@@ -332,6 +332,168 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    // The fixture declares types outside a namespace, so this rule breaks every build that runs analyzers.
+    private const string FailingRule = "[*.cs]\ndotnet_diagnostic.CA1050.severity = error\n";
+    private const string AnalyzersOff = "Original build: code analyzers off, one MSBuild node.";
+
+    private static IDisposable OutsideTheTestBuild() => new Variables(("MSBuildExtensionsPath", null), ("MSBuildSDKsPath", null));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnlyTheOriginalBuildSkipsAnalyzers(bool compilerServer)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("prod/.editorconfig", FailingRule);
+        var log = new List<string>();
+
+        var normal = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer, _ => { });
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer, log.Add);
+
+        Assert.Equal(Outcome.BuildFailed, normal.Baseline.Outcome);
+        Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
+        Assert.Single(log, line => line == AnalyzersOff);
+        Assert.NotEmpty(report.Mutants);
+        Assert.All(report.Mutants, mutant => Assert.Equal(Outcome.BuildFailed, mutant.Outcome));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SkippingOriginalAnalyzersKeepsOutcomes()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        var log = new List<string>();
+
+        var normal = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: false, _ => { });
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: false, log.Add);
+
+        Assert.Contains(AnalyzersOff, log);
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Contains(report.Mutants, mutant => mutant.Outcome == Outcome.Killed);
+        Assert.Equal(normal.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)),
+            report.Mutants.Select(mutant => (mutant.Id, mutant.Outcome)));
+    }
+
+    [Theory]
+    [InlineData("prod/Calculator.csproj.user", "<Project><PropertyGroup><RunAnalyzers>true</RunAnalyzers></PropertyGroup></Project>")]
+    [InlineData("Directory.Build.targets", "<Project><PropertyGroup><RunAnalyzersDuringBuild>true</RunAnalyzersDuringBuild></PropertyGroup></Project>")]
+    [InlineData(null, "RunAnalyzers")]
+    [InlineData(null, "runanalyzersduringbuild")]
+    public async Task ChosenAnalyzerSettingKeepsTheNormalBuild(string? file, string content)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var chosen = new Variables(file is null ? [(content, "true")] : []);
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("prod/.editorconfig", FailingRule);
+        if (file is not null)
+            fixture.Add(file, content);
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: false, log.Add);
+
+        Assert.Equal(Outcome.BuildFailed, report.Baseline.Outcome);
+        Assert.Contains("CA1050", report.Baseline.Details);
+        Assert.Single(log, line => line.StartsWith("Original build: using the normal build. ", StringComparison.Ordinal));
+        Assert.DoesNotContain(AnalyzersOff, log);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CompileErrorFailsTheBaselineWithoutAnalyzers(bool compilerServer)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Missing());");
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer, log.Add);
+
+        Assert.Equal(Outcome.BuildFailed, report.Baseline.Outcome);
+        Assert.Contains("CS0117", report.Baseline.Details);
+        Assert.Contains(AnalyzersOff, log);
+        Assert.Empty(report.Mutants);
+    }
+
+    [Theory]
+    [InlineData("a.props", "<Project><Import Project=\"$(MSBuildThisFileDirectory)b.props\" /></Project>", true)]
+    [InlineData("a.props", "<Project><Import Project=\"$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))\" /></Project>", true)]
+    [InlineData("a.csproj", "<Project><Import Project=\"$(MSBuildToolsPath)\\Microsoft.CSharp.targets\" /></Project>", true)]
+    [InlineData("a.csproj", "<Project Sdk=\"Microsoft.NET.Sdk.Web\" />", true)]
+    [InlineData("a.props", "<Project><Import Project=\"/elsewhere/b.props\" /></Project>", false)]
+    [InlineData("a.props", "<Project><Import Project=\"../b.props\" /></Project>", false)]
+    [InlineData("a.props", "<Project><Import Project=\"$(Somewhere)/b.props\" /></Project>", false)]
+    [InlineData("a.props", "<Project><Import Project=\"settings.xml\" /></Project>", false)]
+    [InlineData("a.csproj", "<Project Sdk=\"Company.Sdk/1.0.0\" />", false)]
+    [InlineData("a.csproj", "<Project><Sdk Name=\"Company.Sdk\" /></Project>", false)]
+    [InlineData("a.props", "<Project><PropertyGroup><CustomAfterMicrosoftCommonTargets>x</CustomAfterMicrosoftCommonTargets></PropertyGroup></Project>", false)]
+    [InlineData("a.props", "<Project>", false)]
+    [InlineData("Directory.Build.rsp", "-p:Setting=true", false)]
+    [InlineData("global.json", "{ \"msbuild-sdks\": { \"Company.Sdk\": \"1.0.0\" } }", false)]
+    public void AnalyzersStayOnWhenAnImportCannotBeFollowed(string file, string content, bool accepted)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var directory = new TemporaryDirectory();
+        File.WriteAllText(Path.Combine(directory.Directory.FullName, file), content);
+
+        Assert.Equal(accepted, OriginalBuildGuard.CheckInputs(directory.Directory.FullName) is null);
+    }
+
+    [Theory]
+    [InlineData("<Project />", "test/Test.csproj", true)]
+    [InlineData("<Project><PropertyGroup><RunAnalyzers>true</RunAnalyzers></PropertyGroup></Project>", "test/Test.csproj", false)]
+    [InlineData("<Project />", "test/Other.csproj", false)]
+    public void AnalyzersStayOnWhenAPackageSetsThem(string content, string testProject, bool accepted)
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        Directory.CreateDirectory(Path.Combine(root, "packages/tool/1.0.0/build"));
+        Directory.CreateDirectory(Path.Combine(root, "test/obj"));
+        File.WriteAllText(Path.Combine(root, "packages/tool/1.0.0/build/tool.targets"), content);
+        File.WriteAllText(Path.Combine(root, "test/obj/project.assets.json"), $$"""
+            {
+              "libraries": { "tool/1.0.0": { "type": "package", "path": "tool/1.0.0", "files": ["build/tool.targets", "lib/tool.dll"] } },
+              "packageFolders": { "{{root}}/packages/": {} },
+              "project": { "restore": { "projectPath": "{{root}}/test/Test.csproj" } }
+            }
+            """);
+
+        Assert.Equal(accepted, OriginalBuildGuard.CheckPackages(root, Path.Combine(root, testProject)) is null);
+    }
+
+    [Theory]
+    [InlineData(true, "--execution", "switched", "--switched-project-build", "reuse-baseline")]
+    [InlineData(false, "--execution", "switched")]
+    [InlineData(false, "--execution", "switched", "--switched-test-assembly", "bin/T.dll", "--switched-compiler", "private-server-replay")]
+    public void SkippingOriginalAnalyzersNeedsTheReusedProjectBuild(bool valid, params string[] others)
+    {
+        string[] basic = ["run", "--project", "a.csproj", "--test-project", "b.csproj", .. others];
+
+        Assert.True(RunOptions.TryParse(basic, out var options));
+        Assert.False(options.SkipOriginalAnalyzers);
+        Assert.Equal(valid, RunOptions.TryParse([.. basic, "--switched-original-build", "without-analyzers"], out options));
+        Assert.Equal(valid, options?.SkipOriginalAnalyzers ?? false);
+    }
+
+    private sealed class Variables : IDisposable
+    {
+        private readonly (string Name, string? Value)[] previous;
+
+        public Variables(params (string Name, string? Value)[] values)
+        {
+            previous = [.. values.Select(value => (value.Name, Environment.GetEnvironmentVariable(value.Name)))];
+            foreach (var (name, value) in values)
+                Environment.SetEnvironmentVariable(name, value);
+        }
+
+        public void Dispose()
+        {
+            foreach (var (name, value) in previous)
+                Environment.SetEnvironmentVariable(name, value);
+        }
+    }
+
     private sealed class Fixture : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("rmut-fixture-");
@@ -397,6 +559,17 @@ public sealed class MutationRunnerTests
                 { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache, AttributeCoverage = attributeCoverage },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
+
+        public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log) =>
+            NativeRunner.RunAsync(options with { Switched = true, ReuseProjectBuild = true,
+                UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers },
+                TimeSpan.FromMinutes(2), log, default);
+
+        public void Add(string relative, string content)
+        {
+            inputs.Add(relative, content);
+            File.WriteAllText(Path.Combine(root.FullName, relative), content);
+        }
 
         public void AssertInputsUnchanged()
         {

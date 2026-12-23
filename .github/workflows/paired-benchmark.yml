@@ -35,6 +35,14 @@ jobs:
   measure:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [clean, incremental]
+        version: [a, b]
+    env:
+      SCENARIO: ${{ matrix.scenario }}
+      VERSION: ${{ matrix.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -57,24 +65,90 @@ jobs:
           git -C "$RUNNER_TEMP/upstream" fetch --quiet --depth=1 \
             "$(jq -r '."nodatime-tokens".repository' benchmarks/nodatime-warm.json)" \
             "$(jq -r '."nodatime-tokens".revision' benchmarks/nodatime-warm.json)"
-      - name: Break down the first build
+      - name: Check parity and measure installed tools
         run: |
-          parent="/sys/fs/cgroup/rmut-first-$GITHUB_RUN_ID"
+          report="$RUNNER_TEMP/nodatime-evidence"
+          mkdir -p "$report"
+          exec > >(tee "$report/runner.log") 2>&1
           lscpu | grep 'Model name'
+          git rev-parse HEAD
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          manifest=benchmarks/nodatime-first-build-$VERSION.json
+          workload=nodatime-tokens
+          edit=()
+          if [[ "$SCENARIO" != clean ]]; then
+            workload=incremental-nodatime-tokens
+            edit=(--scenario incremental --incremental-patch benchmarks/incremental/nodatime-tokens-production.patch)
+          fi
+          common=(--manifest "$manifest" --checkout "$RUNNER_TEMP/upstream"
+            --timeout 900 --stryker-defaults --stryker "$RUNNER_TEMP/stryker/dotnet-stryker"
+            --rmut "$RUNNER_TEMP/rmut/rmut")
+          RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+            "${common[@]}" "${edit[@]}" --output "$report/parity"
+          patch=()
+          if [[ "$SCENARIO" != clean ]]; then patch=(benchmarks/incremental/nodatime-tokens-production.patch); fi
+          taskset --cpu-list "$affinity" python3 -B benchmarks/original_build_outputs.py "$manifest" "$workload" \
+            "$RUNNER_TEMP/upstream" "$report/parity/pair-01/rmut/tool.log" "$report/outputs" "${patch[@]}"
+          parent="/sys/fs/cgroup/rmut-nodatime-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           sudo mkdir "$parent"
           trap 'sudo rmdir "$parent/harness" "$parent"' EXIT
           echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
           sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"
           sudo mkdir "$parent/harness"
-          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            taskset --cpu-list "$affinity" python3 -B benchmarks/first_build.py "$RUNNER_TEMP/first" "$RUNNER_TEMP/upstream" "$parent"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+              "${common[@]}" "${edit[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
           )
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
-          name: first-build
+          name: noda-${{ matrix.scenario }}-${{ matrix.version }}
           path: |
-            ${{ runner.temp }}/first/*.log
-            ${{ runner.temp }}/first/*.json
+            ${{ runner.temp }}/nodatime-evidence/**/*.json
+            ${{ runner.temp }}/nodatime-evidence/**/*.log
+            !${{ runner.temp }}/nodatime-evidence/**/source/**
+            !${{ runner.temp }}/nodatime-evidence/**/input/**
+            !${{ runner.temp }}/nodatime-evidence/**/work/**
+            !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
+
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [new, others, sabotage]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: New tests
+        if: matrix.part == 'new'
+        run: |
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Analyzers|FullyQualifiedName~ChosenAnalyzer' | tee new.log
+          grep -E 'Passed: +29' new.log
+      - name: Other CLI tests
+        if: matrix.part == 'others'
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName!~Analyzers&FullyQualifiedName!~ChosenAnalyzer'
+      - name: Broken versions must fail the new tests
+        if: matrix.part == 'sabotage'
+        run: |
+          bad=0
+          session=src/Rmut.Cli/EvaluationSession.cs
+          check() {
+            git diff --quiet && { echo "NO CHANGE $1"; exit 1; }
+            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; bad=1; }
+            grep -qE 'Failed: +[1-9]' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
+            echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
+          }
+          sed -i 's/if (skipAnalyzers)$/if (true)/' $session
+          check every-build OnlyTheOriginalBuildSkipsAnalyzers
+          sed -i 's/var reason = OriginalBuildGuard.CheckInputs(baselineWorkspace.Root);/string? reason = null;/' $session
+          check guard ChosenAnalyzerSettingKeepsTheNormalBuild
+          exit $bad
