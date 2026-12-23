@@ -56,7 +56,8 @@ jobs:
           open(p, 'w').write(s.replace(a, '                    await TryStartWarmAsync(staged, cancellation);\n' + a))
           P
           for t in WarmControlStartsOnlyAfterTheOriginalBaselinePassed FailingOriginalBaselineNeverStartsTheWarmHostOrReportsMutants; do
-            if dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "Name=$t" > "$t.log" 2>&1; then echo "SABOTAGE NOT DETECTED $t"; exit 1; fi
+            if dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$t" > "$t.log" 2>&1; then echo "SABOTAGE NOT DETECTED $t"; exit 1; fi
+            grep -qE 'Failed: +1' "$t.log" || { echo "SABOTAGE CHECK DID NOT RUN $t"; tail -20 "$t.log"; exit 1; }
             grep -E 'error CS|Assert\.|Failed!|Expected|Actual' "$t.log" | head -8
           done
           git checkout -- src
