@@ -1,6 +1,6 @@
 # Warm test host
 
-Runs many mutants in one .NET process instead of starting a test process for each. Rmut does not use it yet.
+Runs many mutants in one .NET process instead of starting a test process for each. Rmut uses it with `--switched-test-host warm`.
 
 Each mutant runs in a fresh collectible `AssemblyLoadContext`. The project, its tests and its other packages are loaded again for every mutant, so their static state starts clean. Only the test framework and its adapter stay loaded.
 

@@ -15,7 +15,7 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string projectContents;
     private readonly bool directBaseline;
 
-    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline)
+    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline, bool split)
     {
         this.project = project;
         this.framework = framework;
@@ -27,6 +27,8 @@ internal sealed class CompilerReplay : IDisposable
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureProject)'"),
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCapturePath)"),
+                    // The finishing run of a split build does not compile, so it has no arguments to record.
+                    new XAttribute("Condition", "'$(RmutSplit)' != 'finish'"),
                     new XAttribute("Lines", "@(CscCommandLineArgs)"), new XAttribute("Overwrite", "true")),
                 new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureImports)"),
                     new XAttribute("Lines", "$(MSBuildToolsVersion);$(MSBuildExtensionsPath);$(MSBuildUserExtensionsPath)"),
@@ -53,6 +55,11 @@ internal sealed class CompilerReplay : IDisposable
                     new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)' And " + BaselineTestPlan.CaptureCondition),
                     new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureBaselineTest)"),
                         new XAttribute("Lines", BaselineTestPlan.CaptureLines), new XAttribute("Overwrite", "true"))));
+            if (split)
+            {
+                Split = new SplitBuild(capture, project, testProject, framework);
+                target.Add(Split.Targets());
+            }
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
         }
         catch
@@ -62,7 +69,9 @@ internal sealed class CompilerReplay : IDisposable
         }
     }
 
-    private string PlanPath => Path.Combine(capture.FullName, "arguments.txt");
+    public SplitBuild? Split { get; }
+
+    public string PlanPath => Path.Combine(capture.FullName, "arguments.txt");
 
     private string ImportsPath => Path.Combine(capture.FullName, "imports.txt");
 
@@ -80,7 +89,7 @@ internal sealed class CompilerReplay : IDisposable
         .. (testProjectContents is not null ? new[] { $"-p:RmutCaptureAttribution={AttributionPath}" } : []),
         .. (directBaseline ? new[] { $"-p:RmutCaptureBaselineTest={BaselineTestPath}" } : [])];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, out string? rejection)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, bool split, out string? rejection)
     {
         rejection = "Project settings are outside the supported compiler replay scope.";
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
@@ -144,7 +153,7 @@ internal sealed class CompilerReplay : IDisposable
             if (expectedTest != testAssembly)
                 return null;
             rejection = null;
-            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline);
+            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline, split);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {
@@ -331,7 +340,7 @@ internal sealed class CompilerReplay : IDisposable
                 Path.GetFileName(file) is not ("Microsoft.TestPlatform.ImportAfter.targets" or "Microsoft.NET.Build.Extensions.targets"));
     }
 
-    private static bool HasOutput(string[] arguments, string prefix, string directory, string expected)
+    internal static bool HasOutput(string[] arguments, string prefix, string directory, string expected)
     {
         var matches = arguments.Where(argument => argument.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray();
         return matches.Length == 1 && Path.GetFullPath(matches[0][prefix.Length..].Trim('"'), directory) == expected;

@@ -6,7 +6,7 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
-    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false)
+    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraBaselineThread = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -17,7 +17,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--switched-build" or "--switched-baseline-threads") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -50,6 +50,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (compiler == "private-server-replay" && assembly is null))
             return false;
 
+        var testHost = paths.GetValueOrDefault("--switched-test-host", "fresh");
+        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null))
+            return false;
+
         var restore = paths.GetValueOrDefault("--switched-restore", "integrated");
         if (restore is not ("integrated" or "separate") ||
             (restore == "separate" && compiler != "private-server-replay"))
@@ -60,10 +64,16 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (replayProcess != "shared" && compiler != "private-server-replay"))
             return false;
 
+        var build = paths.GetValueOrDefault("--switched-build", "together");
+        if (build is not ("together" or "split") ||
+            (build == "split" && replayProcess != "before-baseline-test"))
+            return false;
+
         var workers = paths.GetValueOrDefault("--switched-workers", "1");
         var isolation = paths.GetValueOrDefault("--switched-tests-isolated");
         if (workers is not ("1" or "2") ||
             (workers == "2" && (execution != "switched" || assembly is null || isolation != "true")) ||
+            (workers == "2" && testHost == "warm") ||
             (workers == "1" && isolation is not null))
             return false;
 
@@ -82,10 +92,14 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (baseline != "project" && compiler != "private-server-replay"))
             return false;
 
+        var baselineThreads = paths.GetValueOrDefault("--switched-baseline-threads", "default");
+        if (baselineThreads is not ("default" or "extra") || (baselineThreads == "extra" && baseline == "project"))
+            return false;
+
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
-            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", discovery == "stryker");
+            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", discovery == "stryker", testHost == "warm", build == "split", baselineThreads == "extra");
         return true;
     }
 }

@@ -50,6 +50,31 @@ same suite as running the project. Projects that configure runsettings, filters,
 adapters, or test targets through MSBuild should use project-based execution.
 The original baseline and fresh fallback still run through the test project.
 
+Three more options make runs with `--switched-test-assembly` faster. All are off by default.
+
+`--switched-test-host warm` runs the switched mutants in one test process that stays alive,
+instead of starting a process for each. Every mutant loads its own copy of your assemblies, so
+their static state starts clean. The original baseline still runs in its own process. If the warm
+process cannot give a clear result, for example because a mutant crashed it or a test
+timed out, Rmut runs that mutant in a new process and says so in the log. State that .NET itself
+keeps, and files outside the workspace copy, can still pass from one mutant to the next. See
+the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
+
+`--switched-build split` lowers peak memory. MSBuild and the compiler run one after the other
+instead of being in memory together. MSBuild then finishes the build and must accept the compiled files as up to
+date. If it does not, Rmut starts over with the normal build. The option needs
+`--switched-compiler private-server-replay --switched-replay-process before-baseline-test`.
+
+With `--switched-baseline direct`, `--switched-baseline-threads extra` starts the original
+baseline test with one more thread pool thread than the CPUs it may use. Without it, the
+xUnit adapter can block every pool thread, and the test then waits about 0.8 seconds
+for .NET to add another. The setting is off by default. It
+reaches only that baseline test process, and Rmut leaves your own thread pool settings
+alone. If the baseline does not pass with it, Rmut starts over without it and reports
+that second result. One risk remains: a test that fails only when the pool is
+short of threads can pass, so Rmut would miss that failure. Tests can also see the
+`DOTNET_ThreadPool_ForceMinWorkerThreads` variable.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 Use `--execution switched --switched-test-assembly RELATIVE_DLL --switched-workers 2 --switched-tests-isolated true` only when concurrent test
