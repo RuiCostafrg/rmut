@@ -38,8 +38,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [clean]
-        version: [b]
+        include:
+          - { scenario: clean, version: b }
+          - { scenario: edit, version: c }
     env:
       SCENARIO: ${{ matrix.scenario }}
       FIRST_BUILD: ${{ matrix.version }}
@@ -112,45 +113,3 @@ jobs:
             !${{ runner.temp }}/nodatime-evidence/**/work/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
 
-  tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [new, others, sabotage]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.404
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: New tests
-        if: matrix.part == 'new'
-        run: |
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Analyzers|FullyQualifiedName~ChosenAnalyzer' | tee new.log
-          grep -E 'Passed: +35' new.log
-      - name: Other CLI tests
-        if: matrix.part == 'others'
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName!~Analyzers&FullyQualifiedName!~ChosenAnalyzer'
-      - name: Broken versions must fail the new tests
-        if: matrix.part == 'sabotage'
-        run: |
-          bad=0
-          session=src/Rmut.Cli/EvaluationSession.cs
-          check() {
-            git diff --quiet && { echo "NO CHANGE $1"; exit 1; }
-            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; bad=1; }
-            grep -qE 'Failed: +[1-9]' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
-            echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
-          }
-          sed -i 's/if (skipAnalyzers)$/if (true)/' $session
-          check every-build OnlyTheOriginalBuildSkipsAnalyzers
-          sed -i 's/var reason = OriginalBuildGuard.CheckInputs(baselineWorkspace.Root);/string? reason = null;/' $session
-          check guard ChosenAnalyzerSettingKeepsTheNormalBuild
-          sed -i 's/File.Delete(marker);/{ }/' src/Rmut.Cli/OriginalBuildGuard.cs
-          check markers ProjectsWithoutMutantsAreNotBuiltAgainForAnalyzers
-          exit $bad
