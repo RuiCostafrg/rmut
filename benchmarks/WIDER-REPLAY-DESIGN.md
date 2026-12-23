@@ -99,6 +99,32 @@ Two holes remain after this rule:
   target outside the SDK if a task input names a mutated source or the compiled
   assembly. The logger must therefore record task inputs too.
 
+### Open proposal: projects that do not use the mutated one
+
+Status: not accepted. The strict rule above stays the default. The measuring step
+reports both classifications side by side.
+
+`InheritDocTask` shows why the strict rule may be stricter than needed. In the Noda
+Time workload the mutated project is `NodaTime.TzdbCompiler`. It uses
+`NodaTime.csproj`, where the task runs, and `NodaTime.csproj` does not use it back.
+The task reads the compiled `NodaTime.dll` and its documentation file. A mutant in
+`NodaTime.TzdbCompiler` changes neither.
+
+The refined rule would accept a task from a package when both of these hold:
+
+- The project in which it runs does not use the mutated project, directly or through
+  other projects.
+- No input of the task names a mutated source, the production assembly or its symbols.
+  This input check then applies to every project, and not only to targets outside the SDK.
+
+`Exec` and inline tasks stay refused everywhere, and so does every package task in the
+mutated project and in each project that uses it.
+
+The refinement has a hole that the strict rule does not have. A package task is
+ordinary code. It can read a file that is not among its inputs, for example by listing
+a directory. The logger cannot show that. The proposal needs an answer to this before
+it can be accepted.
+
 ## Left out
 
 Rmut could compare one full build of S1 with the replay, remember the result, and
