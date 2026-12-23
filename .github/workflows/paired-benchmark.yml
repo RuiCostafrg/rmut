@@ -46,7 +46,7 @@ jobs:
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: New tests
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'Name~Warm|Name~SplitBuild'
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Warm|FullyQualifiedName~SplitBuild' | tee new.log; grep -E 'Passed: +5' new.log
       - name: The order tests must fail when the warm control starts too early
         run: |
           python3 - <<'P'
