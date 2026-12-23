@@ -31,7 +31,7 @@ python3 -B benchmarks/run.py compare shared-operators \
 | `smart-enum` | Small real library and its unit tests. The pinned upstream project is multi-targeted. |
 | `fluent-validation` | Larger real library and its unit tests. The pinned test project targets multiple runtimes. |
 
-For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
+For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The manifest applies a shared build patch to the archived source before making the two tool copies. SmartEnum uses its .NET 10 library and unit test targets. FluentValidation uses its .NET 10 unit test target with its existing .NET 8 production target and an explicit reference to the library already in its dependency graph. Both comparisons use the selected upstream test project and all default mutators. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
 
 ## Measure the switched runner
 
@@ -281,3 +281,159 @@ range at the cost of more elapsed and CPU time. Its memory ratios crossed
 the 0.80× target (0.773–0.845). The candidate's post-benchmark memory trace
 was incomplete. This trade-off leaves the shared compiler as the default.
 [Completed timing blocks and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46319764352)
+
+The `incremental-switched-replay-before-test` candidate keeps the same compiler
+server for the baseline build and instrumented replay. It restores the untouched
+baseline to its original build path, stops the server, and runs the original
+tests before selecting any mutant or returning reused outcomes. The unchanged
+case validates the baseline and reuses the complete outcome set without replay.
+The installed, serial production-edit comparison and retained-server control
+are pending.
+
+The hosted run at `6956bfd` completed five equivalent timed pairs and one
+warmup per configuration on the same runner. All timed runs agreed with the
+fresh controls and executed every mutant with zero outcome reuse. The job
+then reached its time limit during the staged candidate's memory diagnostic.
+The installed timing artifacts are complete, while the staged candidate's
+production-edit memory trace is absent from this run.
+[Hosted timing and partial diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46350775500)
+
+| Replay scheduling | Median paired elapsed ratio (range) | Median paired peak-memory ratio (range) | Median paired CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| Retain compiler during baseline test | 0.740× (0.739–0.743) | 0.925× (0.921–0.982) | 0.686× (0.683–0.687) |
+| Replay before baseline test | 0.745× (0.742–0.749) | 0.772× (0.770–0.828) | 0.690× (0.688–0.692) |
+
+Staged replay lowered median Rmut peak cgroup charge from 209.8 MiB to
+175.0 MiB in this same-run comparison. The memory ratios still straddled
+the 0.80× target. The elapsed target was missed and the CPU target passed.
+The observed memory reduction does not by itself identify which processes
+were resident at the new peak.
+
+### Matched switched workers
+
+The clean captured-discovery workload uses two workers on each tool, launches
+the SDK VSTest console directly, and overlaps its unselected control with the
+first isolated mutant. The production-edit baseline at `7d08c52` has one
+worker per tool, invokes switched tests through `dotnet test <assembly>`, and
+runs the control before any mutant. The latter's completed memory trace
+observed seven distinct Rmut testhosts with one resident at a time. Observed
+launcher spans were 1.65, 0.58, 0.58, 0.58, 0.58, 1.37, and 0.59 seconds.
+These are sampled process spans from one diagnostic.
+[Clean winning run](https://github.com/RuiCostafrg/rmut/actions/runs/46238821590)
+[Serial production-edit run](https://github.com/RuiCostafrg/rmut/actions/runs/46384845835)
+
+The two-worker trial keeps the production-edit launcher and control ordering.
+It changes the worker budget on both tools and requires two concurrent Rmut
+batches in every five-mutant execution. Each mutant retains a separate
+workspace and test process. Seeds and fresh controls are outside the timing
+aggregate, and the equivalent one-worker workload runs separately on the same
+VM. The harness records cache validation and publication time for each stage.
+The separate memory traces show whether testhosts actually overlap and whether
+concurrent execution shifts the memory peak.
+
+The hosted run completed five measured pairs and one warmup per worker
+configuration on the same VM. Every measured mutant ran and matched
+independent fresh outcomes. The sampled testhost overlap was two for both
+tools in the two-worker run and one in the serial control.
+[Hosted benchmark and memory traces](https://github.com/RuiCostafrg/rmut/actions/runs/46432104555)
+
+| Workers per tool | Median paired elapsed ratio (range) | Median paired memory ratio (range) | Median paired CPU ratio (range) |
+| --- | ---: | ---: | ---: |
+| 1 | 0.787× (0.757–0.799, fail) | 0.781× (0.774–0.844, inconclusive) | 0.725× (0.707–0.803, inconclusive) |
+| 2 | 0.707× (0.693–0.734, fail) | 0.649× (0.643–0.685, pass) | 0.717× (0.707–0.724, pass) |
+
+Rmut's median elapsed time was 14.57 s with one worker and 13.76 s with
+two. Rmut's median absolute peak cgroup charge increased from 177.5 MiB
+to 183.6 MiB. The lower relative memory ratio reflects a larger increase
+on the Stryker side. The two-worker Rmut diagnostic reached its sampled
+peak during build or compiler replay. The corresponding Stryker peak
+included two VSTest console processes and two testhosts.
+
+Median Rmut cache validation and save times were 1.51 s and 0.88 s in
+the two-worker measured runs, compared with 1.51 s and 0.87 s in the
+serial measured runs. These phases are outside the switched test batches
+and remain on the serial path. The timing blocks ran sequentially rather
+than interleaving worker configurations, so the results compare observed
+configurations on this VM.
+
+### Captured cache attribution
+
+Across the five measured two-worker runs above, median cache validation
+and save times were 1.51 s and 0.88 s. The captured-attribution trial records
+the test-project query and the initial fingerprint separately. It captures
+the evaluated SDK path, restore graph path, and test assembly path during
+the guarded baseline build. The harness requires that capture in each seed
+and production-edit invocation. The usual SDK query is the fallback when
+capture cannot be attributed.
+
+Initial and final full-content checks still cover the same dependencies.
+A run that already revalidated a reused outcome shares that final fingerprint
+check with the immediately following save step. Atomic publication and the
+payload checksum are unchanged. The two-worker candidate and control use
+the same launcher, seeds, production patch, and independently rebuilt
+fresh controls. The hosted comparison is pending.
+
+### Guarded direct original baseline on a production edit
+
+The `incremental-switched-direct-baseline` workload uses the same
+production patch, worker budgets, captured discovery and attribution,
+and replay-before-baseline ordering as `incremental-switched-captured-attribution`.
+The original test launcher is the experimental variable. The benchmark
+requires the guarded direct launcher in both Rmut seed and measured runs
+and records original baseline test time for each arm. Each arm retains
+independent fresh outcome checks. The [hosted production-edit run](https://github.com/RuiCostafrg/rmut/actions/runs/46594269470)
+verified five equivalent measured pairs per arm with five mutants and zero
+outcomes reused by either tool. The direct original test took a median
+0.600 s (0.586–0.612 s) versus 0.927 s (0.921–1.708 s) for the project
+launcher in the measured stage. Seed medians were 1.364 s and 1.691 s.
+
+The candidate's median paired Rmut/Stryker ratios were 0.612 elapsed,
+0.668 peak memory, and 0.695 CPU. The control recorded 0.648, 0.667,
+and 0.728. Both passed memory and CPU and missed the 0.500 elapsed
+target. The arms ran in successive blocks on the same VM, so the
+baseline-stage timings isolate the change more closely than the
+end-to-end arm medians.
+
+### Guarded direct switched tests
+
+The measured production-edit run for the direct baseline still spent about
+0.6 s on the initial cache fingerprint. The reuse decision consumes that
+fingerprint before replay so a complete hit can skip switched compilation.
+The final fingerprint remains after evaluation to protect publication.
+
+The `incremental-switched-direct-tests` workload tests the launcher used for
+the unselected control and selected mutants against the direct-baseline
+control. It retains the audited original test plan and uses it only on
+validated compiler-replay output in private test workspaces. The harness
+requires direct-launch markers for every executed switched test and records
+control and mutant process durations in the seed and measured stages.
+Fresh parity, invalidation, and performance results are pending.
+
+### Cache fingerprint overlap on known misses
+
+The `incremental-switched-cache-overlap` workload uses the same direct
+launchers, workers, and production edit as the direct-tests control.
+A workspace fingerprint can rule out a cache hit before hashing the
+rest of the declared inputs. A missing or unreadable cache can also
+take this path. Entries without the workspace fingerprint retain
+the serial validation path.
+
+The full initial fingerprint runs alongside instrumentation and replay
+preparation on a known miss. The runner joins it before invoking the
+compiler, which can read mutable dependencies. It still checks the full
+fingerprint after evaluation before publishing the replacement entry.
+Complete hits retain the serial checks around original baseline testing.
+The harness records the intersection of the fingerprint and replay
+preparation intervals. The paired run and separate phase diagnostic
+will show whether the overlap moves the end-to-end result.
+
+### Integrated baseline restore
+
+The `incremental-switched-integrated-baseline` workload combines restore
+and build in one MSBuild invocation using the existing integrated mode.
+Its control is `incremental-switched-cache-overlap` with separate restore.
+Both arms use the same installed tools, independently seed, and retain
+the same input checks, build and test hooks, worker budgets, production
+patch, and independent fresh outcome comparison. Compare the candidate's
+baseline build phase with the sum of restore and build in the control.
+The hosted measurements are pending.

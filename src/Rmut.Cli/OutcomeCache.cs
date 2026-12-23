@@ -1,15 +1,18 @@
 using System.Collections;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace Rmut.Cli;
 
+internal sealed record CacheAttribution(string SdkPath, string AssetsPath, string TestAssembly);
+
 internal sealed class OutcomeCache
 {
     private sealed record InputManifest(bool Complete, string[] ExternalInputs);
-    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes);
+    private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? WorkspaceFingerprint = null);
 
     private readonly string path;
     private readonly string manifestPath;
@@ -20,10 +23,12 @@ internal sealed class OutcomeCache
     private readonly Dictionary<string, Outcome> recorded = new(StringComparer.Ordinal);
     private Entry? previous;
     private bool reused;
+    private bool revalidated;
     private string? fingerprint;
     private string[] dependencies = [];
     private string[] installation = [];
     private string? snapshotRoot;
+    private string? workspaceFingerprint;
     private string restoreGraph = "";
 
     private OutcomeCache(string path, string manifestPath, string root, string project, string testProject, string execution)
@@ -49,7 +54,7 @@ internal sealed class OutcomeCache
     }
 
     public async Task LoadAsync(string snapshot, string baselineRoot, string baselineProject, string baselineProduction, string? productionAssembly, string? selectedAssembly, TimeSpan timeout,
-        CancellationToken cancellation)
+        CancellationToken cancellation, CacheAttribution? captured = null, Action<string>? log = null, Action<long, long>? deferredHashTiming = null)
     {
         try
         {
@@ -59,22 +64,21 @@ internal sealed class OutcomeCache
                 manifest.ExternalInputs.Any(string.IsNullOrWhiteSpace))
                 return;
 
-            var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(baselineProject)!, timeout, cancellation,
-                "msbuild", baselineProject, "-nologo", "-getProperty:MSBuildSDKsPath",
-                "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
-            if (sdk.ExitCode != 0 || sdk.TimedOut)
+            var queryStarted = Stopwatch.GetTimestamp();
+            var attribution = captured ?? await EvaluateAttributionAsync(baselineProject, timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache attribution: {Stopwatch.GetElapsedTime(queryStarted).TotalSeconds:F6} s"));
+            if (attribution is null)
                 return;
 
-            using var evaluation = JsonDocument.Parse(sdk.Output);
-            var properties = evaluation.RootElement.GetProperty("Properties");
-            var sdkPath = properties.GetProperty("MSBuildSDKsPath").GetString()!;
+            var sdkPath = attribution.SdkPath;
             var install = Directory.GetParent(sdkPath)?.Parent?.Parent;
-            var assetsPath = properties.GetProperty("ProjectAssetsFile").GetString()!;
+            var assetsPath = attribution.AssetsPath;
             if (install is null || !Path.IsPathFullyQualified(assetsPath) ||
                 !Workspace.Contains(baselineRoot, assetsPath))
                 return;
 
-            var testAssembly = properties.GetProperty("TargetPath").GetString()!;
+            var testAssembly = attribution.TestAssembly;
             if (productionAssembly is null ||
                 !Path.IsPathFullyQualified(testAssembly) || !Path.IsPathFullyQualified(productionAssembly) ||
                 !Workspace.Contains(baselineRoot, testAssembly) || !Workspace.Contains(baselineRoot, productionAssembly) ||
@@ -98,31 +102,86 @@ internal sealed class OutcomeCache
                 Path.Combine(install.FullName, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"),
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];
-            var current = Fingerprint(snapshot, cancellation);
+            var hashStarted = Stopwatch.GetTimestamp();
+            var current = deferredHashTiming is null
+                ? Fingerprint(snapshot, cancellation)
+                : await Task.Run(() =>
+                {
+                    var started = Stopwatch.GetTimestamp();
+                    try
+                    {
+                        return Fingerprint(snapshot, cancellation);
+                    }
+                    finally
+                    {
+                        deferredHashTiming(started, Stopwatch.GetTimestamp());
+                    }
+                }, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Outcome cache fingerprint: {Stopwatch.GetElapsedTime(hashStarted).TotalSeconds:F6} s"));
             if (!manifestData.AsSpan().SequenceEqual(File.ReadAllBytes(manifestPath)))
                 return;
             fingerprint = current;
             snapshotRoot = snapshot;
+            if (captured is not null)
+                log?.Invoke("Captured cache attribution used.");
         }
         catch (Exception ex) when (Unavailable(ex))
         {
             return;
         }
 
+        if (deferredHashTiming is null && ReadEntry() is { } entry && entry.Fingerprint == fingerprint)
+            previous = entry;
+    }
+
+    public bool CanDeferMiss(string snapshot, CancellationToken cancellation)
+    {
+        try
+        {
+            workspaceFingerprint = Fingerprint(snapshot, cancellation, workspaceOnly: true);
+            return ReadEntry() switch
+            {
+                null => true,
+                { WorkspaceFingerprint: { } prior } => prior != workspaceFingerprint,
+                _ => false
+            };
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return false;
+        }
+    }
+
+    private Entry? ReadEntry()
+    {
         try
         {
             var data = File.ReadAllBytes(path);
             if (data.Length <= 32 || !SHA256.HashData(data.AsSpan(32)).AsSpan().SequenceEqual(data.AsSpan(0, 32)))
-                return;
+                return null;
             var entry = JsonSerializer.Deserialize<Entry>(data.AsSpan(32));
-            if (entry?.Fingerprint == fingerprint && entry.Outcomes is not null &&
-                entry.Outcomes.Values.All(IsReusable))
-                previous = entry;
+            return entry?.Outcomes is { } outcomes && outcomes.Values.All(IsReusable) ? entry : null;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            // An incomplete or unreadable entry is a cache miss.
+            return null;
         }
+    }
+
+    private static async Task<CacheAttribution?> EvaluateAttributionAsync(string project, TimeSpan timeout,
+        CancellationToken cancellation)
+    {
+        var sdk = await DotnetProcess.RunAsync(Path.GetDirectoryName(project)!, timeout, cancellation,
+            "msbuild", project, "-nologo", "-getProperty:MSBuildSDKsPath",
+            "-getProperty:ProjectAssetsFile", "-getProperty:TargetPath");
+        if (sdk.ExitCode != 0 || sdk.TimedOut)
+            return null;
+
+        using var evaluation = JsonDocument.Parse(sdk.Output);
+        var properties = evaluation.RootElement.GetProperty("Properties");
+        return new CacheAttribution(properties.GetProperty("MSBuildSDKsPath").GetString()!,
+            properties.GetProperty("ProjectAssetsFile").GetString()!, properties.GetProperty("TargetPath").GetString()!);
     }
 
     public Dictionary<string, RunResult>? FindComplete(string[] ids)
@@ -148,7 +207,11 @@ internal sealed class OutcomeCache
     {
         try
         {
-            return !reused || Fingerprint(snapshotRoot!, cancellation) == fingerprint;
+            if (!reused)
+                return true;
+
+            revalidated = Fingerprint(snapshotRoot!, cancellation) == fingerprint;
+            return revalidated;
         }
         catch (Exception ex) when (Unavailable(ex))
         {
@@ -173,10 +236,10 @@ internal sealed class OutcomeCache
             if (previous is not null && previous.Outcomes.Count == recorded.Count &&
                 recorded.All(row => previous.Outcomes.TryGetValue(row.Key, out var outcome) && outcome == row.Value))
                 return;
-            if (Fingerprint(snapshotRoot!, cancellation) != fingerprint)
+            if (!revalidated && Fingerprint(snapshotRoot!, cancellation) != fingerprint)
                 return;
 
-            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded));
+            var payload = JsonSerializer.SerializeToUtf8Bytes(new Entry(fingerprint, recorded, workspaceFingerprint));
             var directory = Path.GetDirectoryName(path)!;
             var temporary = Path.Combine(directory, $".rmut-outcomes-{Guid.NewGuid():N}.tmp");
             try
@@ -201,7 +264,7 @@ internal sealed class OutcomeCache
         }
     }
 
-    private string Fingerprint(string snapshot, CancellationToken cancellation)
+    private string Fingerprint(string snapshot, CancellationToken cancellation, bool workspaceOnly = false)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(value)));
@@ -241,6 +304,8 @@ internal sealed class OutcomeCache
         Add(RuntimeInformation.OSDescription);
         Add(RuntimeInformation.RuntimeIdentifier);
         AddTree("workspace", snapshot);
+        if (workspaceOnly)
+            return Convert.ToHexString(hash.GetHashAndReset());
         foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
                      .OrderBy(entry => (string)entry.Key, StringComparer.Ordinal))
         {

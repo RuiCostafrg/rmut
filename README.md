@@ -22,6 +22,20 @@ Add `--json report.json` to save the baseline and individual mutant outcomes.
 
 Rmut stops with a discovery error, before running any mutant, when a production file contains conditional compilation (`#if`) or C# syntax its Rust parser does not support.
 
+### Discovery modes
+
+Use `--discovery stryker` to opt into the broader Rust discovery profile used
+for SmartEnum conformance. It adds block and statement removal, pattern
+negation, condition and boolean negation, string replacement, and additional
+unary, update and bitwise operators, plus conditional forcing, LINQ member
+substitutions and initializer removal. The default `--discovery binary` selects
+the binary operator inventory, including both Stryker relational alternatives
+for each of `<`, `<=`, `>` and `>=`. Runs on older versions with one
+alternative per comparison can report fewer mutants. New non-switchable edits run in
+fresh mode, including when switched execution is requested. See the
+[SmartEnum comparison](benchmarks/STRYKER-5.1.0.md#smartenum-discovery) for
+the remaining inventory and outcome gaps.
+
 ### Execution modes
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
@@ -37,6 +51,11 @@ adapters, or test targets through MSBuild should use project-based execution.
 The original baseline and fresh fallback still run through the test project.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
+
+Use `--execution switched --switched-test-assembly RELATIVE_DLL --switched-workers 2 --switched-tests-isolated true` only when concurrent test
+runs can safely share the same machine. Each mutant gets a private workspace and
+test process. The suite must isolate resources outside that workspace, including
+fixed ports, absolute paths, and databases. Use one worker if isolation is uncertain.
 
 ## Verify a local package
 

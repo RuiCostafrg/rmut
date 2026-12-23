@@ -10,13 +10,18 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string project;
     private readonly string framework;
     private readonly string testAssembly;
+    private readonly string testProject;
+    private readonly string? testProjectContents;
     private readonly string projectContents;
+    private readonly bool directBaseline;
 
-    private CompilerReplay(string project, string framework, string testAssembly)
+    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline)
     {
         this.project = project;
         this.framework = framework;
         this.testAssembly = testAssembly;
+        this.testProject = testProject;
+        this.directBaseline = directBaseline;
         var target = new XElement("Project",
             new XElement("Target", new XAttribute("Name", "RmutCaptureCompilerPlan"),
                 new XAttribute("AfterTargets", "CoreCompile"),
@@ -32,6 +37,22 @@ internal sealed class CompilerReplay : IDisposable
         try
         {
             projectContents = File.ReadAllText(project);
+            if (captureAttribution)
+            {
+                testProjectContents = File.ReadAllText(testProject);
+                target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureTestAttribution"),
+                    new XAttribute("AfterTargets", "CoreCompile"),
+                    new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)'"),
+                    new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureAttribution)"),
+                        new XAttribute("Lines", "$(MSBuildSDKsPath);$(ProjectAssetsFile);$(TargetPath)"),
+                        new XAttribute("Overwrite", "true"))));
+            }
+            if (directBaseline)
+                target.Add(new XElement("Target", new XAttribute("Name", "RmutCaptureBaselineTest"),
+                    new XAttribute("AfterTargets", "Build"),
+                    new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureTestProject)' And " + BaselineTestPlan.CaptureCondition),
+                    new XElement("WriteLinesToFile", new XAttribute("File", "$(RmutCaptureBaselineTest)"),
+                        new XAttribute("Lines", BaselineTestPlan.CaptureLines), new XAttribute("Overwrite", "true"))));
             target.Save(Path.Combine(capture.FullName, "capture.targets"));
         }
         catch
@@ -47,12 +68,19 @@ internal sealed class CompilerReplay : IDisposable
 
     private string DiscoveryPath => Path.Combine(capture.FullName, "discovery.txt");
 
+    public string BaselineTestPath => Path.Combine(capture.FullName, "baseline-test.txt");
+
+    private string AttributionPath => Path.Combine(capture.FullName, "attribution.txt");
+
     public string[] CaptureArguments => ["-p:ProvideCommandLineArgs=true",
         $"-p:CustomAfterMicrosoftCommonTargets={Path.Combine(capture.FullName, "capture.targets")}",
         $"-p:RmutCaptureProject={project}", $"-p:RmutCapturePath={PlanPath}", $"-p:RmutCaptureImports={ImportsPath}",
-        $"-p:RmutCaptureDiscovery={DiscoveryPath}"];
+        $"-p:RmutCaptureDiscovery={DiscoveryPath}",
+        .. (testProjectContents is not null || directBaseline ? new[] { $"-p:RmutCaptureTestProject={testProject}" } : []),
+        .. (testProjectContents is not null ? new[] { $"-p:RmutCaptureAttribution={AttributionPath}" } : []),
+        .. (directBaseline ? new[] { $"-p:RmutCaptureBaselineTest={BaselineTestPath}" } : [])];
 
-    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, out string? rejection)
+    public static CompilerReplay? TryCreate(string project, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, out string? rejection)
     {
         rejection = "Project settings are outside the supported compiler replay scope.";
         string[] overrides = ["CustomAfterMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonTargets",
@@ -116,7 +144,7 @@ internal sealed class CompilerReplay : IDisposable
             if (expectedTest != testAssembly)
                 return null;
             rejection = null;
-            return new CompilerReplay(project, framework, testAssembly);
+            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {
@@ -138,7 +166,7 @@ internal sealed class CompilerReplay : IDisposable
         return frameworks.Length == 1 ? frameworks[0].Value : null;
     }
 
-    private static bool HasBuildOverrides(string project)
+    internal static bool HasBuildOverrides(string project)
     {
         string[] overrides = ["Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props",
             "Directory.Build.rsp", "MSBuild.rsp", "global.json"];
@@ -192,17 +220,48 @@ internal sealed class CompilerReplay : IDisposable
         }
     }
 
-    private async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation)
+    public async Task<CacheAttribution?> TryReadCacheAttributionAsync(CompilerServer server,
+        CancellationToken cancellation)
+    {
+        if (testProjectContents is null)
+            return null;
+
+        try
+        {
+            if (HasBuildOverrides(testProject) || File.ReadAllText(testProject) != testProjectContents ||
+                !await HasSupportedImportsAsync(server, cancellation))
+                return null;
+
+            var entries = await File.ReadAllLinesAsync(AttributionPath, cancellation);
+            if (entries.Length != 3 || entries.Any(entry => !Path.IsPathFullyQualified(entry)) ||
+                !Path.GetFileName(entries[0]).Equals("Sdks", StringComparison.Ordinal) ||
+                Directory.GetParent(entries[0]) is not { } sdk || !server.IsSdkDirectory(sdk.FullName) ||
+                !Path.GetRelativePath(testAssembly, entries[2]).Equals(".", StringComparison.Ordinal))
+                return null;
+
+            return new CacheAttribution(entries[0], entries[1], entries[2]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    internal async Task<bool> HasSupportedImportsAsync(CompilerServer server, CancellationToken cancellation,
+        bool checkCommonTargetsHooks = false)
     {
         if (!File.Exists(ImportsPath))
             return false;
         var imports = await File.ReadAllLinesAsync(ImportsPath, cancellation);
         return imports.Length == 3 && Path.GetFileName(imports[0]) == imports[0] &&
             imports.Skip(1).Select(path => path.Replace('\\', Path.DirectorySeparatorChar))
-                .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)));
+                .All(path => Path.IsPathFullyQualified(path) && !HasWildcardImports(path, imports[0], server.IsSdkDirectory(path)) &&
+                    (!checkCommonTargetsHooks ||
+                        (!File.Exists(Path.Combine(path, "v" + imports[0], "Custom.Before.Microsoft.Common.targets")) &&
+                         !File.Exists(Path.Combine(path, "v" + imports[0], "Custom.After.Microsoft.Common.targets")))));
     }
 
-    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation, bool standalone)
+    public async Task<bool?> TryBuildAsync(CompilerServer server, TimeSpan timeout, CancellationToken cancellation, bool standalone, Func<Task>? beforeCompilation, Action<string>? log)
     {
         Rejection = "The SDK did not write a compiler plan.";
         if (!File.Exists(PlanPath) || !File.Exists(ImportsPath))
@@ -236,7 +295,12 @@ internal sealed class CompilerReplay : IDisposable
         File.Delete(reference);
         File.Delete(symbols);
         Rejection = "Compiler replay failed to produce the expected outputs.";
+        if (beforeCompilation is not null)
+            await beforeCompilation();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         var compilation = await server.ReplayAsync(directory, timeout, cancellation, arguments, standalone);
+        log?.Invoke(FormattableString.Invariant(
+            $"Switched compiler invocation: {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         if (compilation.ExitCode != 0 || !File.Exists(assembly) || !File.Exists(reference) || !File.Exists(symbols))
             return false;
         Rejection = "Compiler replay changed the production reference assembly.";

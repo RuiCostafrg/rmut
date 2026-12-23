@@ -26,6 +26,6 @@ fi
 python3 -B verification/extract.py > "$work/gate.rs"
 RUSTUP_HOME="$tools/rust/1.100.0/rustup" RUSTUP_TOOLCHAIN=1.100.0 \
   PATH="$tools/rust/1.100.0/bin:$PATH" "$bundle/verus" --crate-type lib "$work/gate.rs" | tee "$work/verdict"
-grep -Fxq 'verification results:: 4 verified, 0 errors' "$work/verdict"
+grep -Fxq 'verification results:: 5 verified, 0 errors' "$work/verdict"
 
 python3 -B verification/replay.py "$work/target/debug/rmut-native"
