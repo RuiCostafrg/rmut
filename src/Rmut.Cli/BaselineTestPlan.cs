@@ -9,9 +9,6 @@ namespace Rmut.Cli;
 internal sealed record BaselineTestPlan(string Assembly, string Console, string Framework,
     IReadOnlyDictionary<string, string> EnvironmentVariables)
 {
-    /// <summary>The only SDK whose test targets were audited. Any other version uses the project's test target.</summary>
-    public const string AuditedSdk = "10.0.404";
-
     private const string EmptyProperties =
         "'$(VSTestSetting)$(RunSettingsFilePath)$(VSTestTestAdapterPath)$(VSTestTestCaseFilter)$(VSTestLogger)$(VSTestListTests)" +
         "$(VSTestDiag)$(VSTestCLIRunSettings)$(VSTestCollect)$(VSTestBlame)$(VSTestBlameCrash)$(VSTestBlameCrashDumpType)" +
@@ -69,7 +66,7 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
                 target != assembly || !File.Exists(assembly) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".deps.json")) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".runtimeconfig.json")) ||
-                !server.IsSdkDirectory(sdk) || Path.GetFileName(sdk) != AuditedSdk ||
+                !server.IsSdkDirectory(sdk) || Path.GetFileName(sdk) != "10.0.404" ||
                 console != Path.Combine(sdk, "vstest.console.dll") || !File.Exists(console) ||
                 !File.Exists(host) || !Path.IsPathFullyQualified(host) ||
                 !rid.EndsWith($"-{RuntimeInformation.ProcessArchitecture}", StringComparison.OrdinalIgnoreCase) ||

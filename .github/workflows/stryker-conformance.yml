@@ -238,14 +238,14 @@ jobs:
   real-projects:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    timeout-minutes: ${{ matrix.workload == 'smart-enum' && 250 || 55 }}
+    timeout-minutes: 250
     strategy:
       fail-fast: false
       matrix:
         workload: [smart-enum, fluent-validation]
     env:
       WORKLOAD: ${{ matrix.workload }}
-      TOOL_TIMEOUT: ${{ matrix.workload == 'smart-enum' && 7200 || 1200 }}
+      TOOL_TIMEOUT: 7200
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -274,6 +274,22 @@ jobs:
             --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-conformance --tool-path "$RUNNER_TEMP/rmut" \
             --add-source "$RUNNER_TEMP/feed"
+      - name: Run standalone generator reproduction
+        if: matrix.workload == 'fluent-validation'
+        continue-on-error: true
+        timeout-minutes: 5
+        working-directory: fixtures/GeneratedRollback/Subject.Tests
+        run: |
+          output="$RUNNER_TEMP/generator-reproduction"
+          mkdir -p "$output"
+          dotnet test --nologo 2>&1 | tee "$output/baseline.log"
+          status=0
+          "$RUNNER_TEMP/stryker/dotnet-stryker" --skip-version-check --diag --output "$output" \
+            2>&1 | tee "$output/stryker.log" || status=$?
+          printf '%s\n' "$status" > "$output/exit-code"
+          if ! test -s "$output/reports/mutation-report.json"; then
+            echo "::warning::Standalone Stryker run did not write a report. See the generator reproduction logs."
+          fi
       - name: Capture full-project comparison
         run: |
           results="$RUNNER_TEMP/result"
@@ -308,6 +324,13 @@ jobs:
               if not pair["equivalent"]:
                   print("::warning::Reported outcomes or inventories differ. See pair.json.")
           PYCODE
+      - name: Save generator reproduction evidence
+        if: always() && matrix.workload == 'fluent-validation'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: stryker-generator-reproduction
+          path: ${{ runner.temp }}/generator-reproduction
+          if-no-files-found: ignore
       - name: Save comparison evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

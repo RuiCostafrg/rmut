@@ -225,11 +225,12 @@ pub fn discover<'a>(
     parser: &mut Parser,
     path: &str,
     source: &'a str,
+    active_source: &str,
     stryker: bool,
     switched: bool,
 ) -> io::Result<Discovery<'a>> {
     let tree = parser
-        .parse(source, None)
+        .parse(active_source, None)
         .ok_or_else(|| io::Error::other("C# parsing failed"))?;
     if tree.root_node().has_error() {
         return Err(io::Error::other(
@@ -246,7 +247,7 @@ pub fn discover<'a>(
     'walk: loop {
         let node = cursor.node();
         if node.kind() == "preproc_if" || node.kind() == "#if" {
-            return Err(io::Error::other("conditional compilation is unsupported"));
+            return Err(io::Error::other("unresolved conditional compilation"));
         }
         // A project-local type can shadow the framework selector even when
         // the compiler's type-conflict warning has been suppressed.
@@ -809,11 +810,11 @@ mod tests {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
 
-        let binary = discover(&mut parser, "Sample.cs", source, false, false).unwrap();
+        let binary = discover(&mut parser, "Sample.cs", source, source, false, false).unwrap();
         assert_eq!(binary.mutations.len(), 1);
         assert_eq!(binary.mutations[0].original, "||");
 
-        let expanded = discover(&mut parser, "Sample.cs", source, true, false).unwrap();
+        let expanded = discover(&mut parser, "Sample.cs", source, source, true, false).unwrap();
         let replacements: Vec<_> = expanded
             .mutations
             .iter()
@@ -849,7 +850,7 @@ mod tests {
             ("class C { int M(int a, int b) => a+-b; }", "a+ +b"),
             ("class C { int M(int a, int b) => a-+b; }", "a- -b"),
         ] {
-            let discovery = discover(&mut parser, "C.cs", source, true, false).unwrap();
+            let discovery = discover(&mut parser, "C.cs", source, source, true, false).unwrap();
             let edited: Vec<_> = discovery
                 .mutations
                 .iter()
@@ -870,7 +871,7 @@ mod tests {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let discovery = discover(&mut parser, "C.cs", source, true, false).unwrap();
+        let discovery = discover(&mut parser, "C.cs", source, source, true, false).unwrap();
         let edits: Vec<_> = discovery
             .mutations
             .iter()
@@ -893,7 +894,7 @@ mod tests {
         parser
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
-        let mutations = discover(&mut parser, "C.cs", &source, stryker, false)
+        let mutations = discover(&mut parser, "C.cs", &source, &source, stryker, false)
             .unwrap()
             .mutations;
         mutations
@@ -969,7 +970,7 @@ mod tests {
             parser
                 .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
                 .unwrap();
-            let mutations = discover(&mut parser, "C.cs", &source, false, true)
+            let mutations = discover(&mut parser, "C.cs", &source, &source, false, true)
                 .unwrap()
                 .mutations;
             let switched: Vec<_> = mutations

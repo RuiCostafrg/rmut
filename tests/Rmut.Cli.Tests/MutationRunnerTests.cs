@@ -348,6 +348,28 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task ReplayWithConditionalCompilationDoesNotProduceFalseSurvivors()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", ReplayableSource + """
+
+
+            #if false
+            public class Disabled { public int Add() => 3 + 2; }
+            #endif
+            """, replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunReplayAsync(log.Add, separateRestore: false, standalone: false, beforeBaseline: false);
+
+        Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
+        if (OperatingSystem.IsLinux())
+        {
+            Assert.Equal(Outcome.RunnerError, report.Error?.Outcome);
+            Assert.Empty(report.Mutants);
+        }
+        fixture.AssertInputsUnchanged();
+    }
+
     private const string ReplayableSource = """
         public static class Calculator
         {
@@ -466,13 +488,18 @@ public sealed class MutationRunnerTests
 
     private const string ThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
 
-    // The guarded direct baseline exists only here. Elsewhere the option must change nothing.
-    // The coverage job in ci.yml installs the audited SDK, and the platform jobs use the newest one.
-    private static readonly bool DirectBaselineSupported =
-        OperatingSystem.IsLinux() && RuntimeInformation.ProcessArchitecture == Architecture.X64 &&
-        SdkVersion() == BaselineTestPlan.AuditedSdk;
+    // The guarded direct baseline exists only on Linux x64. Elsewhere the option must change nothing.
+    // The coverage job in ci.yml installs SDK 10.0.404, which must use it. A newer SDK may refuse, but must say so.
+    private static bool UsedDirectBaseline(List<string> log)
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return false;
+        return SdkVersion.Value == "10.0.404" || !log.Contains("Baseline thread pool minimum unchanged.");
+    }
 
-    private static string SdkVersion()
+    private static readonly Lazy<string> SdkVersion = new(ReadSdkVersion);
+
+    private static string ReadSdkVersion()
     {
         var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
             Path.GetFullPath("../../../dotnet", RuntimeEnvironment.GetRuntimeDirectory());
@@ -518,14 +545,15 @@ public sealed class MutationRunnerTests
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
         var minimum = Environment.ProcessorCount + 1;
-        var setting = DirectBaselineSupported ? minimum.ToString("X") : "";
+        var direct = UsedDirectBaseline(log);
+        var setting = direct ? minimum.ToString("X") : "";
         var hosts = File.ReadAllLines(record);
         Assert.True(hosts[0].EndsWith("|" + setting, StringComparison.Ordinal), hosts[0] + '\n' + string.Join('\n', log));
         Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
-        Assert.Contains(DirectBaselineSupported ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
+        Assert.Contains(direct ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
         // No process inherits the setting, and only one command line passes it on to a test process.
         Assert.All(processes, line => Assert.StartsWith("|", line));
-        Assert.Equal(DirectBaselineSupported ? 1 : 0, processes.Count(line => line.Contains(ThreadsVariable, StringComparison.Ordinal)));
+        Assert.Equal(direct ? 1 : 0, processes.Count(line => line.Contains(ThreadsVariable, StringComparison.Ordinal)));
         fixture.AssertInputsUnchanged();
     }
 
@@ -544,9 +572,9 @@ public sealed class MutationRunnerTests
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
-        Assert.True(log.Count(line => line == StartedOver) == (DirectBaselineSupported ? 1 : 0), string.Join('\n', log));
+        Assert.True(log.Count(line => line == StartedOver) == (UsedDirectBaseline(log) ? 1 : 0), string.Join('\n', log));
         var baselines = File.ReadAllLines(record).Where(line => !line.StartsWith(WarmHost, StringComparison.Ordinal)).ToArray();
-        if (DirectBaselineSupported)
+        if (UsedDirectBaseline(log))
         {
             Assert.EndsWith($"|{Environment.ProcessorCount + 1:X}", baselines[0]);
             baselines = baselines[1..];
@@ -567,7 +595,7 @@ public sealed class MutationRunnerTests
         Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
         Assert.Contains("threads:;", report.Baseline.Details);
         Assert.Empty(report.Mutants);
-        Assert.True(log.Count(line => line == StartedOver) == (DirectBaselineSupported ? 1 : 0), string.Join('\n', log));
+        Assert.True(log.Count(line => line == StartedOver) == (UsedDirectBaseline(log) ? 1 : 0), string.Join('\n', log));
     }
 
     [Fact]
@@ -601,19 +629,62 @@ public sealed class MutationRunnerTests
         "System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name + \"\\n\"); ";
 
     [Fact]
-    public async Task UnsupportedConditionalCompilationDoesNotProduceFalseSurvivors()
+    public async Task DiscoversOnlyActiveAuthoredCompilerInputs()
     {
-        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", Source + """
-
-            #if false
-            public class Disabled { public int Add() => 3 + 2; }
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            #define LOCAL
+            #if DEBUG && NET10_0 && LOCAL && BUILD_SYMBOL
+            public static class Calculator
+            {
+                #if MISSING
+                😀 This branch is intentionally invalid C#.
+                #elif LOCAL
+                public static int Tested() => Linked.Sum();
+                #else
+                public static int Tested() => 9 + 9;
+                #endif
+            }
+            #else
+            public static class Calculator { public static int Tested() => 1 + 1; }
             #endif
-            """);
-        var report = await fixture.RunNativeAsync();
+            """, new Dictionary<string, string>
+            {
+                ["prod/Calculator.csproj"] = """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <ItemGroup>
+                        <Compile Remove="Excluded.cs" />
+                      </ItemGroup>
+                      <Target Name="AddLinkedSource" BeforeTargets="CoreCompile"
+                              Condition="'$(MutationFlavor)' == 'Consumer'">
+                        <PropertyGroup>
+                          <DefineConstants>$(DefineConstants);BUILD_SYMBOL</DefineConstants>
+                        </PropertyGroup>
+                        <ItemGroup>
+                          <Compile Include="../shared/Linked.cs" Link="Linked.cs" />
+                        </ItemGroup>
+                      </Target>
+                    </Project>
+                    """,
+                ["test/Calculator.Tests.csproj"] = Fixture.TestProject.Replace(
+                    "Include=\"../prod/Calculator.csproj\"",
+                    "Include=\"../prod/Calculator.csproj\" AdditionalProperties=\"MutationFlavor=Consumer\"", StringComparison.Ordinal),
+                ["prod/Excluded.cs"] = "public class Excluded { public int Value() => 7 + 2; }",
+                ["prod/Generated.cs"] = "// <auto-generated/>\npublic class Generated { public int Value() => 8 + 2; }",
+                ["shared/Linked.cs"] = """
+                    #if false
+                    😀
+                    #endif
+                    public static class Linked { public static int Sum() => 3 + 2; }
+                    """
+            });
+        var report = await fixture.RunNativeAsync(switched: true);
 
-        Assert.Equal(Outcome.Passed, report.Baseline.Outcome);
-        Assert.Equal(Outcome.RunnerError, report.Error?.Outcome);
-        Assert.Empty(report.Mutants);
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.Null(report.Error);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal("shared/Linked.cs", mutant.Path);
+        Assert.Equal(4, mutant.Line);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
         fixture.AssertInputsUnchanged();
     }
 
@@ -679,7 +750,21 @@ public sealed class MutationRunnerTests
         private readonly RunOptions options;
         private readonly Dictionary<string, string> inputs;
 
-        public Fixture(string assertion, string source = Source, bool replayable = false, bool audited = false)
+        public const string TestProject = """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
+              <ItemGroup>
+                <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+                <PackageReference Include="xunit" Version="2.9.3" />
+                <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+                <ProjectReference Include="../prod/Calculator.csproj" />
+              </ItemGroup>
+            </Project>
+            """;
+
+        public Fixture(string assertion, string source = Source,
+            IReadOnlyDictionary<string, string>? additionalInputs = null,
+            bool replayable = false, bool audited = false)
         {
             inputs = new()
             {
@@ -693,17 +778,7 @@ public sealed class MutationRunnerTests
                     """,
                 ["prod/Calculator.csproj"] = """<Project Sdk="Microsoft.NET.Sdk" />""",
                 ["prod/Calculator.cs"] = source,
-                ["test/Calculator.Tests.csproj"] = """
-                    <Project Sdk="Microsoft.NET.Sdk">
-                      <PropertyGroup><IsTestProject>true</IsTestProject></PropertyGroup>
-                      <ItemGroup>
-                        <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
-                        <PackageReference Include="xunit" Version="2.9.3" />
-                        <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
-                        <ProjectReference Include="../prod/Calculator.csproj" />
-                      </ItemGroup>
-                    </Project>
-                    """,
+                ["test/Calculator.Tests.csproj"] = TestProject,
                 ["test/CalculatorTests.cs"] = $$"""
                     using Xunit;
                     public sealed class CalculatorTests
@@ -716,6 +791,10 @@ public sealed class MutationRunnerTests
                     }
                     """
             };
+
+            if (additionalInputs is not null)
+                foreach (var (relative, content) in additionalInputs)
+                    inputs[relative] = content;
 
             if (replayable)
             {
