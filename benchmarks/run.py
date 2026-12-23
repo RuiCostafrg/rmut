@@ -181,7 +181,7 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
             pairs = zip(options[::2], options[1::2], strict=True)
             excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--switched-test-host"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--switched-test-host", "--switched-build"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -423,6 +423,11 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 reused_ids = hits if args.scenario == "incremental" else []
                 if sorted([*switched_ids, *reused_ids]) != sorted(expected_ids):
                     raise ValueError("Rmut did not use switched execution for every mutant")
+            if spec.get("require_split_build") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                result["split_build"] = any(line.startswith("Split build finish: ") for line in log)
+                if not result["split_build"] or any(line.startswith(("Split build rejected.", "Split build unavailable.")) for line in log):
+                    raise ValueError("Rmut did not use the split build")
             if spec.get("require_warm_host") and not fresh:
                 warm_ids = re.findall(r"^Warm execution ([a-fA-F0-9]{64})$", (directory / "tool.log").read_text(), re.M)
                 result["warm_mutants"] = len(warm_ids)
@@ -554,7 +559,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-warm", "incremental-switched-warm-separate", "incremental-switched-warm-standalone", "incremental-switched-warm-before-test", "incremental-switched-warm-direct-baseline"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-warm", "incremental-switched-warm-separate", "incremental-switched-warm-standalone", "incremental-switched-warm-before-test", "incremental-switched-warm-direct-baseline", "incremental-switched-warm-captured", "incremental-switched-warm-split"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (

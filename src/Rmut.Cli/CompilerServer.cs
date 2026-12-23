@@ -79,6 +79,11 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
                 "/noconfig", .. arguments, "/warnaserror+:0436"]);
     }
 
+    public Task<ProcessResult> CompileAsync(string directory, TimeSpan timeout, CancellationToken cancellation,
+        string[] arguments) => DotnetProcess.RunAsync(directory, timeout, cancellation,
+            new Dictionary<string, string>([SplitBuild.ShortLived]),
+            ["exec", Path.Combine(Path.GetDirectoryName(assembly)!, "csc.dll"), $"/shared:{pipe}", "/noconfig", .. arguments]);
+
     public async ValueTask DisposeAsync()
     {
         var shutdown = await DotnetProcess.RunAsync(Path.GetDirectoryName(assembly)!, TimeSpan.FromSeconds(15), CancellationToken.None,

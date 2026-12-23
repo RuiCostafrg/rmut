@@ -68,6 +68,11 @@ internal static class NativeRunner
 
             var report = await RunEngineAsync(binary, session, log, cancellation);
             var compilerStopped = await session.TryStopCompilerAsync();
+            if (session.SplitBuildMismatch)
+            {
+                log("Retrying with the normal build.");
+                return await RunAsync(options with { SplitBuild = false }, timeout, log, cancellation);
+            }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
                 if (compilerStopped)
@@ -76,7 +81,7 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false }, timeout, cancellation);
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, WarmTestHost = false, SplitBuild = false }, timeout, cancellation);
             return await RunEngineAsync(binary, retry, log, cancellation);
         }
         finally
