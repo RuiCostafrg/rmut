@@ -7,7 +7,7 @@ import run
 name, rmut, logger, out = sys.argv[1], sys.argv[2], sys.argv[3], Path(sys.argv[4]).resolve()
 out.mkdir(parents=True)
 entry = json.loads((run.ROOT / "benchmarks/diagnose.json").read_text())[name]
-spec, options = entry["spec"], entry["variants"]["best"]
+spec, options = entry["spec"], entry["variants"]["warm"]
 upstream, work, dump = out / "upstream", out / "work", out / "dump"
 subprocess.run(["git", "init", "--quiet", str(upstream)], check=True)
 subprocess.run(["git", "-C", str(upstream), "fetch", "--quiet", "--depth=1", spec["repository"], spec["revision"]], check=True)
@@ -142,6 +142,9 @@ def replay(label, content=None):
 
 get = lambda key: next((a.split(":", 1)[1].strip('"') for a in arguments if a.startswith(key + ":")), None)
 products = [str((production.parent / p).resolve().relative_to(work)) for p in map(get, ("/out", "/pdb", "/refout")) if p]
+symbols = str(Path(products[0]).with_suffix(".pdb"))
+if symbols in s0 and symbols not in products: products.append(symbols)
+say("symbols are", "a separate file" if symbols in s0 else "inside the assembly")
 r0 = replay("replay-S0")
 say("replay of S0 differs from MSBuild in", [p for p in products if r0.get(p) != s0.get(p)], "of", products)
 copies = [p for p in s0 if Path(p).name == f"{stem}.dll" and "/ref" not in p]
@@ -153,6 +156,7 @@ bin_only = lambda d: {k: v for k, v in d.items() if (work / k).is_relative_to(te
 say("test output files", len(bin_only(s1)), "that differ between full builds of S0 and S1:", changed(bin_only(s0), bin_only(s1)))
 say("files outside the test output that differ", [p for p in changed(s0, s1) if p not in bin_only(s1)])
 say("replay of S1 differs from the full build of S1 in", [p for p in products if r1.get(p) != s1.get(p)], "of", products)
+say("test output copies of the replayed files equal the full build of S1:", all(s1[c] == r1[p] for p in products if "/ref" not in p for c in bin_only(s1) if Path(c).name == Path(p).name))
 steps = lambda f: collections.Counter((r["kind"], r["name"], r.get("project"), r.get("file")) for r in map(json.loads, (out / f).open()) if r["kind"] in ("task", "target"))
 a, b = steps("steps.jsonl"), steps("steps-s1.jsonl")
 say("steps that ran for only one of S0 and S1", [str(x) for x in ((a - b) + (b - a))])
