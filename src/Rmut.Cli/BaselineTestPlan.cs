@@ -66,7 +66,7 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
                 target != assembly || !File.Exists(assembly) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".deps.json")) ||
                 !File.Exists(Path.ChangeExtension(assembly, ".runtimeconfig.json")) ||
-                !server.IsSdkDirectory(sdk) || Path.GetFileName(sdk) != "10.0.404" ||
+                !server.IsSdkDirectory(sdk) || !IsAuditedSdkBand(Path.GetFileName(sdk)) ||
                 console != Path.Combine(sdk, "vstest.console.dll") || !File.Exists(console) ||
                 !File.Exists(host) || !Path.IsPathFullyQualified(host) ||
                 !rid.EndsWith($"-{RuntimeInformation.ProcessArchitecture}", StringComparison.OrdinalIgnoreCase) ||
@@ -95,6 +95,12 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
             return null;
         }
     }
+
+    // Patch releases of one feature band keep the test console's arguments. The hashes
+    // above still reject a patch that changes how `dotnet test` starts it.
+    internal static bool IsAuditedSdkBand(string sdk) =>
+        sdk.Length == "10.0.4xx".Length && sdk.StartsWith("10.0.4", StringComparison.Ordinal) &&
+        char.IsAsciiDigit(sdk[6]) && char.IsAsciiDigit(sdk[7]);
 
     private static string? FindAmbientTestOverride()
     {
