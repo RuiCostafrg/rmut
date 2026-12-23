@@ -65,3 +65,29 @@ jobs:
           git checkout -- src
       - name: CLI tests
         run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal'
+  wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Baseline wait
+        run: |
+          command -v strace || { sudo apt-get update && sudo apt-get install -y strace; }
+          lscpu | grep 'Model name'
+          python3 -B benchmarks/baseline_wait.py "$RUNNER_TEMP/wait"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: wait-${{ matrix.copy }}
+          path: ${{ runner.temp }}/wait
