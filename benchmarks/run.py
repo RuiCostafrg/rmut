@@ -2,6 +2,7 @@
 """Run Stryker.NET 5.1.0 and Rmut on frozen inputs with per-run cgroup accounting."""
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -81,7 +82,28 @@ class Cgroup:
         }
 
 
-def execute(command, cwd, log, timeout, parent=None):
+def sample_memory(group, stream):
+    started = time.time()
+    current = int((group.path / "memory.current").read_text())
+    peak = int((group.path / "memory.peak").read_text())
+    charge = counters(group.path, "memory.stat")
+    processes = []
+    for pid in (group.path / "cgroup.procs").read_text().split():
+        proc = Path("/proc") / pid
+        try:
+            command = (proc / "cmdline").read_bytes().decode(errors="replace").rstrip("\0").split("\0")
+            pss = next((int(line.split()[1]) for line in (proc / "smaps_rollup").read_text().splitlines()
+                        if line.startswith("Pss:")), None)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        processes.append({"pid": int(pid), "command": command, "pss_kib": pss})
+    print(json.dumps({"time": started, "sample_finished": time.time(),
+                      "memory_current_bytes": current, "memory_peak_bytes": peak,
+                      "charge": {key: int(charge[key]) for key in ("anon", "file", "kernel", "shmem")},
+                      "processes": processes}), file=stream)
+
+
+def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
             with subprocess.Popen(command, cwd=cwd, env=ENV, stdout=stream,
@@ -102,11 +124,23 @@ def execute(command, cwd, log, timeout, parent=None):
         with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
-                code = process.wait(timeout=timeout)
-                while group.populated():
-                    if time.monotonic() >= deadline:
-                        raise TimeoutError("Process tree stayed alive past timeout")
-                    time.sleep(0.01)
+                memory = log.with_name("memory.jsonl").open("w") if profile else None
+                with memory or contextlib.nullcontext():
+                    while memory and process.poll() is None:
+                        sample_memory(group, memory)
+                        try:
+                            process.wait(timeout=min(0.05, max(0, deadline - time.monotonic())))
+                        except subprocess.TimeoutExpired:
+                            if time.monotonic() >= deadline:
+                                raise
+                    code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                    # Descendants can outlive the launcher, so sample until the group is empty.
+                    while group.populated():
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("Process tree stayed alive past timeout")
+                        if memory:
+                            sample_memory(group, memory)
+                        time.sleep(0.05 if memory else 0.01)
             except (subprocess.TimeoutExpired, TimeoutError, KeyboardInterrupt):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
@@ -145,9 +179,9 @@ def tool_command(tool, args, spec, workspace, directory, *, seed=False, fresh=Fa
         options = spec.get("rmut_seed_args" if seed else "rmut_args", [])
         if fresh:
             pairs = zip(options[::2], options[1::2], strict=True)
-            excluded = {"--outcome-cache", "--cache-inputs"}
+            excluded = {"--outcome-cache", "--cache-inputs", "--cache-attribution", "--cache-validation"}
             if spec.get("verify_outcome_reuse"):
-                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-test-host"))
+                excluded.update(("--execution", "--switched-test-assembly", "--switched-compiler", "--switched-restore", "--switched-replay-process", "--switched-workers", "--switched-tests-isolated", "--switched-baseline", "--switched-test-host"))
             options = [arg for key, value in pairs if key not in excluded for arg in (key, value)]
         command.extend(
             arg.replace("{workspace}", str(workspace)).replace("{run_dir}", str(run_dir))
@@ -258,8 +292,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
     result = {"command": command, "cwd": str(cwd)}
     records = {}
     try:
+        profile = getattr(args, "memory_profile", False)
         result.update(execute(command, cwd, directory / "tool.log", args.timeout,
-                              args.cgroup if args.measure and not seed and not fresh else None))
+                              args.cgroup if profile or (args.measure and not seed and not fresh) else None,
+                              profile=profile))
         if tool == "stryker":
             report = (directory if fresh else workspace.parent) / "reports" / "mutation-report.json"
             if not report.is_file():
@@ -271,6 +307,8 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
             if args.scenario == "incremental":
                 log = (directory / "tool.log").read_text()
                 result["baseline_loaded"] = "Found baseline report for current branch" in log
+                if spec.get("require_two_worker_batches") and "max of 2 parallel testsessions" not in log:
+                    raise ValueError("Stryker did not confirm the two-worker budget")
                 changes = re.findall(r"\b(\d+) files changed\b", log)
                 if len(changes) == 1:
                     result["git_changed_files"] = int(changes[0])
@@ -281,6 +319,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
         else:
             data = json.loads(report.read_text())
             records = rmut_records(data, workspace)
+            hits = []
             if args.scenario == "incremental":
                 hits = re.findall(r"^Reused outcome ([a-fA-F0-9]{64})$",
                                   (directory / "tool.log").read_text(), re.M)
@@ -289,6 +328,82 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     raise ValueError("Invalid Rmut mutant or cache-hit identities")
                 result["mutant_ids"] = sorted(ids)
                 result["reused_outcomes"] = len(hits)
+                timing = re.findall(r"^Outcome cache (validation|attribution|fingerprint|precheck|save): ([0-9.]+) s$",
+                                    (directory / "tool.log").read_text(), re.M)
+                result["cache_seconds"] = {phase: float(seconds) for phase, seconds in timing}
+            if spec.get("require_captured_attribution") and not fresh:
+                result["captured_attribution"] = (
+                    "Captured cache attribution used." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["captured_attribution"]:
+                    raise ValueError("Rmut did not validate the captured cache attribution")
+            baseline_times = re.findall(r"^Original baseline test: ([0-9.]+) s$",
+                                        (directory / "tool.log").read_text(), re.M)
+            if baseline_times:
+                result["original_baseline_seconds"] = float(baseline_times[-1])
+            if spec.get("require_direct_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                result["direct_baseline"] = "Guarded direct baseline used." in log
+                if not result["direct_baseline"]:
+                    raise ValueError("Rmut did not use the guarded direct original baseline; see tool.log")
+            log = (directory / "tool.log").read_text().splitlines()
+            overlap = [float(match[1]) for line in log
+                       if (match := re.fullmatch(r"Outcome cache replay preparation overlap: ([0-9.]+) s", line))]
+            if overlap:
+                result["cache_replay_overlap_seconds"] = overlap[-1]
+            if spec.get("verify_cache_overlap") and not fresh:
+                if hits and overlap:
+                    raise ValueError("Rmut deferred validation despite reusing outcomes")
+                if not hits and not overlap:
+                    raise ValueError("Rmut did not record deferred cache validation; see tool.log")
+            phases = [match.groups() for line in log if (match := re.fullmatch(
+                r"(Original baseline restore|Original baseline build|Switched compiler invocation): ([0-9.]+) s", line))]
+            if phases:
+                result["build_phase_seconds"] = {phase: float(seconds) for phase, seconds in phases}
+            switched_times = [match.groups() for line in log
+                              if (match := re.fullmatch(r"Switched (control|mutant) test: ([0-9.]+) s", line))]
+            if switched_times:
+                result["switched_test_seconds"] = {
+                    phase: [float(seconds) for stage, seconds in switched_times if stage == phase]
+                    for phase in ("control", "mutant")
+                }
+            if spec.get("require_direct_switched_tests") and not fresh:
+                controls = log.count("Guarded direct switched control used.")
+                mutants = log.count("Guarded direct switched mutant used.")
+                expected = len(data["mutants"]) - len(hits)
+                if (controls, mutants) != (int(expected > 0), expected):
+                    raise ValueError("Rmut did not use the guarded direct launcher for every switched test")
+            if spec.get("require_two_worker_batches") and not fresh:
+                batches = (directory / "tool.log").read_text().splitlines().count("Switched batch: 2.")
+                result["two_worker_batches"] = batches
+                expected = 0 if hits and len(hits) == len(data["mutants"]) else len(data["mutants"]) // 2
+                if batches != expected:
+                    raise ValueError("Rmut did not dispatch the expected two-worker batches")
+            if spec.get("require_replay_before_baseline") and not fresh:
+                log = (directory / "tool.log").read_text().splitlines()
+                if "Baseline: Passed" not in log:
+                    raise ValueError(f"Rmut original baseline did not pass ({data['baseline']['outcome']}); see tool.log")
+                baseline = log.index("Baseline: Passed")
+                replay_marker = "Shared compiler replay completed before baseline tests."
+                replay_before = replay_marker in log and log.index(replay_marker) < baseline
+                result["replay_before_baseline"] = replay_before
+                if any(line.startswith(("Reused outcome ", "Switched execution ")) for line in log[:baseline]):
+                    raise ValueError("Rmut reported mutation outcomes before validating the original baseline")
+                if hits and len(hits) == len(data["mutants"]):
+                    if replay_marker in log:
+                        raise ValueError("Rmut replayed compilation despite reusing all outcomes")
+                elif not replay_before:
+                    raise ValueError("Rmut did not use shared replay before baseline testing")
+            if spec.get("require_standalone_replay") and not fresh:
+                result["compiler_stopped_before_baseline"] = (
+                    "Private compiler stopped before baseline tests." in (directory / "tool.log").read_text().splitlines()
+                )
+                if not result["compiler_stopped_before_baseline"]:
+                    raise ValueError("Rmut kept the private compiler during the baseline test")
+            if spec.get("require_separate_restore") and not fresh:
+                result["separate_restore"] = "Separate baseline restore used." in (directory / "tool.log").read_text().splitlines()
+                if not result["separate_restore"]:
+                    raise ValueError("Rmut did not use a separate baseline restore")
             if spec.get("require_captured_discovery") and not fresh:
                 result["captured_discovery"] = "Captured source discovery used." in (directory / "tool.log").read_text().splitlines()
                 if not result["captured_discovery"]:
@@ -394,6 +509,7 @@ def main():
     parser.add_argument("--rmut", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cgroup", type=Path)
+    parser.add_argument("--memory-profile", action="store_true")
     parser.add_argument("--checkout", type=Path)
     parser.add_argument("--scenario", choices=["clean", "incremental"], default="clean")
     parser.add_argument("--incremental-patch", type=Path)
@@ -404,6 +520,8 @@ def main():
                         help="exit 1 when a performance target is missed or inconclusive")
     args = parser.parse_args()
     args.measure = args.mode == "measure"
+    if args.memory_profile and (args.measure or args.cgroup is None or args.scenario != "incremental"):
+        parser.error("--memory-profile requires an incremental compare with --cgroup")
     if args.measure and (args.cgroup is None or args.pairs < 5 or args.warmups < 1):
         parser.error("measure requires --cgroup, at least five pairs and at least one warmup pair")
     if args.require_targets and args.scenario == "incremental":
@@ -436,7 +554,7 @@ def main():
         parser.error("This workload requires --scenario incremental")
     if args.scenario == "incremental":
         production_patch = ROOT / "benchmarks/incremental/production.patch"
-        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-warm"} or
+        if args.measure and (args.workload not in {"incremental-operators", "incremental-switched-assembly", "incremental-switched-replay", "incremental-switched-separate-restore", "incremental-switched-standalone-replay", "incremental-switched-replay-before-test", "incremental-switched-two-workers", "incremental-switched-captured-attribution", "incremental-switched-direct-baseline", "incremental-switched-direct-tests", "incremental-switched-cache-overlap", "incremental-switched-integrated-baseline", "incremental-switched-warm", "incremental-switched-warm-separate", "incremental-switched-warm-standalone", "incremental-switched-warm-before-test", "incremental-switched-warm-direct-baseline"} or
                              args.incremental_patch != production_patch or not spec.get("verify_outcome_reuse")):
             parser.error("incremental measurement requires the verified production-edit workload")
         if not all(spec.get(key) for key in (
@@ -472,14 +590,15 @@ def main():
             "DOTNET_ROOT", "DOTNET_GCRegionRange", "DOTNET_GCHeapHardLimit",
             "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", "DOTNET_ROLL_FORWARD",
         ) if key in ENV},
-        "cgroup": str(args.cgroup) if args.measure else None,
+        "cgroup": str(args.cgroup) if args.measure or args.memory_profile else None,
+        "memory_profile": args.memory_profile,
         "package_sha256": {
             "stryker": package_hash(args.stryker, "dotnet-stryker", STRYKER_VERSION),
             "rmut": package_hash(args.rmut, "rmut", candidate_version[1]),
         },
     })
 
-    if args.measure:
+    if args.measure or args.memory_profile:
         try:
             preflight(args.cgroup, args.output)
         except (OSError, ValueError) as error:
