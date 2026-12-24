@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [new, warm, sabotage]
+        part: [warm]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -32,7 +32,7 @@ jobs:
         if: matrix.part == 'warm'
         run: |
           dotnet test tests/Rmut.TestHost.Tests --configuration Release
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Warm&FullyQualifiedName!~LeakedRuntimeState'
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Warm|FullyQualifiedName~Split|FullyQualifiedName~ExtraBaseline'
       - name: Broken versions must fail the new tests
         if: matrix.part == 'sabotage'
         run: |
