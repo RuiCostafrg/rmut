@@ -28,6 +28,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
 
     private async Task<Reply> BuildAsync(string id, CancellationToken cancellation)
     {
+        var t = T.Now;
         current = null;
         if (testsRan)
             workspace.RestoreSnapshot(new Workspace(original.Root, cancellation, includeBuildOutputs: true));
@@ -41,7 +42,9 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         var source = sourceOf[id];
         replaced.Add(Path.GetRelativePath(workspace.Root, source));
         File.Copy(SavedSource(id), source, overwrite: true);
+        T.Log("r.prepare", t); t = T.Now;
         var reply = await build.BuildAsync(source, workspace, cancellation);
+        T.Log("r.build", t);
         if (reply.Status == CompileStatus.Emitted)
             current = id;
         return reply;

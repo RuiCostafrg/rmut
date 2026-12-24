@@ -166,6 +166,7 @@ internal sealed class ProjectCompiler
     private Reply Emit(Compilation compilation, out Files? files)
     {
         files = null;
+        var t = T.Now;
         EmbeddedText[] generated = [];
         if (generators is not null)
         {
@@ -179,6 +180,7 @@ internal sealed class ProjectCompiler
             generated = [.. result.GetRunResult().GeneratedTrees.Select(tree => EmbeddedText.FromSource(tree.FilePath, tree.GetText()))];
         }
 
+        T.Log("c.generators", t); t = T.Now;
         using var assembly = new MemoryStream();
         using var symbols = new MemoryStream();
         using var reference = new MemoryStream();
@@ -187,6 +189,7 @@ internal sealed class ProjectCompiler
             manifestContents: null, iconInIcoFormat: null);
         var emitted = compilation.Emit(assembly, symbols, arguments.DocumentationPath is null ? null : documentation,
             version, options: emitOptions, embeddedTexts: generated, metadataPEStream: reference);
+        T.Log("c.emit", t); t = T.Now;
         var errors = emitted.Diagnostics.Where(Stops).ToArray();
         if (!emitted.Success || errors.Length != 0)
         {
@@ -202,6 +205,7 @@ internal sealed class ProjectCompiler
             var analysis = compilation.WithAnalyzers(analyzers, new CompilationWithAnalyzersOptions(analyzerOptions,
                 (exception, _, _) => failure = exception, concurrentAnalysis: true, logAnalyzerExecutionTime: false));
             var found = analysis.GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
+            T.Log("c.analyzers", t);
             if (failure is not null)
                 return new Reply(CompileStatus.Unsupported, $"A code analyzer failed: {failure.Message}");
             if (found.FirstOrDefault(Stops) is { } finding)

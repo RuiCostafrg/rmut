@@ -145,8 +145,16 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private async Task<WarmResult> SelectAndRunAsync(string? id, WarmRun run, CancellationToken cancellation) =>
         await select(id, cancellation) is { } mutant
-            ? await host.RunAsync(mutant.Environment, run, cancellation, mutant.Files)
+            ? await Timed(host.RunAsync(mutant.Environment, run, cancellation, mutant.Files), id is null ? "r.control" : "r.test")
             : new WarmResult(WarmOutcome.Unknown, Detail: "The mutant could not be built again.");
+
+    private static async Task<WarmResult> Timed(Task<WarmResult> task, string name)
+    {
+        var t = T.Now;
+        var result = await task;
+        T.Log(name, t);
+        return result;
+    }
 
     private async Task<(WarmResult Result, bool Unclear)> RunAsync(string id, WarmRun run, CancellationToken cancellation)
     {

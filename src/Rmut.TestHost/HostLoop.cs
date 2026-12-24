@@ -64,6 +64,7 @@ internal sealed class HostLoop
 
     private WarmResult Run(Dictionary<string, string> environment, WarmRun run, Dictionary<string, string> files)
     {
+        var t = T.Now;
         try
         {
             var paths = placed.Place(files);
@@ -82,7 +83,9 @@ internal sealed class HostLoop
             Environment.SetEnvironmentVariable(name, value);
 
         StoppedRun.End();
+        T.Log("h.place", t); t = T.Now;
         var (result, context, isolated, unsafeCode, other) = RunOnce(run);
+        T.Log(run.Tests is null ? "h.run-all" : "h.run-first", t); t = T.Now;
         if (other is not null)
         {
             var problem = $"The run loaded another {other} than the one put in place.";
@@ -100,6 +103,7 @@ internal sealed class HostLoop
         // Restore first: a console writer or trace listener of the mutant would keep its context alive.
         var changed = state.Restore();
         var unknown = runner.Forget();
+        T.Log("h.restore", t); t = T.Now;
 
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
@@ -109,6 +113,7 @@ internal sealed class HostLoop
         // the code of the mutant is gone, but they may have changed the process after the first check.
         if (retired is null && run.StopAtFirstFailure && result.Failed > 0)
             retired = state.Restore();
+        T.Log("h.unload", t);
         return result with { Retired = retired };
     }
 
