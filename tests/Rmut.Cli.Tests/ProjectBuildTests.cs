@@ -66,6 +66,26 @@ public sealed partial class MutationRunnerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TranslatedResourcesUseNoOtherCompilerServer(bool skipAnalyzers)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var servers = new CompilerServerLog();
+        using var fixture = new Fixture(TranslationExists + "Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("test/Messages.fr.resx", Translation);
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers, compilerServer: true, log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        servers.AssertOnlyPrivate(expected: true);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Theory]
     [InlineData(120, true)]
     [InlineData(20, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
@@ -202,7 +222,8 @@ public sealed partial class MutationRunnerTests
     public void AnalyzersStayOnWhenAPackageSetsThem(string content, string testProject, bool accepted)
     {
         using var directory = new TemporaryDirectory();
-        var root = directory.Directory.FullName;
+        // A backslash in the JSON below would start an escape sequence.
+        var root = directory.Directory.FullName.Replace('\\', '/');
         Directory.CreateDirectory(Path.Combine(root, "packages/tool/1.0.0/build"));
         Directory.CreateDirectory(Path.Combine(root, "test/obj"));
         File.WriteAllText(Path.Combine(root, "packages/tool/1.0.0/build/tool.targets"), content);

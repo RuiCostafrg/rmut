@@ -81,8 +81,8 @@ jobs:
 
   platforms:
     runs-on: ${{ matrix.os }}
-    # GitHub reports longer queue times for macOS ARM64 runners.
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 60 || 35 }}
+    # The CLI tests build real projects one at a time and took over 33 minutes on Windows.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -113,7 +113,7 @@ jobs:
       - run: dotnet test tests/Rmut.Engine.Tests --configuration Release
       - name: Run CLI tests
         if: runner.os != 'macOS'
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed'
       - name: Run macOS CLI tests in a separate process session
         if: runner.os == 'macOS'
         # Keep .NET process-tree cancellation away from the runner's process group.
