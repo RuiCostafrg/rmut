@@ -42,6 +42,26 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task OtherTestsOfTheClassRunFirstToo()
+    {
+        using var fixture = new Fixture("", TwoMethods, Tests("""
+            public class CalculatorTests
+            {
+                [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4));
+                [Fact] public void Subtracts() => Assert.Equal(1, Calculator.Difference(3, 2));
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        // Nothing failed in Subtracts before the third mutant.
+        Assert.Equal([$"Warm first tests killed {warm.Mutants[1].Id}.", $"Warm first tests killed {warm.Mutants[2].Id}."],
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
     public async Task TestThatNeedsTheOthersNeverRunsFirst()
     {
         // By itself this test always fails, so its failure would say nothing about a mutant.
