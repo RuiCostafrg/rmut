@@ -29,7 +29,39 @@ public sealed class RunOptionsTests
         Assert.True(options is { StandaloneReplay: false, ReplayBeforeBaselineTest: true });
     }
 
+    [Fact]
+    public void ReadsTheWarmSplitAndThreadOptions()
+    {
+        const string direct = Replay + " --switched-replay-process before-baseline-test --switched-baseline direct";
+        Assert.True(RunOptions.TryParse(direct.Split(' '), out var options));
+        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraBaselineThread: false });
+
+        Assert.True(RunOptions.TryParse((direct +
+            " --switched-test-host warm --switched-build split --switched-baseline-threads extra").Split(' '), out options));
+        Assert.True(options is { WarmTestHost: true, SplitBuild: true, ExtraBaselineThread: true, ReplayBeforeBaselineTest: true });
+        Assert.True(RunOptions.TryParse((direct +
+            " --switched-test-host fresh --switched-build together --switched-baseline-threads default").Split(' '), out options));
+        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraBaselineThread: false });
+        Assert.True(RunOptions.TryParse((Replay + " --switched-baseline direct-all --switched-baseline-threads extra").Split(' '), out options));
+        Assert.True(options.ExtraBaselineThread);
+    }
+
+    [Fact]
+    public void ReadsFileAndFrameworkSelection()
+    {
+        Assert.True(RunOptions.TryParse((Required + " --mutate-file src/A.cs --test-framework net10.0").Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, MutateFile: "src/A.cs", TestFramework: "net10.0"), options);
+        Assert.True(RunOptions.TryParse((Replay + " --mutate-file src/A.cs").Split(' '), out _));
+    }
+
     [Theory]
+    [InlineData(Required + " --switched-test-host warm")]
+    [InlineData(Replay + " --switched-test-host other")]
+    [InlineData(Replay + " --switched-test-host warm --switched-workers 2 --switched-tests-isolated true")]
+    [InlineData(Replay + " --switched-build split")]
+    [InlineData(Replay + " --switched-replay-process before-baseline-test --switched-build other")]
+    [InlineData(Replay + " --switched-baseline-threads extra")]
+    [InlineData(Replay + " --switched-baseline direct --switched-baseline-threads 3")]
     [InlineData("")]
     [InlineData("test --project a.csproj --test-project b.csproj")]
     [InlineData("run --project a.csproj")]
@@ -48,6 +80,9 @@ public sealed class RunOptionsTests
     [InlineData(Required + " --switched-restore separate")]
     [InlineData(Required + " --switched-replay-process standalone")]
     [InlineData(Replay + " --switched-restore other")]
+    [InlineData(Replay + " --test-framework net10.0")]
+    [InlineData(Required + " --outcome-cache c --cache-inputs i --test-framework net10.0")]
+    [InlineData(Required + " --test-framework net10.0;Configuration=Release")]
     [InlineData(Replay + " --switched-replay-process other")]
     public void RejectsUnknownIncompleteAndConflictingArguments(string arguments) =>
         Assert.False(RunOptions.TryParse(arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries), out _));

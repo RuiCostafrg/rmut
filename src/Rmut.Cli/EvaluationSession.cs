@@ -24,9 +24,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly OutcomeCache? cache;
     private readonly TimeSpan timeout;
     // Outside the workspace, so the cache fingerprint never sees it.
-    private readonly string compilerInputs = Path.Combine(Path.GetTempPath(), $"rmut-inputs-{Guid.NewGuid():N}.json");
+    private readonly string compilerInputs = Path.Combine(Path.GetTempPath(), $"rmut-inputs-{Guid.NewGuid():N}");
     private readonly List<string> originals = [];
     private readonly string? selector;
+    private readonly string? mutateFile;
+    private readonly string? testFramework;
     private readonly bool strykerDiscovery;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -48,6 +50,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private RunResult? deferredBaseline;
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
+    private readonly bool useWarmHost;
+    private int executedTests;
+    private WarmExecution? warm;
+    private readonly bool splitBuild;
+    private bool finishPending;
+    public bool SplitBuildMismatch { get; private set; }
+    private readonly bool extraBaselineThread;
+    public bool BaselineNeedsDefaultThreads { get; private set; }
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
     private CompilerReplay? compilerReplay;
@@ -82,6 +92,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":direct-all";
         else if (directBaseline)
             execution += ":direct-baseline";
+        splitBuild = options.SplitBuild;
+        if (splitBuild)
+            execution += ":split";
+        extraBaselineThread = options.ExtraBaselineThread;
+        if (extraBaselineThread)
+            execution += ":extra-baseline-thread";
+        useWarmHost = options.WarmTestHost;
+        if (useWarmHost)
+            execution += ":warm";
+        mutateFile = options.MutateFile is { } file ? Path.GetFullPath(file) : null;
+        testFramework = options.TestFramework;
+        if (mutateFile is not null)
+            execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -109,23 +132,42 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (server is null)
         {
             CompilerReplayRejection = "Could not resolve the private compiler.";
+            LogUnavailableOptions(CompilerReplayRejection);
             return await EvaluateOriginalAsync(privateProject, cancellation);
         }
 
         compilerReplay = CompilerReplay.TryCreate(baselineWorkspace.Map(InputPath(project)), privateProject,
-            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, out var rejection);
+            baselineWorkspace.Map(InputPath(switchedTestAssembly)), server, captureCacheAttribution, directBaseline, splitBuild, out var rejection);
         if (compilerReplay is null)
         {
             CompilerReplayRejection = rejection;
+            LogUnavailableOptions(rejection);
             return await EvaluateOriginalAsync(privateProject, cancellation);
         }
 
         compilerServer = server;
         replayCompilerSdk = server;
+        if (compilerReplay.Split is { } split)
+        {
+            var reason = await StartSplitBuildAsync(split, compilerReplay, server, privateProject, cancellation);
+            if (reason is null)
+            {
+                replaySnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                baselinePending = finishPending = true;
+                return new RunResult(Outcome.Passed);
+            }
+
+            log?.Invoke($"Split build unavailable. {reason}");
+            using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            baselineWorkspace.RestoreSnapshot(clean);
+        }
+
         var build = await BuildAsync(privateProject, cancellation, capture: compilerReplay, server: server);
         if (build.Outcome != Outcome.Passed)
         {
             CompilerReplayRejection = "The baseline capture build failed.";
+            // A split build has already reported why it was not used.
+            LogUnavailableOptions(CompilerReplayRejection, splitReported: true);
             await TryStopCompilerAsync();
             using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
             baselineWorkspace.RestoreSnapshot(clean);
@@ -144,6 +186,84 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return build;
         }
         return await TestOriginalAsync(privateProject, cancellation);
+    }
+
+    /// <summary>Says which requested options the normal build and test commands cannot use.</summary>
+    private void LogUnavailableOptions(string? reason, bool splitReported = false)
+    {
+        if (splitBuild && !splitReported)
+            log?.Invoke($"Split build unavailable. {reason}");
+        if (extraBaselineThread)
+            log?.Invoke("Baseline thread pool minimum unchanged.");
+    }
+
+    private static Dictionary<string, string> PrivateBuildEnvironment => new()
+    {
+        ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
+        ["MSBUILDUSESERVER"] = "0",
+        ["MSBUILDDISABLENODEREUSE"] = "1"
+    };
+
+    private Task<ProcessResult> RunSplitStepAsync(string privateProject, CancellationToken cancellation, params string[] arguments)
+    {
+        var environment = PrivateBuildEnvironment;
+        environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
+        return DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation, environment,
+            ["build", privateProject, "--nologo", "-nodeReuse:false", .. arguments]);
+    }
+
+    /// <summary>Compiles the original projects without MSBuild in memory, or explains why that is not possible.</summary>
+    private async Task<string?> StartSplitBuildAsync(SplitBuild split, CompilerReplay replay, CompilerServer server,
+        string privateProject, CancellationToken cancellation)
+    {
+        try
+        {
+            var started = Stopwatch.GetTimestamp();
+            // This also restores the packages.
+            var plan = await RunSplitStepAsync(privateProject, cancellation, [.. replay.CaptureArguments, .. split.CaptureArguments]);
+            if (plan.TimedOut || plan.ExitCode != 0)
+                return "MSBuild could not write the compiler arguments.";
+            log?.Invoke(FormattableString.Invariant(
+                $"Split build capture: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            if (!await replay.HasSupportedImportsAsync(server, cancellation))
+                return "The SDK imports are unsupported.";
+            started = Stopwatch.GetTimestamp();
+            var reason = await split.CompileAsync(server, replay.PlanPath, timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant(
+                $"Split build compilation: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            return reason;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>Lets MSBuild finish the split build. A mismatch makes the caller start over with the normal build.</summary>
+    private async Task<bool> FinishSplitBuildAsync(CancellationToken cancellation)
+    {
+        if (!finishPending || compilerReplay is not { Split: { } split } replay)
+            return !SplitBuildMismatch;
+
+        finishPending = false;
+        var started = Stopwatch.GetTimestamp();
+        string? reason;
+        try
+        {
+            var finish = await RunSplitStepAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation,
+                ["--no-restore", .. replay.CaptureArguments, .. split.FinishArguments]);
+            reason = finish.TimedOut || finish.ExitCode != 0 ? "MSBuild could not finish the build." : split.FindMismatch();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            reason = ex.Message;
+        }
+
+        log?.Invoke(reason is null
+            ? FormattableString.Invariant($"Split build finish: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s")
+            : $"Split build rejected. {reason}");
+        SplitBuildMismatch = reason is not null;
+        return reason is null;
     }
 
     private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
@@ -174,8 +294,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
+        var threads = extraBaselineThread ? plan?.ExtraThreadMinimum() : null;
+        if (extraBaselineThread)
+            log?.Invoke(threads is null
+                ? "Baseline thread pool minimum unchanged."
+                : $"Baseline thread pool minimum: {threads}");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan);
+        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: threads);
+        BaselineNeedsDefaultThreads = threads is not null && result.Outcome != Outcome.Passed;
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -195,6 +321,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (!await TryStopCompilerAsync())
             deferredBaseline = new RunResult(Outcome.RunnerError, "Private compiler could not be stopped before the baseline test.");
+        else if (!await FinishSplitBuildAsync(cancellation))
+            deferredBaseline = new RunResult(Outcome.RunnerError, "The split build did not match a normal build.");
         else
         {
             deferredBaseline = await TestOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
@@ -347,7 +475,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             cancellation.ThrowIfCancellationRequested();
             var relativePath = Path.GetRelativePath(baselineWorkspace.Root, source);
             var originalPath = Path.Combine(root, relativePath);
-            if (!File.Exists(InputPath(originalPath)))
+            if ((mutateFile is not null && !string.Equals(mutateFile, originalPath,
+                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)) ||
+                !File.Exists(InputPath(originalPath)))
                 continue;
 
             var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
@@ -360,6 +490,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation)));
         }
 
+        if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
+            result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery);
     }
 
@@ -415,9 +547,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     CompilerReplayRejection = "The private compiler did not shut down before validation.";
                 if (replayed == true && compilerStopped && original is not null)
                 {
-                    staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
-                    baselineWorkspace.RestoreSnapshot(original);
-                    original = null;
+                    if (finishPending && replay.Split is { } split)
+                    {
+                        // The instrumented assembly goes into a copy of the finished build, taken before tests run in it.
+                        var (assembly, symbols) = split.ReadProduction();
+                        baselineWorkspace.RestoreSnapshot(original);
+                        original = null;
+                        if (await FinishSplitBuildAsync(cancellation))
+                        {
+                            staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                            split.Install(staged, assembly, symbols);
+                        }
+                    }
+                    else
+                    {
+                        staged = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                        baselineWorkspace.RestoreSnapshot(original);
+                        original = null;
+                    }
                     log?.Invoke("Shared compiler replay completed before baseline tests.");
                     if ((await ValidateDeferredBaselineAsync(cancellation))?.Outcome != Outcome.Passed)
                         return false;
@@ -469,6 +616,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (build.Outcome != Outcome.Passed)
                 return false;
 
+            if (await TryStartWarmAsync(template, cancellation))
+            {
+                switchedWorkspace = template;
+                template = null;
+                return true;
+            }
+
             // Run a control with every switch off in the same kind of private copy
             // used for mutants. Keep the compiled template pristine.
             using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
@@ -497,6 +651,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         try
         {
+            if (warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+                return warmResult;
+
             using var workspace = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             var result = await TestSwitchedAsync(template, workspace, cancellation, new(selector, id),
                 useDirectPlan: UsedCompilerReplay);
@@ -508,6 +665,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    // The warm process keeps running for the mutants that follow.
+    private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation) =>
+        useWarmHost && (warm = await WarmExecution.TryStartAsync(template,
+            Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!)), selector!, executedTests, timeout, log, cancellation)) is not null;
+
     private async Task<bool> ValidateReplayAsync(Workspace template, CancellationToken cancellation)
     {
         var testAssembly = Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
@@ -517,6 +679,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             (await File.ReadAllBytesAsync(production, cancellation)).AsSpan()
                 .IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0)
             return false;
+
+        if (await TryStartWarmAsync(template, cancellation))
+            return true;
 
         using var control = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
         return (await TestSwitchedAsync(template, control, cancellation, useDirectPlan: true)).Outcome == Outcome.Passed;
@@ -547,6 +712,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
         using var switched = switchedWorkspace;
+        if (warm is not null)
+            await warm.DisposeAsync();
         try
         {
             await CompleteCacheValidationAsync();
@@ -558,6 +725,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         finally
         {
             File.Delete(compilerInputs);
+            File.Delete(compilerInputs + ".result");
             await TryStopCompilerAsync();
         }
     }
@@ -570,7 +738,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         CompilerInputs[]? compilations;
         try
         {
-            using var stream = File.OpenRead(compilerInputs);
+            using var stream = File.OpenRead(compilerInputs + ".result");
             compilations = await JsonSerializer.DeserializeAsync<CompilerInputs[]>(stream, cancellationToken: cancellation);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
@@ -644,16 +812,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         string[] arguments = server is null
             ? ["build", testProject, "--disable-build-servers", "--nologo"]
             : ["build", testProject, "--nologo", .. server.BuildArguments];
+        if (testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (capture is not null)
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (additionalArguments is not null)
             arguments = [.. arguments, .. additionalArguments];
-        var environment = server is null ? null : new Dictionary<string, string>
-        {
-            ["DOTNET_CLI_USE_MSBUILD_SERVER"] = "0",
-            ["MSBUILDUSESERVER"] = "0",
-            ["MSBUILDDISABLENODEREUSE"] = "1"
-        };
+        var environment = server is null ? null : PrivateBuildEnvironment;
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
@@ -714,7 +879,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     private async Task<RunResult> TestAsync(string testProject, CancellationToken cancellation,
-        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null)
+        KeyValuePair<string, string>? selection = null, string? assembly = null, BaselineTestPlan? baseline = null,
+        int? minimumThreads = null)
     {
         var directory = Path.GetDirectoryName(testProject)!;
         var results = Path.Combine(directory, "TestResults", Guid.NewGuid().ToString("N"));
@@ -722,10 +888,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
             ? ["test", testProject, "--no-build", "--no-restore",
                 "--logger", "trx;LogFilePrefix=rm", "--results-directory", results]
             : ["test", assembly, "--logger", "trx;LogFilePrefix=rm", "--results-directory", results];
+        if (assembly is null && testFramework is not null)
+            arguments = [.. arguments, "--framework", testFramework];
         if (baseline is { } plan)
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+        if (minimumThreads is { } minimum)
+            arguments = [.. arguments, $"--environment:{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}"];
         if (selection is { } selector)
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]
@@ -758,6 +928,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 failed += (int)counters.Attribute("failed")!;
             }
 
+            executedTests = total;
             return (test.ExitCode, total, failed) switch
             {
                 (0, > 0, 0) => new RunResult(Outcome.Passed),

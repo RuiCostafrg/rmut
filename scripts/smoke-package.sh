@@ -47,11 +47,21 @@ NUGET_PACKAGES="$work_for_dotnet/packages" dotnet tool install Rmut --version "$
   --test-project Calculator.Tests/Calculator.Tests.csproj --execution switched \
   --json "$work_for_dotnet/switched.json" | tee "$work/switched.log"
 test "$(grep -c '^Switched execution ' "$work/switched.log")" -eq 3
+"$tool" run --project Calculator/Calculator.csproj \
+  --test-project Calculator.Tests/Calculator.Tests.csproj --execution switched \
+  --switched-test-assembly bin/Debug/net10.0/Calculator.Tests.dll --switched-test-host warm \
+  --json "$work_for_dotnet/warm.json" | tee "$work/warm.log"
+test "$(grep -c '^Switched execution ' "$work/warm.log")" -eq 3
+# Other systems may start a new process for each mutant, but must say why.
+if [[ $(uname -s) == Linux ]] || ! grep -Eq '^Warm execution (unavailable|refused)' "$work/warm.log"; then
+  test "$(grep -Ec '^Warm execution [0-9A-Fa-f]{64}' "$work/warm.log")" -eq 3
+fi
 
-for report in report switched; do
+for report in report switched warm; do
   jq -S '.mutants |= map(del(.details))' "$work/$report.json" > "$work/$report.normalized"
 done
 diff -u "$work/report.normalized" "$work/switched.normalized"
+diff -u "$work/report.normalized" "$work/warm.normalized"
 
 if ! jq -e '
   .baseline.outcome == "passed" and

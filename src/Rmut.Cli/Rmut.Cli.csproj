@@ -5,6 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <PackAsTool>true</PackAsTool>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <PackageId>Rmut</PackageId>
     <ToolCommandName>rmut</ToolCommandName>
     <Description>Rmut mutation testing tool for C# projects. This package contains the Rust engine for $(NETCoreSdkPortableRuntimeIdentifier).</Description>
@@ -18,6 +19,7 @@
     <PackageReference Include="Microsoft.Build.Framework" Version="18.0.2" IncludeAssets="compile" PrivateAssets="all" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
+    <ProjectReference Include="../Rmut.TestHost/Rmut.TestHost.csproj" />
     <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkPortableRuntimeIdentifier)" />
     <None Include="$(NativeTargetDirectory)/release/$(NativeBinaryName)"
           Link="$(NativeBinaryName)" CopyToOutputDirectory="PreserveNewest"

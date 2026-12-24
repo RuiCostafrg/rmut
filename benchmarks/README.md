@@ -437,3 +437,25 @@ the same input checks, build and test hooks, worker budgets, production
 patch, and independent fresh outcome comparison. Compare the candidate's
 baseline build phase with the sum of restore and build in the control.
 The hosted measurements are pending.
+
+### Warm test host, split build and extra baseline thread
+
+The `incremental-switched-warm*` workloads run the same production edit as the
+workloads above and add `--switched-test-host warm`. Each name says which other
+options it combines:
+
+| Workload | Adds |
+|---|---|
+| `incremental-switched-warm` | the warm host to compiler replay |
+| `…-warm-separate`, `…-warm-standalone`, `…-warm-before-test` | a separate restore, a standalone replay process, or replay before the baseline test |
+| `…-warm-direct-baseline`, `…-warm-captured` | the direct baseline, and then captured cache attribution |
+| `…-warm-split` | `--switched-build split` |
+| `…-warm-split-threads` | `--switched-build split` and `--switched-baseline-threads extra` |
+
+The harness fails a sample if any switched mutant ran outside the warm process, if the
+split build was not used, or if the baseline did not pass once with the extra thread.
+The fresh control run uses none of these options.
+
+Rmut sets `DOTNET_ThreadPool_ForceMinWorkerThreads` for its original baseline test in the last
+workload. Nothing sets it for Stryker.NET. In 336 observed Stryker.NET test processes
+on six runners, none showed the wait that this setting avoids.

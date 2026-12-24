@@ -370,6 +370,43 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task MutatesOneFileForOneTargetOfMultiTargetedProjects()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public static class Calculator
+            {
+            #if NET10_0
+                public static int Tested() => 3 + 2;
+            #else
+                public static int Tested() => 9 - 4;
+            #endif
+            }
+            """, new Dictionary<string, string>
+            {
+                ["Directory.Build.props"] = "<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>",
+                ["prod/Calculator.csproj"] = """
+                    <Project Sdk="Microsoft.NET.Sdk">
+                      <PropertyGroup><TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks></PropertyGroup>
+                    </Project>
+                    """,
+                ["test/Calculator.Tests.csproj"] = Fixture.TestProject.Replace("<PropertyGroup>",
+                    "<PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks>", StringComparison.Ordinal),
+                ["prod/Other.cs"] = "public static class Other { public static int Value() => 7 + 2; }"
+            });
+        var report = await fixture.RunNativeAsync(mutateFile: "prod/Calculator.cs", testFramework: "net10.0");
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.True(report.Error is null, report.Error?.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(("prod/Calculator.cs", 4, Outcome.Killed), (mutant.Path, mutant.Line, mutant.Outcome));
+
+        report = await fixture.RunNativeAsync(mutateFile: "prod/Missing.cs", testFramework: "net10.0");
+        Assert.Equal(Outcome.RunnerError, report.Error?.Outcome);
+        Assert.Contains("Missing.cs", report.Error?.Details, StringComparison.Ordinal);
+        fixture.AssertInputsUnchanged();
+    }
+
     private const string ReplayableSource = """
         public static class Calculator
         {
@@ -384,6 +421,249 @@ public sealed class MutationRunnerTests
         if (OperatingSystem.IsLinux())
             Assert.True(log.Contains(line), string.Join('\n', log));
     }
+
+    [Fact]
+    public async Task WarmControlStartsOnlyAfterTheOriginalBaselinePassed()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var warm = await fixture.RunWarmAsync(log.Add);
+
+        Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        // One baseline run by VSTest, then the warm control and one warm run for each switched mutant.
+        var hosts = File.ReadAllLines(record);
+        Assert.NotEqual(WarmHost, hosts[0]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
+            log.Where(line => line.StartsWith("Warm execution ", StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task FailingOriginalBaselineNeverStartsTheWarmHostOrReportsMutants()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(99, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+        // The instrumented build must have been ready, or this would not exercise the deferred baseline.
+        AssertLogged(log, "Shared compiler replay completed before baseline tests.");
+        Assert.NotEqual(WarmHost, Assert.Single(File.ReadAllLines(record)));
+        Assert.DoesNotContain(log, line => line.StartsWith("Warm execution ", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SplitBuildMatchesFreshExecutionWithoutCompilingTwice()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordHost(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var split = await fixture.RunWarmAsync(log.Add, split: true);
+
+        AssertSplit(log);
+        Assert.Equal(Outcome.Passed, split.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
+        var hosts = File.ReadAllLines(record);
+        Assert.NotEqual(WarmHost, hosts[0]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task SplitBuildStartsOverWhenMSBuildCompilesAgain()
+    {
+        // The source is dated after every build output, so MSBuild never finds the compiled files up to date.
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", replayable: true);
+        fixture.DateSources(DateTime.UtcNow.AddHours(1));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var split = await fixture.RunWarmAsync(log.Add, split: true);
+
+        if (OperatingSystem.IsLinux() || !SplitUnavailable(log))
+        {
+            Assert.True(log.Any(line => line.StartsWith("Split build rejected. MSBuild did not accept", StringComparison.Ordinal)), string.Join('\n', log));
+            Assert.Contains("Retrying with the normal build.", log);
+        }
+        Assert.Equal(Outcome.Passed, split.Baseline.Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
+    }
+
+    [Fact]
+    public async Task SplitBuildReportsAFailingBaselineWithoutMutants()
+    {
+        using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());", replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunWarmAsync(log.Add, split: true);
+
+        AssertSplit(log);
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+    }
+
+    // Other systems may use the normal build. Rmut must then say so.
+    private static void AssertSplit(List<string> log) =>
+        Assert.True(log.Any(line => line.StartsWith("Split build finish: ", StringComparison.Ordinal)) ||
+            (!OperatingSystem.IsLinux() && SplitUnavailable(log)), string.Join('\n', log));
+
+    private static bool SplitUnavailable(List<string> log) =>
+        log.Any(line => line.StartsWith("Split build unavailable. ", StringComparison.Ordinal));
+
+    private const string ThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
+
+    // The guarded direct baseline exists only on Linux x64. Elsewhere the option must change nothing.
+    // The coverage job in ci.yml installs SDK 10.0.404, which must use it. A newer SDK may refuse, but must say so.
+    private static bool UsedDirectBaseline(List<string> log)
+    {
+        if (!OperatingSystem.IsLinux() || RuntimeInformation.ProcessArchitecture != Architecture.X64)
+            return false;
+        return SdkVersion.Value == "10.0.404" || !log.Contains("Baseline thread pool minimum unchanged.");
+    }
+
+    private static readonly Lazy<string> SdkVersion = new(ReadSdkVersion);
+
+    private static string ReadSdkVersion()
+    {
+        var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+            Path.GetFullPath("../../../dotnet", RuntimeEnvironment.GetRuntimeDirectory());
+        using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(host, "--version")
+        {
+            // The fixtures are built below this directory, so both find the same SDK.
+            WorkingDirectory = Path.GetTempPath(),
+            RedirectStandardOutput = true
+        })!;
+        var version = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        return version;
+    }
+
+    [Fact]
+    public async Task ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true, audited: true);
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var log = new List<string>();
+        RunReport report;
+        string[] processes = [];
+        if (OperatingSystem.IsWindows())
+            report = await fixture.RunDirectAsync(log.Add);
+        else
+        {
+            // Records the arguments and the setting of every process that Rmut starts through the SDK host.
+            var processLog = Path.Combine(runs.Directory.FullName, "processes.txt");
+            var wrapper = Path.Combine(runs.Directory.FullName, "dotnet");
+            var host = Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") ??
+                Path.GetFullPath("../../../dotnet", RuntimeEnvironment.GetRuntimeDirectory());
+            File.WriteAllText(wrapper, "#!/bin/sh\n" +
+                $"printf '%s|%s\\n' \"${ThreadsVariable}\" \"$*\" >> '{processLog}'\nexec '{host}' \"$@\"\n");
+            File.SetUnixFileMode(wrapper, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            using (new EnvironmentVariable("DOTNET_HOST_PATH", wrapper))
+                report = await fixture.RunDirectAsync(log.Add);
+            processes = File.ReadAllLines(processLog);
+        }
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        var minimum = Environment.ProcessorCount + 1;
+        var direct = UsedDirectBaseline(log);
+        var setting = direct ? minimum.ToString("X") : "";
+        var hosts = File.ReadAllLines(record);
+        Assert.True(hosts[0].EndsWith("|" + setting, StringComparison.Ordinal), hosts[0] + '\n' + string.Join('\n', log));
+        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
+        Assert.Contains(direct ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
+        // No process inherits the setting, and only one command line passes it on to a test process.
+        Assert.All(processes, line => Assert.StartsWith("|", line));
+        Assert.Equal(direct ? 1 : 0, processes.Count(line => line.Contains(ThreadsVariable, StringComparison.Ordinal)));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task BaselineThatFailsWithAnExtraThreadIsRepeatedWithoutIt()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) +
+            $"Assert.Null(System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\")); Assert.Equal(5, Calculator.Tested());",
+            replayable: true, audited: true);
+        var fresh = await fixture.RunNativeAsync();
+        File.Delete(record);
+        var log = new List<string>();
+        var report = await fixture.RunDirectAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        Assert.True(log.Count(line => line == StartedOver) == (UsedDirectBaseline(log) ? 1 : 0), string.Join('\n', log));
+        var baselines = File.ReadAllLines(record).Where(line => !line.StartsWith(WarmHost, StringComparison.Ordinal)).ToArray();
+        if (UsedDirectBaseline(log))
+        {
+            Assert.EndsWith($"|{Environment.ProcessorCount + 1:X}", baselines[0]);
+            baselines = baselines[1..];
+        }
+        Assert.EndsWith("|", Assert.Single(baselines));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task BaselineThatAlwaysFailsIsReportedFromTheRunWithoutTheExtraThread()
+    {
+        using var fixture = new Fixture(
+            $"Assert.Fail(\"threads:\" + System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\") + \";\"); Calculator.Tested();",
+            replayable: true, audited: true);
+        var log = new List<string>();
+        var report = await fixture.RunDirectAsync(log.Add);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Contains("threads:;", report.Baseline.Details);
+        Assert.Empty(report.Mutants);
+        Assert.True(log.Count(line => line == StartedOver) == (UsedDirectBaseline(log) ? 1 : 0), string.Join('\n', log));
+    }
+
+    [Fact]
+    public async Task ExtraBaselineThreadLeavesTheUsersOwnSettingAlone()
+    {
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
+        using var fixture = new Fixture(RecordThreads(record) + "Assert.Equal(5, Calculator.Tested());", replayable: true, audited: true);
+        var log = new List<string>();
+        RunReport report;
+        using (new EnvironmentVariable(ThreadsVariable, "1F"))
+            report = await fixture.RunDirectAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith("|1F", line));
+        Assert.Contains("Baseline thread pool minimum unchanged.", log);
+    }
+
+    private const string StartedOver =
+        "The baseline did not pass with an extra thread. Starting over with the default thread pool.";
+
+    private static string RecordThreads(string path) =>
+        $"System.IO.File.AppendAllText({System.Text.Json.JsonSerializer.Serialize(path)}, " +
+        "System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name + \"|\" + " +
+        $"System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\") + \"\\n\"); ";
+
+    private const string WarmHost = "rmut-testhost";
+
+    private static string RecordHost(string path) =>
+        $"System.IO.File.AppendAllText({System.Text.Json.JsonSerializer.Serialize(path)}, " +
+        "System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name + \"\\n\"); ";
 
     [Fact]
     public async Task DiscoversOnlyActiveAuthoredCompilerInputs()
@@ -521,7 +801,7 @@ public sealed class MutationRunnerTests
 
         public Fixture(string assertion, string source = Source,
             IReadOnlyDictionary<string, string>? additionalInputs = null,
-            bool replayable = false)
+            bool replayable = false, bool audited = false)
         {
             inputs = new()
             {
@@ -564,6 +844,13 @@ public sealed class MutationRunnerTests
                     inputs["test/Calculator.Tests.csproj"].Replace("<PropertyGroup>", "<PropertyGroup>" + framework);
             }
 
+            if (audited)
+            {
+                // The direct baseline accepts only these versions.
+                inputs["test/Calculator.Tests.csproj"] = inputs["test/Calculator.Tests.csproj"]
+                    .Replace("17.14.1", "18.12.0").Replace("3.1.4", "3.1.5");
+            }
+
             foreach (var (relative, content) in inputs)
             {
                 var path = Path.Combine(root.FullName, relative);
@@ -580,22 +867,69 @@ public sealed class MutationRunnerTests
 
         public Task<RunReport> RunNativeAsync(CancellationToken cancellation = default, TimeSpan? timeout = null,
             bool switched = false, Action<string>? log = null, string? switchedTestAssembly = null,
-            OutcomeCacheOptions? outcomeCache = null) =>
+            OutcomeCacheOptions? outcomeCache = null, string? mutateFile = null, string? testFramework = null) =>
             NativeRunner.RunAsync(options with
-                { Switched = switched, SwitchedTestAssembly = switchedTestAssembly, OutcomeCache = outcomeCache },
+                {
+                    Switched = switched,
+                    SwitchedTestAssembly = switchedTestAssembly,
+                    OutcomeCache = outcomeCache,
+                    MutateFile = mutateFile is null ? null : Path.Combine(root.FullName, mutateFile),
+                    TestFramework = testFramework
+                },
                 timeout ?? TimeSpan.FromMinutes(2),
                 log ?? (_ => { }), cancellation);
 
         public Task<RunReport> RunReplayAsync(Action<string> log, bool separateRestore, bool standalone, bool beforeBaseline) =>
-            NativeRunner.RunAsync(options with
+            RunSwitchedAsync(log, options => options with
             {
-                Switched = true,
-                SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
-                ReplayCompiler = true,
                 SeparateRestore = separateRestore,
                 StandaloneReplay = standalone,
                 ReplayBeforeBaselineTest = beforeBaseline
-            }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
+            });
+
+        public Task<RunReport> RunWarmAsync(Action<string> log, bool split = false, bool extraThread = false) =>
+            RunSwitchedAsync(log, options => options with
+            {
+                SeparateRestore = true,
+                ReplayBeforeBaselineTest = true,
+                DirectBaseline = true,
+                WarmTestHost = true,
+                SplitBuild = split,
+                ExtraBaselineThread = extraThread
+            });
+
+        private Task<RunReport> RunSwitchedAsync(Action<string> log, Func<RunOptions, RunOptions> choose) =>
+            NativeRunner.RunAsync(choose(options with
+            {
+                Switched = true,
+                SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+                ReplayCompiler = true
+            }), TimeSpan.FromMinutes(2), log, CancellationToken.None);
+
+        /// <summary>Runs with the extra baseline thread, outside the test session that surrounds these tests.</summary>
+        public async Task<RunReport> RunDirectAsync(Action<string> log)
+        {
+            // The surrounding `dotnet test` sets these, and the direct baseline refuses to run when it finds them.
+            var ambient = Environment.GetEnvironmentVariables().Keys.Cast<string>()
+                .Where(name => name.StartsWith("VSTEST", StringComparison.OrdinalIgnoreCase) ||
+                    name.StartsWith("TESTINGPLATFORM", StringComparison.OrdinalIgnoreCase))
+                .Select(name => new EnvironmentVariable(name, null)).ToArray();
+            try
+            {
+                return await RunWarmAsync(log, split: true, extraThread: true);
+            }
+            finally
+            {
+                foreach (var variable in ambient)
+                    variable.Dispose();
+            }
+        }
+
+        public void DateSources(DateTime time)
+        {
+            foreach (var file in root.GetFiles("*.cs", SearchOption.AllDirectories))
+                file.LastWriteTimeUtc = time;
+        }
 
         public void AssertInputsUnchanged()
         {
@@ -605,6 +939,21 @@ public sealed class MutationRunnerTests
         }
 
         public void Dispose() => root.Delete(recursive: true);
+    }
+
+    private sealed class EnvironmentVariable : IDisposable
+    {
+        private readonly string name;
+        private readonly string? previous;
+
+        public EnvironmentVariable(string name, string? value)
+        {
+            this.name = name;
+            previous = Environment.GetEnvironmentVariable(name);
+            Environment.SetEnvironmentVariable(name, value);
+        }
+
+        public void Dispose() => Environment.SetEnvironmentVariable(name, previous);
     }
 
     private sealed class TemporaryDirectory : IDisposable
