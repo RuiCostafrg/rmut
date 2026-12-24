@@ -68,6 +68,11 @@ internal static class NativeRunner
                 log("Retrying with the normal build.");
                 return await RunAsync(options with { SplitBuild = false }, timeout, log, cancellation);
             }
+            if (!await session.ConfirmWarmAsync(cancellation))
+            {
+                log("Starting over without the warm test host.");
+                return await RunAsync(options with { WarmTestHost = false }, timeout, log, cancellation);
+            }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
                 if (compilerStopped)

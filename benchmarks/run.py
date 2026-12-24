@@ -541,6 +541,10 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                     result["switched_mutants"] = sum(line.startswith("Switched execution ") for line in log)
                     if not hits and (result["switched_mutants"] != 19 or log.count("Switched build ready.") != 1):
                         raise ValueError("Expected a shared switched build for eligible all-operator edits")
+                    if spec.get("require_warm_host"):
+                        result["warm_mutants"] = sum(line.startswith("Warm execution ") and len(line) == 79 for line in log)
+                        if result["warm_mutants"] != 19:
+                            raise ValueError("Rmut did not run every switched mutant in the warm host")
             if spec.get("require_switched") and not fresh:
                 switched_ids = re.findall(r"^Switched execution ([a-fA-F0-9]{64})$",
                                           (directory / "tool.log").read_text(), re.M)
