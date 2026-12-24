@@ -51,3 +51,16 @@ The seeded-artifact job also runs the unseeded standalone workload on the same r
 The seeded direct-launch trial keeps the project baseline, original and switched MSBuild builds, and the project-based switched control. Its opt-in is for projects whose mutant test execution needs only VSTest and the built test output. The pinned NUnit project has no custom VSTest targets, filters, or runsettings. The launcher checks its SDK and ambient test settings. Each mutant starts a fresh testhost and writes a TRX. The runner compares the full executed test identities with the project control and retries from a pristine project workspace if direct execution cannot establish a complete result.
 
 The original seeded diagnostics showed about 12 seconds of switched test commands in each 30-second edited sample. The process trace showed a separate project evaluation ahead of each VSTest launch. The direct trial removes that evaluation for the five mutants and requires evidence that every result used the new route. It retains the fresh parity controls and runs the previous seeded project route on the same host as a reference.
+
+## Confirmed results
+
+The option set for each scenario was fixed before its confirming run. Values are Rmut divided by Stryker.NET 5.1.0: the median, then the worst of five pairs. Outcomes matched in every run.
+
+| Scenario | Run | Time (≤0.50) | Peak memory (≤0.80) | CPU (≤0.80) |
+| --- | --- | --- | --- | --- |
+| Clean, `nodatime-first-build-b.json` | 51417765793 | 0.448 (0.471) | 0.726 (0.752) | 0.423 (0.444) |
+| | 51465092369 | 0.459 (0.486) | 0.691 (0.716) | 0.419 (0.447) |
+| Edit, `nodatime-first-build-c.json` | 51401267357 | 0.441 (0.465) | 0.673 (0.716) | 0.383 (0.411) |
+| | 51465092369 | 0.394 (0.399) | 0.657 (0.666) | 0.331 (0.334) |
+
+Every pair meets every target in two separate runs. Three limits apply. Rmut skips analyzers in the original build and Stryker.NET does not, so part of the gain comes from work that Rmut leaves out. The edit runs start from artifacts filled by an earlier run that is not timed, and Stryker.NET's baseline is filled the same way. The first edit run predates the compiler restart, which the edit options never use.
