@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
 use std::ops::Range;
+use std::rc::Rc;
 use tree_sitter::{Node, Parser};
 
 pub struct Mutation<'a> {
@@ -14,7 +15,7 @@ pub struct Mutation<'a> {
     pub offset: usize,
     start: usize,
     end: usize,
-    switch: Option<Switch>,
+    switch: Option<Rc<Switch>>,
 }
 
 impl Mutation<'_> {
@@ -51,8 +52,7 @@ fn tokens_merge(left: u8, right: u8) -> bool {
 }
 
 /// An expression whose mutations share one build. Every operator inside `range`
-/// belongs to it.
-#[derive(Clone)]
+/// belongs to it. Mutations share it, so that one with no switch stays small.
 struct Switch {
     range: Range<usize>,
     form: Form,
@@ -237,7 +237,8 @@ fn switch_method(method: Node<'_>, source: &str) -> Option<Switch> {
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
     let mut expressions = BTreeMap::<_, (_, Vec<_>)>::new();
     for mutant in mutations {
-        if let Some(Switch { range, form }) = &mutant.switch {
+        if let Some(switch) = &mutant.switch {
+            let Switch { range, form } = switch.as_ref();
             expressions
                 .entry((range.start, range.end))
                 .or_insert((*form, Vec::new()))
@@ -414,7 +415,7 @@ pub fn discover<'a>(
                 "method_declaration" | "property_declaration" | "if_statement"
             )
         {
-            switchable = switch_for(node, source);
+            switchable = switch_for(node, source).map(Rc::new);
         }
         if included && node.kind() == "binary_expression" {
             if let Some(operator) = node
@@ -441,7 +442,7 @@ pub fn discover<'a>(
                     let operator = operator.byte_range();
                     let switch = switchable
                         .clone()
-                        .filter(|switch: &Switch| switch.range.contains(&operator.start));
+                        .filter(|switch: &Rc<Switch>| switch.range.contains(&operator.start));
                     for &replacement in alternatives {
                         edits.push(Edit {
                             range: operator.clone(),
@@ -532,7 +533,7 @@ pub fn discover<'a>(
 struct Edit<'a> {
     range: Range<usize>,
     replacement: Cow<'a, str>,
-    switch: Option<Switch>,
+    switch: Option<Rc<Switch>>,
 }
 
 fn skip_stryker_subtree(node: Node<'_>, source: &str) -> bool {
@@ -1143,7 +1144,7 @@ mod tests {
                     mutation
                         .switch
                         .clone()
-                        .map_or("", |switch| &source[switch.range])
+                        .map_or("", |switch| &source[switch.range.clone()])
                 })
                 .collect();
             assert_eq!(switched, expected, "{member}");
