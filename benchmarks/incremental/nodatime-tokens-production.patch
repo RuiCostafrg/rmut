@@ -1,0 +1,11 @@
+--- a/src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs
++++ b/src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs
+@@ -85,7 +85,7 @@
+                 return new Tokens(NoTokens);
+             }
+             // Primitive parser, but we need to handle double quotes.
+-            var list = new List<string>();
++            var list = new List<string>(4);
+             var currentWord = new StringBuilder();
+             bool inQuotes = false;
+             bool lastCharacterWasWhitespace = false;

@@ -1,0 +1,214 @@
+{
+ "noda": {
+  "spec": {
+   "repository": "https://github.com/nodatime/nodatime.git",
+   "revision": "769ee7b1a2895b693245263f7824b1048edb768d",
+   "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
+   "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
+   "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+   "shared_operators": true,
+   "excluded_mutator_names": [
+    "Block removal mutation",
+    "Boolean mutation",
+    "String mutation",
+    "Negate expression",
+    "LogicalNotExpression to un-LogicalNotExpression mutation",
+    "Statement mutation",
+    "Assignment statement mutation",
+    "Update expression mutation",
+    "Bitwise operator mutation",
+    "Conditional expression mutation",
+    "PostIncrementExpression to PostDecrementExpression mutation"
+   ],
+   "rmut_args": [
+    "--project-framework",
+    "net10.0",
+    "--test-framework",
+    "net10.0",
+    "--mutate-file",
+    "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "--execution",
+    "switched",
+    "--switched-workers",
+    "1",
+    "--relational-operators",
+    "boundary-and-reversal",
+    "--switched-project-build",
+    "reuse-baseline"
+   ],
+   "stryker_config": {
+    "mutate": [
+     "**/Tzdb/Tokens.cs"
+    ],
+    "target-framework": "net10.0",
+    "concurrency": 1
+   },
+   "require_terminal_outcomes": true,
+   "verify_fresh_control": true,
+   "excluded_compile_error_mutators": [
+    "Linq method mutation (Append() to Prepend())",
+    "Linq method mutation (Count() to Sum())"
+   ],
+   "require_switched": true,
+   "require_msbuild_project_switch": true,
+   "require_reused_project_build": true
+  },
+  "variants": {
+   "best": [
+    "--project-framework",
+    "net10.0",
+    "--test-framework",
+    "net10.0",
+    "--mutate-file",
+    "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "--execution",
+    "switched",
+    "--switched-workers",
+    "1",
+    "--relational-operators",
+    "boundary-and-reversal",
+    "--switched-project-build",
+    "reuse-baseline"
+   ],
+   "warm": [
+    "--project-framework",
+    "net10.0",
+    "--test-framework",
+    "net10.0",
+    "--mutate-file",
+    "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "--execution",
+    "switched",
+    "--switched-workers",
+    "1",
+    "--relational-operators",
+    "boundary-and-reversal",
+    "--switched-project-build",
+    "reuse-baseline",
+    "--switched-test-host",
+    "warm"
+   ],
+   "full": [
+    "--project-framework",
+    "net10.0",
+    "--test-framework",
+    "net10.0",
+    "--mutate-file",
+    "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "--execution",
+    "switched",
+    "--switched-workers",
+    "1",
+    "--relational-operators",
+    "boundary-and-reversal",
+    "--switched-test-assembly",
+    "bin/Debug/net10.0/NodaTime.TzdbCompiler.Test.dll",
+    "--switched-compiler",
+    "private-server-replay",
+    "--switched-restore",
+    "separate",
+    "--switched-replay-process",
+    "before-baseline-test",
+    "--switched-baseline",
+    "direct",
+    "--switched-build",
+    "split",
+    "--switched-test-host",
+    "warm"
+   ]
+  }
+ },
+ "fluent": {
+  "spec": {
+   "repository": "https://github.com/FluentValidation/FluentValidation.git",
+   "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+   "project": "src/FluentValidation/FluentValidation.csproj",
+   "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+   "source_patch": "patches/fluent-validation-11.12.0.patch",
+   "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+   "excluded_mutator_names": [],
+   "rmut_args": [
+    "--mutate-file",
+    "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "--execution",
+    "switched",
+    "--switched-test-assembly",
+    "bin/Debug/net8.0/FluentValidation.Tests.dll",
+    "--switched-workers",
+    "1",
+    "--operators",
+    "all",
+    "--coverage",
+    "attributed",
+    "--switched-assembly-launch",
+    "direct"
+   ],
+   "stryker_config": {
+    "mutate": [
+     "**/RegularExpressionValidator.cs"
+    ],
+    "target-framework": "net8.0",
+    "concurrency": 1
+   },
+   "verify_all_operators": true,
+   "verify_coverage_attribution": true,
+   "verify_direct_assembly_launch": true
+  },
+  "variants": {
+   "best": [
+    "--mutate-file",
+    "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "--execution",
+    "switched",
+    "--switched-test-assembly",
+    "bin/Debug/net8.0/FluentValidation.Tests.dll",
+    "--switched-workers",
+    "1",
+    "--operators",
+    "all",
+    "--coverage",
+    "attributed",
+    "--switched-assembly-launch",
+    "direct"
+   ],
+   "warm": [
+    "--mutate-file",
+    "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "--execution",
+    "switched",
+    "--switched-test-assembly",
+    "bin/Debug/net8.0/FluentValidation.Tests.dll",
+    "--switched-workers",
+    "1",
+    "--operators",
+    "all",
+    "--switched-test-host",
+    "warm"
+   ],
+   "full": [
+    "--mutate-file",
+    "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "--execution",
+    "switched",
+    "--switched-test-assembly",
+    "bin/Debug/net8.0/FluentValidation.Tests.dll",
+    "--switched-workers",
+    "1",
+    "--operators",
+    "all",
+    "--switched-compiler",
+    "private-server-replay",
+    "--switched-restore",
+    "separate",
+    "--switched-replay-process",
+    "before-baseline-test",
+    "--switched-baseline",
+    "direct",
+    "--switched-build",
+    "split",
+    "--switched-test-host",
+    "warm"
+   ]
+  }
+ }
+}

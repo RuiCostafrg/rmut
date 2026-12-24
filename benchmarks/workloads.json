@@ -10,7 +10,10 @@
     "project": "Subject/Subject.csproj",
     "test_project": "Subject.Tests/Subject.Tests.csproj",
     "shared_operators": true,
-    "rmut_args": ["--execution", "switched"],
+    "rmut_args": [
+      "--execution",
+      "switched"
+    ],
     "require_switched": true
   },
   "switched-assembly": {
@@ -18,14 +21,20 @@
     "project": "Subject/Subject.csproj",
     "test_project": "Subject.Tests/Subject.Tests.csproj",
     "shared_operators": true,
-    "rmut_args": ["--execution", "switched", "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll"],
+    "rmut_args": [
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll"
+    ],
     "require_switched": true
   },
   "relational-gap": {
     "source": "fixtures/Consumer",
     "project": "Calculator/Calculator.csproj",
     "test_project": "Calculator.Tests/Calculator.Tests.csproj",
-    "shared_operators": true
+    "shared_operators": true,
+    "comparison_only": "Stryker emits an extra relational replacement"
   },
   "no-coverage-gap": {
     "source": "fixtures/Conformance",
@@ -42,24 +51,20 @@
     "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
     "project": "src/SmartEnum/SmartEnum.csproj",
     "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
-    "source_patch": "patches/smart-enum.patch",
-    "rmut_args": ["--discovery", "stryker"],
     "stryker_config": {
-      "target-framework": "net10.0",
-      "verbosity": "debug"
+      "target-framework": "net10.0"
     },
-    "comparison_only": "Full-project mutant parity has not been established"
+    "comparison_only": "Rmut does not select a target for multi-target libraries"
   },
   "fluent-validation": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",
     "revision": "5903fa65863ec66dabf10646b9c09b33130a03e8",
     "project": "src/FluentValidation/FluentValidation.csproj",
     "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
-    "source_patch": "patches/fluent-validation.patch",
     "stryker_config": {
       "target-framework": "net10.0"
     },
-    "comparison_only": "Full-project mutant parity has not been established"
+    "comparison_only": "Rmut does not select a target for multi-target tests"
   },
   "operator-exclusion-gap": {
     "source": "fixtures/Conformance",
@@ -90,10 +95,16 @@
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -101,10 +112,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -120,26 +137,36 @@
     "verify_outcome_reuse": true,
     "require_switched": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -147,10 +174,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -168,28 +201,40 @@
     "require_compiler_replay": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -197,10 +242,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -219,30 +270,44 @@
     "require_separate_restore": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -250,10 +315,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -273,32 +344,48 @@
     "require_standalone_replay": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "standalone",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "standalone",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "standalone",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "standalone",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -306,10 +393,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -329,32 +422,48 @@
     "require_replay_before_baseline": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "stryker_seed_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -362,10 +471,16 @@
       }
     },
     "stryker_config": {
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -386,26 +501,40 @@
     "require_two_worker_batches": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -413,10 +542,16 @@
     ],
     "stryker_seed_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -425,10 +560,16 @@
     },
     "stryker_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -450,28 +591,44 @@
     "require_captured_attribution": true,
     "require_captured_discovery": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -479,10 +636,16 @@
     ],
     "stryker_seed_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -491,10 +654,16 @@
     },
     "stryker_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -517,30 +686,48 @@
     "require_captured_discovery": true,
     "require_direct_baseline": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--switched-baseline", "direct",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--switched-baseline",
+      "direct",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--switched-baseline", "direct",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--switched-baseline",
+      "direct",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -548,10 +735,16 @@
     ],
     "stryker_seed_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -560,10 +753,16 @@
     },
     "stryker_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -587,30 +786,48 @@
     "require_direct_baseline": true,
     "require_direct_switched_tests": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--switched-baseline", "direct-all",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--switched-baseline",
+      "direct-all",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--switched-baseline", "direct-all",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--switched-baseline",
+      "direct-all",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -618,10 +835,16 @@
     ],
     "stryker_seed_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -630,10 +853,16 @@
     },
     "stryker_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -658,32 +887,52 @@
     "require_direct_switched_tests": true,
     "verify_cache_overlap": true,
     "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--cache-validation", "overlap",
-      "--switched-baseline", "direct-all",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--cache-validation",
+      "overlap",
+      "--switched-baseline",
+      "direct-all",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "separate",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--cache-validation", "overlap",
-      "--switched-baseline", "direct-all",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net10.0/Subject.Tests.dll",
+      "--switched-compiler",
+      "private-server-replay",
+      "--switched-restore",
+      "separate",
+      "--switched-replay-process",
+      "before-baseline-test",
+      "--switched-workers",
+      "2",
+      "--switched-tests-isolated",
+      "true",
+      "--cache-attribution",
+      "capture",
+      "--cache-validation",
+      "overlap",
+      "--switched-baseline",
+      "direct-all",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
@@ -691,10 +940,16 @@
     ],
     "stryker_seed_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -703,10 +958,16 @@
     },
     "stryker_config": {
       "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
+      "project-info": {
+        "version": "benchmark-base"
+      },
       "since": {
         "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
       },
       "baseline": {
         "enabled": true,
@@ -714,133 +975,78 @@
       }
     }
   },
-  "incremental-switched-integrated-baseline": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
+  "fluentvalidation-regex": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
     "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_replay_before_baseline": true,
-    "require_two_worker_batches": true,
-    "require_captured_attribution": true,
-    "require_captured_discovery": true,
-    "require_direct_baseline": true,
-    "require_direct_switched_tests": true,
-    "verify_cache_overlap": true,
-    "rmut_seed_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "integrated",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--cache-validation", "overlap",
-      "--switched-baseline", "direct-all",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation"
     ],
     "rmut_args": [
-      "--execution", "switched",
-      "--switched-test-assembly", "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler", "private-server-replay",
-      "--switched-restore", "integrated",
-      "--switched-replay-process", "before-baseline-test",
-      "--switched-workers", "2",
-      "--switched-tests-isolated", "true",
-      "--cache-attribution", "capture",
-      "--cache-validation", "overlap",
-      "--switched-baseline", "direct-all",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1"
     ],
-    "stryker_seed_config": {
-      "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
     "stryker_config": {
-      "concurrency": 2,
-      "project-info": {"version": "benchmark-base"},
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": ["**/bin/**", "**/obj/**", "**/TestResults/**"]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    }
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "require_terminal_outcomes": true,
+    "require_switched": true
   },
-  "incremental-switched-warm": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
+  "incremental-fluentvalidation-regex": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
     "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation"
     ],
     "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
       "--execution",
       "switched",
       "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
       "--outcome-cache",
       "{run_dir}/outcomes.bin",
       "--cache-inputs",
       "{workspace}/cache-inputs.json"
     ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
     "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
       "project-info": {
         "version": "benchmark-base"
       },
@@ -857,630 +1063,343 @@
         "provider": "Disk"
       }
     },
+    "require_terminal_outcomes": true,
+    "require_switched": true,
+    "verify_outcome_reuse": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json"
+    ]
+  },
+  "fluentvalidation-regex-all-scoped": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "verify_all_operators": true
+  },
+  "fluentvalidation-regex-all-full": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--operators",
+      "all",
+      "--coverage",
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "verify_all_operators": true,
+    "verify_coverage_attribution": true,
+    "verify_direct_assembly_launch": true
+  },
+  "incremental-fluentvalidation-regex-all-scoped": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/RegexValidator.Tests/RegexValidator.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0-regex-validator.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "verify_outcome_reuse": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/RegexValidator.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all"
+    ],
+    "verify_all_operators": true
+  },
+  "incremental-fluentvalidation-regex-all-full": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all",
+      "--coverage",
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "verify_outcome_reuse": true,
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "rmut_seed_args": [
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-test-assembly",
+      "bin/Debug/net8.0/FluentValidation.Tests.dll",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--operators",
+      "all",
+      "--coverage",
+      "attributed",
+      "--switched-assembly-launch",
+      "direct"
+    ],
+    "verify_all_operators": true,
+    "verify_coverage_attribution": true,
+    "verify_direct_assembly_launch": true
+  },
+  "fluentvalidation-regex-all-warm": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--discovery",
+      "stryker",
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-test-host",
+      "warm",
+      "--switched-original-build",
+      "without-analyzers",
+      "--switched-project-compiler",
+      "private-server"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1
+    },
+    "verify_all_operators": true,
     "require_warm_host": true
-  },
-  "incremental-switched-warm-separate": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_separate_restore": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
-      "--switched-restore",
-      "separate",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
-      "--switched-restore",
-      "separate",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true
-  },
-  "incremental-switched-warm-standalone": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_separate_restore": true,
-    "require_standalone_replay": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "standalone",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-test-host",
-      "warm",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "standalone",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true
-  },
-  "incremental-switched-warm-before-test": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_separate_restore": true,
-    "require_replay_before_baseline": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true
-  },
-  "incremental-switched-warm-direct-baseline": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_separate_restore": true,
-    "require_replay_before_baseline": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true,
-    "require_direct_baseline": true
-  },
-  "incremental-switched-warm-captured": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_separate_restore": true,
-    "require_replay_before_baseline": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true,
-    "require_direct_baseline": true,
-    "require_captured_attribution": true
-  },
-  "incremental-switched-warm-split": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_replay_before_baseline": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--switched-build",
-      "split",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--switched-build",
-      "split",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true,
-    "require_direct_baseline": true,
-    "require_captured_attribution": true,
-    "require_split_build": true
-  },
-  "incremental-switched-warm-split-threads": {
-    "source": "fixtures/Conformance",
-    "project": "Subject/Subject.csproj",
-    "test_project": "Subject.Tests/Subject.Tests.csproj",
-    "shared_operators": true,
-    "verify_outcome_reuse": true,
-    "require_switched": true,
-    "require_compiler_replay": true,
-    "require_replay_before_baseline": true,
-    "require_captured_discovery": true,
-    "rmut_seed_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--switched-build",
-      "split",
-      "--switched-baseline-threads",
-      "extra",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "rmut_args": [
-      "--execution",
-      "switched",
-      "--switched-test-assembly",
-      "bin/Debug/net10.0/Subject.Tests.dll",
-      "--switched-compiler",
-      "private-server-replay",
-      "--switched-restore",
-      "separate",
-      "--switched-replay-process",
-      "before-baseline-test",
-      "--switched-test-host",
-      "warm",
-      "--switched-baseline",
-      "direct",
-      "--switched-build",
-      "split",
-      "--switched-baseline-threads",
-      "extra",
-      "--cache-attribution",
-      "capture",
-      "--outcome-cache",
-      "{run_dir}/outcomes.bin",
-      "--cache-inputs",
-      "{workspace}/cache-inputs.json"
-    ],
-    "stryker_seed_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "stryker_config": {
-      "project-info": {
-        "version": "benchmark-base"
-      },
-      "since": {
-        "enabled": false,
-        "ignore-changes-in": [
-          "**/bin/**",
-          "**/obj/**",
-          "**/TestResults/**"
-        ]
-      },
-      "baseline": {
-        "enabled": true,
-        "provider": "Disk"
-      }
-    },
-    "require_warm_host": true,
-    "require_direct_baseline": true,
-    "require_captured_attribution": true,
-    "require_split_build": true,
-    "require_extra_baseline_thread": true
   }
 }
