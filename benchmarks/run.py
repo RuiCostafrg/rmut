@@ -308,7 +308,7 @@ def invoke(tool, args, spec, workspace, directory, *, seed=False, fresh=False):
                 report = report.rename(directory / "mutation-report.json")
             data = json.loads(report.read_text())
             records = stryker_records(data, workspace, spec["project"])
-            if args.workload == "smart-enum":
+            if args.workload in ("smart-enum", "smart-enum-in-memory"):
                 result["block_filter"] = stryker_block_filter_audit(data)
             if args.scenario == "incremental":
                 log = (directory / "tool.log").read_text()

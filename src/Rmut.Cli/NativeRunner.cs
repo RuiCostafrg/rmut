@@ -190,7 +190,7 @@ internal static class NativeRunner
                             await ReplyAsync(reused);
                             break;
                         }
-                        var result = await session.EvaluateMutantAsync(
+                        var result = await session.EvaluateMutantAsync(evaluation.Id,
                             evaluation.Index, evaluation.MutatedSource, cancellation);
                         session.Remember(key, result);
                         await ReplyAsync(result);

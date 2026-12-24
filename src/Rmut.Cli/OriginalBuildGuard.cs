@@ -130,7 +130,7 @@ internal static partial class OriginalBuildGuard
         }
     }
 
-    private static bool IsBuildFile(string path)
+    internal static bool IsBuildFile(string path)
     {
         var extension = Path.GetExtension(path);
         return Extensions.Contains(extension, StringComparer.OrdinalIgnoreCase) ||

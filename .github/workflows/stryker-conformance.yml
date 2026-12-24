@@ -242,7 +242,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum, fluent-validation]
+        workload: [smart-enum, smart-enum-in-memory, fluent-validation]
     env:
       WORKLOAD: ${{ matrix.workload }}
       TOOL_TIMEOUT: 7200
@@ -302,6 +302,8 @@ jobs:
           python3 - "$results/pair-01/pair.json" <<'PYCODE'
           import json
           import os
+          import pathlib
+          import re
           import sys
 
           with open(sys.argv[1]) as stream:
@@ -311,7 +313,12 @@ jobs:
               print(f"{tool}: exit={result.get('exit_code')}, normalized mutants={len(result.get('mutants', []))}")
               if "error" in result:
                   print(f"::warning::{tool} comparison incomplete. See its evidence artifact.")
-          if os.environ["WORKLOAD"] == "smart-enum":
+          if os.environ["WORKLOAD"] == "smart-enum-in-memory":
+              logs = "".join(path.read_text() for path in pathlib.Path(sys.argv[1]).parent.glob("rmut/*.log"))
+              used = len(re.findall(r"^In-memory build [0-9A-F]{64}$", logs, re.MULTILINE))
+              print(f"rmut: {used} mutants decided without a normal build")
+              assert used, "Every mutant had a normal build"
+          if os.environ["WORKLOAD"].startswith("smart-enum"):
               assert all(len(pair[tool].get("mutants", [])) == 396 for tool in ("stryker", "rmut")), {
                   tool: pair[tool].get("error") for tool in ("stryker", "rmut")
               }

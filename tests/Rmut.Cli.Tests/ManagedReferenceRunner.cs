@@ -26,7 +26,7 @@ internal sealed class ManagedReferenceRunner(RunOptions options, TimeSpan timeou
             var source = sources.Paths[index];
             foreach (var mutant in MutationEngine.Discover(source.Path, source.Content))
             {
-                var result = await session.EvaluateMutantAsync(index, mutant.MutatedSource, cancellation);
+                var result = await session.EvaluateMutantAsync(mutant.Id, index, mutant.MutatedSource, cancellation);
                 result = result with
                 {
                     Outcome = result.Outcome switch
