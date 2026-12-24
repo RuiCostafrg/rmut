@@ -164,7 +164,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-        Add("rmut-project-artifacts-v2");
+        Add("rmut-project-artifacts-v3");
         Add(configuration);
         Add(inputManifest);
         Add(FingerprintTree(sourceRoot, cancellation, editedSource));
@@ -174,12 +174,11 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
             Add((string)item.Key);
             Add((string)item.Value!);
         }
+        string[] installation = [sdk.SdkPath, .. new[] { "host", "packs", "shared" }.Select(name => Path.Combine(sdk.InstallPath, name))];
+        foreach (var installed in installation)
+            OutcomeCache.AddListing(installed, new DirectoryInfo(installed), Add, cancellation);
         var dependencies = new SortedSet<string>(StringComparer.Ordinal)
         {
-            sdk.SdkPath,
-            Path.Combine(sdk.InstallPath, "host"),
-            Path.Combine(sdk.InstallPath, "packs"),
-            Path.Combine(sdk.InstallPath, "shared"),
             Path.Combine(sdk.InstallPath, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")
         };
         if (Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { } driver)
@@ -215,7 +214,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         foreach (var path in dependencies)
         {
             Add(path);
-            Add(FingerprintTree(path, cancellation, allowInternalLinks: true));
+            Add(FingerprintTree(path, cancellation));
         }
         return Convert.ToHexString(hash.GetHashAndReset());
 
@@ -226,12 +225,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
     }
 
-    /// <summary>
-    /// Hashes every file below the root. .NET 11 SDKs contain links between their own files. Such a link is recorded by
-    /// its target, whose content is hashed where it lies. A link that leaves the tree could change unnoticed.
-    /// </summary>
-    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null,
-        bool allowInternalLinks = false)
+    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -245,15 +239,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
                 return;
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-            {
-                if (!allowInternalLinks || new FileInfo(path).LinkTarget is not { } target ||
-                    !Workspace.Contains(root, Path.GetFullPath(target, Path.GetDirectoryName(path)!)))
-                    throw new IOException($"{path} is a link.");
-                Add("link");
-                Add(relative);
-                Add(target);
-                return;
-            }
+                throw new IOException($"{path} is a link.");
             var directory = (attributes & FileAttributes.Directory) != 0;
             Add(directory ? "directory" : "file");
             Add(relative);

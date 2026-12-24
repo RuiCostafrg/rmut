@@ -81,7 +81,7 @@ jobs:
 
   platforms:
     runs-on: ${{ matrix.os }}
-    # The CLI tests build real projects one at a time and took over 33 minutes on Windows.
+    # The CLI tests build real projects one at a time and need over 30 minutes on a slow runner.
     timeout-minutes: 60
     strategy:
       fail-fast: false
