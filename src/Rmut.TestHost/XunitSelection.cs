@@ -27,6 +27,8 @@ internal sealed class XunitSelection
     /// <summary>Returns null when the project needs the adapter.</summary>
     public static XunitSelection? TryCreate(string testAssembly, FrameworkContext framework)
     {
+        if (Environment.GetEnvironmentVariable("RMUT_WIDE") is not null)
+            return null;
         try
         {
             return ReadOptions(testAssembly) is { } options
@@ -113,6 +115,7 @@ internal sealed class XunitSelection
                 });
         }
 
+        Profile.Mark("discover");
         var recorder = new Recorder(run.StopAtFirstFailure);
         if (found.Count > 0)
         {
@@ -124,6 +127,7 @@ internal sealed class XunitSelection
             Await("ITestAssemblyFinished", sink => Call(Get("ITestFrameworkExecutor"), executor, "RunTests", null,
                 cases, sink, executionOptions), message => Record(message, selected, recorder));
         }
+        Profile.Mark("tests");
         return recorder.Result();
     }
 

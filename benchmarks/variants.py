@@ -10,17 +10,21 @@ report, parent = map(Path, sys.argv[1:])
 [pair] = report.glob("results/pair-01/pair.json")
 sample = json.loads(pair.read_text())["rmut"]
 source = str(report / "results/pair-01/rmut/source")
-VARIANTS = {"alone": [], "beside": ["--switched-baseline-tests", "beside-build"]}
+BESIDE = ["--switched-baseline-tests", "beside-build"]
+VARIANTS = {"wide": ([], {"RMUT_WIDE": "1"}), "narrow": ([], {}), "narrow-beside": (BESIDE, {})}
+env = dict(run.ENV)
 rows = []
-for turn in range(3):
+for turn in range(6):
     names = list(VARIANTS)
-    for name in names[turn % 2:] + names[:turn % 2]:
+    for name in names[turn % 3:] + names[:turn % 3]:
         directory = report / "variants" / f"{turn}-{name}"
         directory.mkdir(parents=True)
         workspace = directory / "source"
         shutil.copytree(report / "results/input", workspace, symlinks=True)
         command = [part.replace(source, str(workspace)).replace(str(report / "results/pair-01/rmut"), str(directory))
-                   for part in sample["command"]] + VARIANTS[name]
+                   for part in sample["command"]] + VARIANTS[name][0]
+        run.ENV.clear()
+        run.ENV.update(env, **VARIANTS[name][1])
         profile = Path("/tmp/rmut-host-profile.log")
         profile.unlink(missing_ok=True)
         result = run.execute(command, sample["cwd"].replace(source, str(workspace)), directory / "tool.log", 300, parent)
