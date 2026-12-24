@@ -481,7 +481,7 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
-        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 6), hosts[1..]);
         fixture.AssertInputsUnchanged();
     }
 
@@ -587,7 +587,7 @@ public sealed partial class MutationRunnerTests
         var setting = direct ? minimum.ToString("X") : "";
         var hosts = File.ReadAllLines(record);
         Assert.True(hosts[0].EndsWith("|" + setting, StringComparison.Ordinal), hosts[0] + '\n' + string.Join('\n', log));
-        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 6), hosts[1..]);
         Assert.Contains(direct ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
         // No process inherits the setting, and only one command line passes it on to a test process.
         Assert.All(processes, line => Assert.StartsWith("|", line));
