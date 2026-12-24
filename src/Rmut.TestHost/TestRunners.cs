@@ -41,16 +41,29 @@ internal static class TestRunners
             .Where(type => type is { IsAbstract: false, IsClass: true } && typeof(ITestExecutor).IsAssignableFrom(type))
             .ToArray();
         return executors.Length == 1
-            ? (new AdapterRunner(executors[0]), null)
+            ? (new AdapterRunner(executors[0], XunitSelection.TryCreate(testAssembly, framework)), null)
             : (null, $"Expected one test executor in {Path.GetFileName(adapters[0])}, found {executors.Length}.");
     }
 }
 
 /// <summary>Calls the project's own VSTest adapter, as testhost does.</summary>
-internal sealed class AdapterRunner(Type executorType) : ITestRunner
+internal sealed class AdapterRunner(Type executorType, XunitSelection? selection) : ITestRunner
 {
+    private bool canSelect = selection is not null;
+    private bool hasSelected;
+
     public WarmResult Run(MutantContext context, string testAssembly, WarmRun run)
     {
+        if (canSelect && run.Tests is { } selected)
+        {
+            // The names may differ from the adapter's in this version of xUnit, or a call may fail. Until one run has found
+            // every test, the next run then uses the adapter.
+            canSelect = hasSelected;
+            var result = selection!.Run(context, testAssembly, run);
+            canSelect = hasSelected |= !selected.Except(result.Tests).Any();
+            return result;
+        }
+
         var executor = (ITestExecutor)Activator.CreateInstance(executorType)!;
         var recorder = new Recorder(run.StopAtFirstFailure ? Stop : null);
         try

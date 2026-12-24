@@ -4,14 +4,17 @@ namespace Rmut.TestHost.Tests;
 
 public sealed class StoppedRunTests
 {
-    [Fact]
-    public async Task ReusesTheProcessAfterAFailureStopsTheWaitingClasses()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReusesTheProcessAfterAFailureStopsTheWaitingClasses(bool selected)
     {
         await using var host = CreateHost();
+        var tests = selected ? Enumerable.Range(1, 11).Select(number => $"C{number:00}.Works").ToArray() : null;
 
         for (var round = 0; round < 15; round++)
         {
-            var result = await RunAsync(host, "fail", stop: true);
+            var result = await RunAsync(host, "fail", stop: true, tests);
             Assert.True(result is { Outcome: WarmOutcome.Failed, Failed: 1 }, result.ToString());
         }
 
@@ -56,8 +59,8 @@ public sealed class StoppedRunTests
     private static void AssertClean(WarmResult result) =>
         Assert.True(result is { Outcome: WarmOutcome.Passed, Passed: 14 }, result.ToString());
 
-    private static Task<WarmResult> RunAsync(WarmTestHost host, string mutant, bool stop) =>
-        host.RunAsync(new Dictionary<string, string> { ["RMUT"] = mutant }, new WarmRun(StopAtFirstFailure: stop));
+    private static Task<WarmResult> RunAsync(WarmTestHost host, string mutant, bool stop, string[]? tests = null) =>
+        host.RunAsync(new Dictionary<string, string> { ["RMUT"] = mutant }, new WarmRun(tests, stop));
 
     private static WarmTestHost CreateHost()
     {
