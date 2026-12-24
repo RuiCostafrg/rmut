@@ -170,6 +170,67 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task ATestThatNeedsStateFromAnEndedProcessKillsNoMutant()
+    {
+        // The test in BeforeTests sets a switch that .NET keeps until the process ends. A mutant in Stored writes a file,
+        // which ends the process. The mutant in Unused is the first one in the next process, where the switch is not set.
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int Tested(int a, int b) => a + b;
+                public static void Stored(int value)
+                {
+                    if (value < 0)
+                        System.IO.File.WriteAllText("stored.txt", "");
+                }
+                public static int Unused() => 2 + 2;
+            }
+            """, Tests("""
+            using System.Linq;
+            using Xunit.Abstractions;
+
+            [assembly: CollectionBehavior(DisableTestParallelization = true)]
+            [assembly: TestCollectionOrderer("ByName", "Calculator.Tests")]
+
+            public class ByName : ITestCollectionOrderer
+            {
+                public System.Collections.Generic.IEnumerable<ITestCollection> OrderTestCollections(
+                    System.Collections.Generic.IEnumerable<ITestCollection> collections) =>
+                    collections.OrderBy(collection => collection.DisplayName, System.StringComparer.Ordinal);
+            }
+            public class BeforeTests
+            {
+                [Fact]
+                public void Prepares() =>
+                    typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Tests.Ready", true });
+            }
+            public class CalculatorTests
+            {
+                [Fact]
+                public void Adds()
+                {
+                    Calculator.Stored(1);
+                    Assert.Equal(5, Calculator.Tested(2, 3));
+                }
+                [Fact]
+                public void NeedsBeforeTests() => Assert.True(System.AppContext.TryGetSwitch("Tests.Ready", out _));
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal(Outcome.Survived, fresh.Mutants[^1].Outcome);
+        Assert.True(fresh.Mutants.Select(Identity).SequenceEqual(warm.Mutants.Select(Identity)), string.Join('\n', log));
+        // The tests ran together in the first process, and the control in the next one then found the difference.
+        Assert.True(log.Any(line => line.StartsWith("Warm first tests killed", StringComparison.Ordinal)), string.Join('\n', log));
+        Assert.True(log.Any(line => line.StartsWith("Warm process retired after", StringComparison.Ordinal)), string.Join('\n', log));
+        Assert.True(log.Any(line => line.StartsWith("Warm first tests leave out CalculatorTests.NeedsBeforeTests.", StringComparison.Ordinal)),
+            string.Join('\n', log));
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
