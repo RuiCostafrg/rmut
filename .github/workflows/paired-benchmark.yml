@@ -128,4 +128,4 @@ jobs:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~StatementsLiterals|FullyQualifiedName~ConditionsAndGetters'
+      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~WarmExecution|FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm'
