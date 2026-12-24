@@ -110,7 +110,7 @@ They work with `--execution switched` and without `--switched-test-assembly`. Al
   Rmut stops before the tests run.
 - `--switched-original-build without-analyzers` builds the original projects without code analyzers and
   on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
-  project with more than 100 source files, because it never gives memory back.
+  project with more than 150 source files, because it never gives memory back.
 - `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
   `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing
   except that one source file changed. Use a directory outside the checkout.
