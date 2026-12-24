@@ -24,5 +24,5 @@ rpt,kind,files,unk,src=run(None)
 print('mutants',len(rpt['mutants']),'unknown ids',unk,'files instrumented',files and len(files))
 c=collections.Counter((kind.get(m['id'],'skipped'),m['outcome']) for m in rpt['mutants']); 
 for k,v in sorted(c.items()): print(k,v)
-json.dump([dict(id=m['id'],path=src[ms[m['id']]['index']]['path'],line=m['line'],outcome=m['outcome'],src=ms[m['id']]['src']) for m in rpt['mutants'] if m['id'] in ms],open(S+'/mutants.json','w'))
+json.dump([dict(id=m['id'],path=src[ms[m['id']]['index']]['path'],line=m['line'],original=m['original'],replacement=m['replacement'],offset=m['offset'],outcome=m['outcome'],src=ms[m['id']]['src']) for m in rpt['mutants'] if m['id'] in ms],open(S+'/mutants.json','w'))
 open(S+'/ids.txt','w').write('\n'.join(['baseline']+[m['id'] for m in rpt['mutants'] if m['id'] in ms and m['outcome']!='buildFailed']))

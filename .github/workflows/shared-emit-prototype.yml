@@ -2,6 +2,7 @@ name: Shared emit prototype
 on:
   push:
     branches: [diag/shared-emit-prototype]
+    paths: [prototype/measure.py]
 permissions:
   contents: read
 jobs:

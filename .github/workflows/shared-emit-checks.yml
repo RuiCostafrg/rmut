@@ -1,0 +1,55 @@
+name: Shared emit checks
+on:
+  push:
+    branches: [diag/shared-emit-prototype]
+    paths: [prototype/equal_all.py, prototype/memory.py, .github/workflows/shared-emit-checks.yml]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        script: [equal_all, memory]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - name: Prepare
+        run: |
+          S="$RUNNER_TEMP/p"; mkdir -p "$S/smart"; test "$(dotnet --version)" = 10.0.404
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          git init -q "$S/smart"; cd "$S/smart"
+          git fetch -q --depth=1 https://github.com/ardalis/SmartEnum.git 3a33e77dc2693c8064b79bff2414aa1bcda92529
+          git checkout -q FETCH_HEAD; git apply "$GITHUB_WORKSPACE/benchmarks/patches/smart-enum.patch"; rm -rf .git
+          cp -r "$S/smart" "$S/pristine"; cd "$GITHUB_WORKSPACE"
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          cargo build --release --locked --manifest-path src/Rmut.Native/Cargo.toml
+          dotnet build prototype/emit -c Release -o "$S/emit" --nologo -v:q
+          dotnet build prototype/host -c Release -o "$S/host" --nologo -v:q
+          python3 prototype/mutants.py "$S" src/Rmut.Native/target/release/rmut-native
+      - name: Measure
+        run: |
+          parent="/sys/fs/cgroup/rmut-proto-$GITHUB_RUN_ID"; sudo mkdir "$parent"
+          echo '+cpu +memory' | sudo tee "$parent/cgroup.subtree_control"
+          sudo chown "$(id -u):$(id -g)" "$parent" "$parent/cgroup.procs"; sudo mkdir "$parent/harness"
+          sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$$" "$parent/harness"
+          affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          taskset --cpu-list "$affinity" python3 -B prototype/${{ matrix.script }}.py "$RUNNER_TEMP/p" "$parent" "$RUNNER_TEMP/stryker/dotnet-stryker"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: shared-emit-${{ matrix.script }}
+          path: |
+            ${{ runner.temp }}/p/*.log
+            ${{ runner.temp }}/p/warm-*.txt
+            ${{ runner.temp }}/p/args.rsp
+            ${{ runner.temp }}/p/*.jsonl
+            ${{ runner.temp }}/p/*.json
