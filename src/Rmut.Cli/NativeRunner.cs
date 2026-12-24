@@ -135,14 +135,18 @@ internal static class NativeRunner
                 switch (request)
                 {
                     case Baseline:
+                        var bt = T.Now;
                         var baseline = await session.BaselineAsync(cancellation);
+                        T.Log("r.baseline", bt);
                         await ReplyAsync(new { result = baseline, deferred = session.BaselineDeferred });
                         break;
                     case ValidateBaseline:
                         await ReplyAsync(await session.ValidateDeferredBaselineAsync(cancellation));
                         break;
                     case Sources:
+                        var dt = T.Now;
                         var sources = await session.DiscoverAsync(cancellation);
+                        T.Log("r.discover", dt);
                         if (session.UsedCapturedDiscovery)
                             log("Captured source discovery used.");
                         sourceCount = sources.Paths.Count;
@@ -190,8 +194,10 @@ internal static class NativeRunner
                             await ReplyAsync(reused);
                             break;
                         }
+                        var et = T.Now;
                         var result = await session.EvaluateMutantAsync(evaluation.Id,
                             evaluation.Index, evaluation.MutatedSource, cancellation);
+                        T.Log("r.mutant", et);
                         session.Remember(key, result);
                         await ReplyAsync(result);
                         break;

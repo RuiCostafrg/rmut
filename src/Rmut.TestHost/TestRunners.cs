@@ -65,7 +65,7 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
         }
 
         var executor = (ITestExecutor)Activator.CreateInstance(executorType)!;
-        var recorder = new Recorder(run.StopAtFirstFailure ? Stop : null);
+        var recorder = new Recorder(run.StopAtFirstFailure ? Stop : null) { Begun = T.Now };
         try
         {
             using (context.EnterContextualReflection())
@@ -76,6 +76,11 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
             (executor as IDisposable)?.Dispose();
         }
 
+        if (recorder.First is { } firstTest)
+        {
+            T.Add("h.until-first-test", System.Diagnostics.Stopwatch.GetElapsedTime(recorder.Begun.Wall, firstTest.Wall).TotalMilliseconds, firstTest.Cpu - recorder.Begun.Cpu);
+            T.Log("h.tests", firstTest);
+        }
         return recorder.Result();
 
         void Stop()
@@ -160,6 +165,8 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
         private string? error;
         private string? warning;
 
+        public (long Wall, double Cpu) Begun;
+        public (long Wall, double Cpu)? First;
         public bool EnableShutdownAfterTestRun { get; set; }
 
         public WarmResult Result() => Summary() with { Tests = [.. tests], FailedTest = failedTest };
@@ -215,7 +222,11 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
 
         private bool Stopped => stop is not null && failed > 0;
 
-        public void RecordStart(TestCase testCase) { }
+        public void RecordStart(TestCase testCase)
+        {
+            lock (gate)
+                First ??= T.Now;
+        }
         public void RecordEnd(TestCase testCase, TestOutcome outcome) { }
         public void RecordAttachments(IList<AttachmentSet> attachmentSets) { }
         public int LaunchProcessWithDebuggerAttached(

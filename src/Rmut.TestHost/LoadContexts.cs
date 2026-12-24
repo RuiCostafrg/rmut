@@ -60,9 +60,12 @@ internal sealed class MutantContext(string testAssembly, FrameworkContext framew
 
     protected override Assembly? Load(AssemblyName name)
     {
+        var t = T.Now;
         try
         {
-            return Resolve(name);
+            var found = Resolve(name);
+            Loading += System.Diagnostics.Stopwatch.GetElapsedTime(t.Wall).TotalMilliseconds;
+            return found;
         }
         catch (Exception ex)
         {
@@ -71,6 +74,8 @@ internal sealed class MutantContext(string testAssembly, FrameworkContext framew
             throw;
         }
     }
+
+    public double Loading;
 
     private Assembly? Resolve(AssemblyName name)
     {

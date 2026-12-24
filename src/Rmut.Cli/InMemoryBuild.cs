@@ -46,6 +46,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             start.ArgumentList.Add(argument);
         // The compiler asks for the collector that keeps the most memory.
         start.Environment["DOTNET_gcServer"] = "0";
+        foreach (var pair in (Environment.GetEnvironmentVariable("RMUT_COMPILER_ENV") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+            start.Environment[pair.Split('=')[0]] = pair.Split('=')[1];
         process = Process.Start(start) ?? throw new IOException("Could not start the compiler process.");
     }
 

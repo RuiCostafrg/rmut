@@ -12,12 +12,16 @@ internal static class Server
         Console.SetOut(TextWriter.Null);
 
         ProjectCompiler? compiler = null;
+        var opened = T.Now;
         Send(Guarded(() => ProjectCompiler.Open(open, out compiler) is { } reason
             ? new Reply(CompileStatus.Unsupported, reason) : new Reply(CompileStatus.Emitted)));
+        T.Log("c.open", opened);
         while (compiler is not null && Console.ReadLine() is { } line)
         {
             var request = JsonSerializer.Deserialize<CompileRequest>(line)!;
+            var t = T.Now;
             Send(Guarded(() => compiler.Compile(request)));
+            T.Log("c.whole", t);
         }
 
         void Send(Reply reply)

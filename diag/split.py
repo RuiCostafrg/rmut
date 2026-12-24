@@ -45,7 +45,10 @@ def defaults(directory):
 
 import collections
 GEN0 = {"DOTNET_GCgen0size": "0x1000000"}
-VARIANTS = {"base": {}, "nopgo": {"DOTNET_TieredPGO": "0"}, "nopgo-gen0": {"DOTNET_TieredPGO": "0", **GEN0}, "gen0": GEN0}
+VARIANTS = {"base": {}, "gen0": GEN0, "nonconcurrent": {"DOTNET_gcConcurrent": "0"}, "nopgo": {"DOTNET_TieredPGO": "0"},
+            "compiler-conserve": {"RMUT_COMPILER_ENV": "DOTNET_GCConserveMemory=9"},
+            "compiler-limit": {"RMUT_COMPILER_ENV": "DOTNET_GCHeapHardLimit=0x8000000"},
+            "together": {**GEN0, "DOTNET_gcConcurrent": "0", "DOTNET_TieredPGO": "0"}}
 def variant(label, settings, directory, profile=False):
     run.ENV.update(settings, RMUT_T=str(out / (directory + ".t")))
     args.memory_profile = profile
@@ -55,21 +58,33 @@ def variant(label, settings, directory, profile=False):
         for key in [*settings, "RMUT_T"]:
             run.ENV.pop(key)
         args.memory_profile = False
-    sums, last = collections.defaultdict(list), {}
+    sums, cpus, last = collections.defaultdict(list), collections.Counter(), {}
     for file in sorted(out.glob(directory + ".t.*")):
         for line in file.read_text().splitlines():
-            name, ms, *rest = line.split()
-            sums[name].append(float(ms)); last[name.split(".")[0]] = rest
+            name, ms, cpu, *rest = line.split()
+            sums[name].append(float(ms)); cpus[name] += float(cpu); last[name.split(".")[0]] = rest
     for name, ms in sorted(sums.items()):
         ms.sort()
-        print("  ", name, "n", len(ms), "total s", round(sum(ms) / 1000, 1), "median ms", ms[len(ms) // 2], "p90", ms[len(ms) * 9 // 10])
+        print("  ", name, "n", len(ms), "wall s", round(sum(ms) / 1000, 1), "cpu s", round(cpus[name] / 1000, 1), "median ms", ms[len(ms) // 2], "p90", ms[len(ms) * 9 // 10])
     print("   last heap, committed, working set MiB, gen0, gen2 collections", last, flush=True)
+def phases(directory):
+    rows = [json.loads(l) for l in (out / directory / "memory.jsonl").open()]
+    seen, found = False, {}
+    for r in rows:
+        held = [(" ".join(p["command"]), (p["pss_kib"] or 0) / 1024) for p in r["processes"]]
+        of = lambda word: sum(pss for command, pss in held if word in command)
+        compiler, seen = of("rmut-compiler"), seen or of("rmut-compiler") > 0
+        build = any(w in c for c, _ in held for w in ("disable-build-servers", "csc.dll", "parentprocessid"))
+        phase = "original" if not seen else "normal build" if build else "mutants"
+        now = r["memory_current_bytes"] / 2**20
+        row = [round(x) for x in (now, compiler, of("--test-host warm"), of("--serve"), now - of("--serve"))]
+        found[phase] = [max(a, b) for a, b in zip(found.get(phase, row), row)]
+    print("   MiB peaks: all, compiler, rmut, test process, all without test process", found, flush=True)
 one("stryker", out / "warmup-stryker")
 variant("base", {}, "warmup-rmut")
 one("stryker", out / "stryker")
-for i in range(3):
-    names = list(VARIANTS)
-    for label in names[i:] + names[:i]:
-        variant(label, VARIANTS[label], f"{label}-{i}")
-for label in ("base", "gen0"):
-    variant(label, VARIANTS[label], f"{label}-profile", True)
+for label, settings in VARIANTS.items():
+    variant(label, settings, label)
+for label, settings in VARIANTS.items():
+    variant(label, settings, label + "-profile", True)
+    phases(label + "-profile")

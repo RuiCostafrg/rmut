@@ -239,6 +239,14 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// keeps can pass from one mutant to the next, and this shows it when it breaks a test. A process that ended earlier
     /// can no longer run a control, so its kills are repeated first, in the process that this control covers.
     /// </summary>
+    public async Task<bool> TimedConfirmAsync(CancellationToken cancellation)
+    {
+        var t = T.Now;
+        var passed = await ConfirmAsync(cancellation);
+        T.Log("r.confirm", t);
+        return passed;
+    }
+
     public async Task<bool> ConfirmAsync(CancellationToken cancellation)
     {
         // Every mutant that ends its process costs the others another repetition, so do not go on forever.
