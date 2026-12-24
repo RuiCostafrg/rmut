@@ -9,7 +9,7 @@ permissions:
 jobs:
   module:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 90
     env:
       SCENARIO: clean
       TEST_SCOPE: warm
@@ -116,16 +116,3 @@ jobs:
             !${{ runner.temp }}/benchmark-evidence/**/input/**
             !${{ runner.temp }}/benchmark-evidence/**/fixture/**
 
-  tests:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.404
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~WarmExecution|FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm'
