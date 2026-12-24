@@ -53,7 +53,7 @@ the remaining inventory and outcome gaps.
 
 Fresh execution is the default. It copies the workspace, restores and builds the test project and its references, and runs the full suite for each mutant.
 
-Use `--execution switched` to opt into compiling supported mutations together. Rmut switches supported single-line expression-bodied methods over built-in operands. It supports integer arithmetic chains made from `int` parameters and decimal integer literals, simple integer comparisons, and logical operators over two `bool` parameters. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
+Use `--execution switched` to opt into compiling supported mutations together. Rmut switches supported single-line expression-bodied methods over built-in operands. It supports integer arithmetic chains made from `int` parameters and decimal integer literals, simple integer comparisons, and logical operators over two `bool` parameters. It also switches a whole `if` condition, or an expression-bodied `bool` property, that compares two names or literals. A condition may instead combine two names or calls, with or without `!`, by `&&` or `||`. The condition must fit on one line and must not assign a variable. A separate test process selects one mutation at startup and runs the full suite in a private copy of the build. Unsupported mutations, failed instrumented builds or control runs, and indeterminate switched results use fresh execution.
 
 For single-target VSTest projects with a self-contained test configuration, pass
 `--switched-test-assembly bin/Debug/net10.0/Example.Tests.dll` to run the switched
@@ -87,6 +87,32 @@ alone. If the baseline does not pass with it, Rmut starts over without it and re
 that second result. One risk remains: a test that fails only when the pool is
 short of threads can pass, so Rmut would miss that failure. Tests can also see the
 `DOTNET_ThreadPool_ForceMinWorkerThreads` variable.
+
+### Reusing the project build
+
+These options are for projects that must be built and tested through their project file.
+They work with `--execution switched` and without `--switched-test-assembly`. All are off by default.
+
+- `--switched-project-build reuse-baseline` lets MSBuild build the instrumented source on top of the original
+  build, so it compiles only what changed. Rmut checks that the tests use the new assembly. If they
+  do not, it builds in a clean copy and logs the reason. `--switched-test-host warm` works with this option too.
+- `--switched-project-compiler private-server` lets the original build share one compiler process, which
+  Rmut stops before the tests run.
+- `--switched-original-build without-analyzers` builds the original projects without code analyzers and
+  on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
+  project with more than 100 source files, because it never gives memory back.
+- `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
+  `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing
+  except that one source file changed. Use a directory outside the checkout.
+
+Know this before you use `without-analyzers`:
+
+- **The analyzers of projects without mutants never run**, and that includes the test project. The instrumented
+  build and every fresh build still run them for what they compile.
+- The baseline can pass although `dotnet build` fails on an analyzer error. If the error is in the
+  mutated project, Rmut reports its mutants as build failures.
+- Rmut keeps the normal build, and logs the reason, when a project, a package or the environment
+  mentions `RunAnalyzers` or `RunAnalyzersDuringBuild`, or when it cannot follow an import.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 

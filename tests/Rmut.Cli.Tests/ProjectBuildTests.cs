@@ -305,6 +305,64 @@ public sealed partial class MutationRunnerTests
         Assert.False(Directory.Exists(Path.Combine(second.Directory.FullName, "artifacts", "seed")));
     }
 
+    [Fact]
+    public async Task ConditionsAndGettersKeepTheirConversionsInOneBuild()
+    {
+        // Both comparisons return a type of their own. A property needs its conversion, a condition only its truth.
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public readonly record struct Convertible(bool Value)
+            {
+                public static implicit operator bool(Convertible answer) => answer.Value;
+            }
+            public readonly record struct Truthful(bool Value)
+            {
+                public static bool operator true(Truthful answer) => answer.Value;
+                public static bool operator false(Truthful answer) => !answer.Value;
+            }
+            public readonly record struct Size(int Value)
+            {
+                public static Convertible operator <(Size left, Size right) => new(left.Value.CompareTo(right.Value) is -1);
+                public static Convertible operator >(Size left, Size right) => new(left.Value.CompareTo(right.Value) is 1);
+                public static Convertible operator <=(Size left, Size right) => new(left.Value.CompareTo(right.Value) is not 1);
+                public static Convertible operator >=(Size left, Size right) => new(left.Value.CompareTo(right.Value) is not -1);
+            }
+            public readonly record struct Weight(int Value)
+            {
+                public static Truthful operator <(Weight left, Weight right) => new(left.Value.CompareTo(right.Value) is -1);
+                public static Truthful operator >(Weight left, Weight right) => new(left.Value.CompareTo(right.Value) is 1);
+                public static Truthful operator <=(Weight left, Weight right) => new(left.Value.CompareTo(right.Value) is not 1);
+                public static Truthful operator >=(Weight left, Weight right) => new(left.Value.CompareTo(right.Value) is not -1);
+            }
+            public static class Calculator
+            {
+                private static readonly Size Small = new(1), Large = new(2);
+                private static readonly Weight Light = new(1), Heavy = new(2);
+                private static bool Ordered => // The comment stays.
+                    Small < Large;
+                private static bool IsReady() => true;
+                public static int Tested()
+                {
+                    var closed = false;
+                    if (!Ordered)
+                        return 1;
+                    if (Light > Heavy)
+                        return 2;
+                    if (IsReady() && !closed)
+                        return 5;
+                    return 3;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var reused = await fixture.RunReusedAsync(false, false, log.Add);
+
+        Assert.Equal(fresh.Mutants.Select(Identity), reused.Mutants.Select(Identity));
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.Killed, Outcome.Survived, Outcome.Survived],
+            reused.Mutants.Select(mutant => mutant.Outcome));
+        Assert.All(reused.Mutants, mutant => Assert.Contains($"Switched execution {mutant.Id}", log));
+    }
+
     private sealed class Variables : IDisposable
     {
         private readonly (string Name, string? Value)[] previous;
