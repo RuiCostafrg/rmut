@@ -1,7 +1,7 @@
 using System.IO.Compression;
 using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Xunit;
 
 namespace Rmut.Cli.Tests;
@@ -13,35 +13,53 @@ public sealed partial class MutationRunnerTests
     private const string NotUsed = "In-memory build not used for ";
 
     [Fact]
-    public async Task MutantsBuiltInMemoryMatchNormalBuilds()
+    public async Task MutantsOfThePublicApiKeepTheNormalBuild()
     {
         using var outside = OutsideTheTestBuild();
-        // The compiler copies public constants and default values into the test assembly.
+        // The compiler copies public constants and default values into the test assembly, so an old copy of it would
+        // still pass. The third mutant breaks only the build of the test project.
         using var fixture = new Fixture("""
-            Assert.Equal(5, Calculator.Tested());
             Assert.Equal(7, Calculator.Limit);
             Assert.Equal(9, Calculator.Echo());
-            Assert.Equal(0, Calculator.Depth(3));
             const uint positive = Calculator.Margin - 2;
             Assert.Equal(6u, positive);
             """, """
+            public static class Calculator
+            {
+                public const int Limit = 4 + 3;
+                public static int Echo(int value = 6 + 3) => value;
+                public const int Margin = 4 + 4;
+            }
+            """);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.BuildFailed], report.Mutants.Select(mutant => mutant.Outcome));
+        Assert.All(report.Mutants, mutant => Assert.Contains($"{NotUsed}{mutant.Id}. The mutant changes the reference assembly.", log));
+    }
+
+    [Fact]
+    public async Task MutantsBuiltInMemoryMatchNormalBuilds()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested()); Assert.Equal(0, Calculator.Depth(3));", """
             public static partial class Calculator
             {
                 public static int Tested() => 3 + 2;
                 public static int Untested() => 3 + 2;
-                public const int Limit = 4 + 3;
-                public static int Echo(int value = 6 + 3) => value;
-                public const int Margin = 4 + 4;
-                public static int Depth(int value) => value is 0 ? 0 : Depth(value - 1);
                 private const int Invalid = 3 * 0;
-                public static bool Small(byte value) => value is < 2 + 100;
+                public static bool Small(byte value) => value == 2 + 100;
                 public static int Start = 3 + 3;
+                public static int Depth(int value) => value is 0 ? 0 : Depth(value - 1);
                 [System.Text.RegularExpressions.GeneratedRegex("a+")]
                 private static partial System.Text.RegularExpressions.Regex Pattern();
             }
             """);
+        // Comparing a byte with a negative number is only a warning by default.
         fixture.Replace("prod/Calculator.csproj", """
-            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS9335;CS8794;CS8518;CS8519;CS0652</WarningsAsErrors></PropertyGroup></Project>
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652</WarningsAsErrors></PropertyGroup></Project>
             """);
         // This rule finds only the mutant that starts the field with zero.
         fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1805.severity = error\n");
@@ -52,14 +70,15 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
         Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
-        string Reason(string original, int line) => Assert.Single(log, entry =>
-            entry.Contains(report.Mutants.Single(mutant => mutant.Line == line && mutant.Original == original).Id, StringComparison.Ordinal));
-        Assert.StartsWith("In-memory build ", Reason("3 + 2", 3), StringComparison.Ordinal);
-        Assert.StartsWith("In-memory build ", Reason("3 + 2", 4), StringComparison.Ordinal);
-        foreach (var (original, line) in new[] { ("4 + 3", 5), ("6 + 3", 6), ("4 + 4", 7) })
-            Assert.Contains("The mutant changes the reference assembly.", Reason(original, line), StringComparison.Ordinal);
-        Assert.Contains("In-memory build repeated for ", Reason("value - 1", 8), StringComparison.Ordinal);
-        Assert.Contains("CA1805", Reason("3 + 3", 11), StringComparison.Ordinal);
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed, Outcome.BuildFailed, Outcome.BuildFailed, Outcome.RunnerError],
+            report.Mutants.Select(mutant => mutant.Outcome));
+        string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
+            NotUsed + "{0}. *CS0652*", NotUsed + "{0}. *CA1805*", "In-memory build repeated for {0}. *"];
+        foreach (var (mutant, pattern) in report.Mutants.Zip(expected))
+        {
+            var regex = "^" + Regex.Escape(string.Format(pattern, mutant.Id)).Replace("\\*", ".*", StringComparison.Ordinal) + "$";
+            Assert.Contains(log, line => Regex.IsMatch(line, regex, RegexOptions.Singleline));
+        }
         fixture.AssertInputsUnchanged();
     }
 
@@ -235,7 +254,8 @@ public sealed partial class MutationRunnerTests
             await File.WriteAllTextAsync(request, workspace.Map(options.Project));
             var build = await DotnetProcess.RunAsync(workspace.Root, TimeSpan.FromMinutes(2), default, "build", workspace.Map(options.TestProject),
                 "--disable-build-servers", "-property:ProvideCommandLineArgs=true", "-verbosity:diagnostic", "-consoleloggerparameters:Verbosity=minimal",
-                $"-logger:Rmut.Cli.{nameof(CompileInputsLogger)},{typeof(CompileInputsLogger).Assembly.Location};{request}");
+                // Naming the logger's type here would load an MSBuild assembly that only the SDK has.
+                $"-logger:Rmut.Cli.{nameof(CompileInputsLogger)},{typeof(InMemoryBuild).Assembly.Location};{request}");
             Assert.True(build.ExitCode == 0, build.Diagnostics);
             return workspace;
         }

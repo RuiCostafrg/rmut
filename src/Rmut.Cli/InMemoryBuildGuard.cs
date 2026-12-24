@@ -17,7 +17,7 @@ internal static partial class InMemoryBuildGuard
         "CallTarget", "CheckForDuplicateFrameworkReferences", "CheckForDuplicateItems", "CheckForDuplicateNuGetItemsTask",
         "CheckForImplicitPackageReferenceOverrides", "CheckForUnsupportedWinMDReferences",
         "CheckIfPackageReferenceShouldBeFrameworkReference", "CombineTargetFrameworkInfoProperties", "CombineXmlElements",
-        "ConvertToAbsolutePath", "Copy", "CopyRefAssembly", "CreateAppHost", "Csc", "Delete",
+        "ConvertToAbsolutePath", "Copy", "CopyRefAssembly", "CreateAppHost", "CreateCSharpManifestResourceName", "Csc", "Delete",
         "FindAppConfigFile", "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
         "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask", "GetFrameworkPath",
         "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask", "GetProjectReferencesFromAssetsFileTask",
@@ -25,12 +25,15 @@ internal static partial class InMemoryBuildGuard
         "GetRestoreFrameworkReferencesTask", "GetRestoreNuGetAuditSuppressionsTask", "GetRestorePackageDownloadsTask",
         "GetRestorePackageReferencesTask", "GetRestoreProjectReferencesTask", "GetRestoreProjectStyleTask",
         "GetRestorePrunePackageReferencesTask", "GetRestoreSettingsTask", "Hash", "JoinItems", "MakeDir", "Message",
-        "MSBuild", "NETSdkInformation", "NuGetMessageTask", "PackTask", "ProcessFrameworkReferences", "ReadLinesFromFile",
-        "RemoveDuplicates", "ResolveAppHosts", "ResolveAssemblyReference", "ResolveFrameworkReferences",
+        "Microsoft.CodeAnalysis.BuildTasks.MapSourceRoots", "MSBuild", "NETSdkInformation", "NuGetMessageTask", "PackTask", "ProcessFrameworkReferences", "ReadLinesFromFile",
+        "RemoveDuplicates", "ResolveAppHosts", "ResolveAssemblyReference", "ResolveFrameworkReferences", "ResolveKeySource",
         "ResolvePackageAssets", "ResolvePackageFileConflicts", "ResolveTargetingPackAssets", "RestoreTask",
         "SetRidAgnosticValueForProjects", "ShowPreviewMessage", "Touch", "ValidateExecutableReferences",
         "WarnForInvalidProjectsTask", "WriteCodeFragment", "WriteLinesToFile"
     };
+
+    // These parts of the SDK look for the Git repository and the address of its server.
+    private static readonly string[] SourceControlTasks = ["Microsoft.Build.Tasks.Git.", "Microsoft.SourceLink."];
 
     // Two packages of ordinary test projects bring steps of their own. They list files and never open an assembly.
     private static readonly string[] KnownPackageFiles = ["coverlet.collector.targets", "Microsoft.CodeCoverage.targets"];
@@ -51,7 +54,8 @@ internal static partial class InMemoryBuildGuard
         foreach (var step in record.Steps)
         {
             var file = Path.GetFullPath(step.File);
-            var known = Workspace.Contains(record.Sdk, file) ? KnownTasks.Contains(step.Task)
+            var known = Workspace.Contains(record.Sdk, file) ? KnownTasks.Contains(step.Task) ||
+                    SourceControlTasks.Any(prefix => step.Task.StartsWith(prefix, StringComparison.Ordinal))
                 : !Workspace.Contains(root, file) && KnownPackageFiles.Contains(Path.GetFileName(file)) &&
                   PackageTasks.Contains(step.Task);
             if (!known)
