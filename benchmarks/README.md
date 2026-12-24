@@ -33,6 +33,17 @@ python3 -B benchmarks/run.py compare shared-operators \
 
 For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The manifest applies a shared build patch to the archived source before making the two tool copies. SmartEnum uses its .NET 10 library and unit test targets. FluentValidation uses its .NET 10 unit test target with its existing .NET 8 production target and an explicit reference to the library already in its dependency graph. Both comparisons use the selected upstream test project and all default mutators. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
 
+## Noda Time results
+
+The options under "Reusing the project build" met every target on Noda Time in all five pairs of two separate runs, [first](https://github.com/RuiCostafrg/rmut/actions/runs/51485910625) and [second](https://github.com/RuiCostafrg/rmut/actions/runs/51485931459). The workload is one file with five mutants and one worker for each tool. The table gives Rmut divided by Stryker.NET 5.1.0 as the ratio of the medians, with the worst pair in parentheses. Rmut skipped the code analyzers in the original build and Stryker.NET did not. The runs after an edit started from build files that an earlier, untimed run had stored. The manifests are on the branch `diag/warm-noda`.
+
+| Scenario | Run | Time | Peak memory | CPU |
+| --- | --- | --- | --- | --- |
+| Clean | 1 | 0.464 (0.468) | 0.702 (0.728) | 0.460 (0.465) |
+| Clean | 2 | 0.443 (0.472) | 0.759 (0.790) | 0.419 (0.464) |
+| After an edit | 1 | 0.343 (0.343) | 0.669 (0.704) | 0.281 (0.283) |
+| After an edit | 2 | 0.335 (0.336) | 0.681 (0.690) | 0.274 (0.277) |
+
 ## Measure the switched runner
 
 Run the [Paired mutation benchmark](../.github/workflows/paired-benchmark.yml) workflow
