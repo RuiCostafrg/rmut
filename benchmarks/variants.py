@@ -10,21 +10,12 @@ report, parent = map(Path, sys.argv[1:])
 [pair] = report.glob("results/pair-01/pair.json")
 sample = json.loads(pair.read_text())["rmut"]
 source = str(report / "results/pair-01/rmut/source")
-PGO = "DOTNET_TieredPGO=0"
-KEEP = {"RMUT_LARGE": "150"}
-VARIANTS = {
-    "base": {},
-    "pgo": {"RMUT_BUILD_ENV": PGO},
-    "keep": KEEP,
-    "both": {**KEEP, "RMUT_BUILD_ENV": PGO},
-    "both-gen0": {**KEEP, "RMUT_BUILD_ENV": PGO + ";DOTNET_GCgen0size=0x4000000"},
-    "both-nonconcurrent": {**KEEP, "RMUT_BUILD_ENV": PGO + ";DOTNET_gcConcurrent=0"},
-}
+VARIANTS = {"restart": {}, "keep": {"RMUT_LARGE": "150"}}
 env = dict(run.ENV)
 rows = []
-for turn in range(3):
+for turn in range(6):
     names = list(VARIANTS)
-    for name in names[turn:] + names[:turn]:
+    for name in names[turn % 2:] + names[:turn % 2]:
         directory = report / "variants" / f"{turn}-{name}"
         directory.mkdir(parents=True)
         workspace = directory / "source"

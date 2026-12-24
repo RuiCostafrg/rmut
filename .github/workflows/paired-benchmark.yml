@@ -117,3 +117,34 @@ jobs:
             !${{ runner.temp }}/benchmark-evidence/**/input/**
             !${{ runner.temp }}/benchmark-evidence/**/fixture/**
 
+  restart-cost:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - run: taskset --cpu-list 0,1 python3 -B benchmarks/restart_cost.py "$RUNNER_TEMP/work"
+
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: ["FullyQualifiedName~WarmExecutionTests|FullyQualifiedName~FullSuite|FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~ClassNamed|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm", "FullyQualifiedName~Translated|FullyQualifiedName~CompilerRestarts|FullyQualifiedName~Analyzers|FullyQualifiedName~Artifacts|FullyQualifiedName~SplitBuild|FullyQualifiedName~Reuse"]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger "console;verbosity=normal" --filter "$FILTER"
+        env:
+          FILTER: ${{ matrix.filter }}
