@@ -7,8 +7,9 @@ namespace Rmut.Cli;
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
-/// tests of their classes, because neighboring mutants often fail the same tests. Before the first kill, a test
-/// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full suite decides.
+/// tests of their classes, because neighboring mutants often fail the same tests. For the first mutant, a test
+/// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full
+/// suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
@@ -21,7 +22,7 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private readonly int expectedTests;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
-    // The tests to try before any test has killed a mutant.
+    // The tests to try for the first mutant, before any test has killed one.
     private string[] guess = [];
     // The most recent one comes first.
     private readonly List<string> killers = [];
