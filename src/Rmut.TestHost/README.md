@@ -1,6 +1,6 @@
 # Warm test host
 
-Runs many mutants in one .NET process instead of starting a test process for each. Rmut uses it with `--switched-test-host warm`.
+Runs many mutants in one .NET process instead of starting a test process for each. Rmut uses it with `--test-host warm`.
 
 Each mutant runs in a fresh collectible `AssemblyLoadContext`. The project, its tests and its other packages are loaded again for every mutant, so their static state starts clean. Only the test framework and its adapter stay loaded.
 
@@ -11,6 +11,8 @@ Try it on a built test project whose mutants are selected by an environment vari
 `--test` runs only the test with that fully qualified name, and `--stop` ends a run at its first failure. A caller that selects tests must know that the others cannot reach the mutant. If a selected test does not run and nothing failed, the outcome is `unknown`.
 
 `--workers` runs that many mutants at once, each in its own warm process. Memory grows with every worker. Mutants that run at the same time can still disturb each other through anything outside their own copy of the files, such as a fixed path in the temporary directory, a port or a database. Use one worker for such a project.
+
+A mutant can also be a set of files. The caller of `WarmTestHost.RunAsync` names them, and the host puts them into the working copy before the run. They stay there, so a run of the original code has to name the original files. The host gives each path a new file instead of writing into one that may still be mapped.
 
 ## When the process is reused
 
@@ -24,6 +26,7 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 
 - project code was loaded outside the mutant's own context;
 - the host itself failed to load an assembly;
+- a file could not be replaced, or an assembly with the name of a replaced one was loaded and has another module ID. If no assembly of that name was loaded, from anywhere, the run did not depend on it and counts;
 - the adapter reported an error, no tests ran, or a test ended without a clear result;
 - the project cannot run warm: it uses xUnit v3, a run called native code, or a run loaded code that refers to an API in `ProjectScan.cs` that changes the whole process.
 

@@ -73,7 +73,7 @@ The original baseline and fresh fallback still run through the test project.
 
 Three more options make runs with `--switched-test-assembly` faster. All are off by default.
 
-`--switched-test-host warm` runs the switched mutants in one test process that stays alive,
+`--test-host warm` runs the mutants in one test process that stays alive,
 instead of starting a process for each. Every mutant loads its own copy of your assemblies, so
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
@@ -89,7 +89,8 @@ an `xunit.runner.json` setting that Rmut does not know, lists every test. After 
 unchanged tests once more in that process. If they do not pass, it starts over without the warm
 host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
 one mutant to the next. See
-the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
+the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
+name still works.
 
 `--switched-build split` lowers peak memory. MSBuild and the compiler run one after the other
 instead of being in memory together. MSBuild then finishes the build and must accept the compiled files as up to
@@ -113,7 +114,7 @@ They work with `--execution switched` and without `--switched-test-assembly`. Al
 
 - `--switched-project-build reuse-baseline` lets MSBuild build the instrumented source on top of the original
   build, so it compiles only what changed. Rmut checks that the tests use the new assembly. If they
-  do not, it builds in a clean copy and logs the reason. `--switched-test-host warm` works with this option too.
+  do not, it builds in a clean copy and logs the reason. `--test-host warm` works with this option too.
 - `--switched-project-compiler private-server` lets the original build share one compiler process, which
   Rmut stops before the tests run.
 - `--switched-original-build without-analyzers` builds the original projects without code analyzers and
@@ -168,6 +169,12 @@ A single mutant gets a normal build, and the log says why, when it:
 - triggers a warning that the project treats as an error, or an error from a code analyzer
 - is in a file that another compile uses too, or that the build copies
 - ends the test process, runs into the time limit or gives no clear result
+
+With `--test-host warm`, the tests of these mutants also run in one process that stays alive. Rmut puts the files of each
+mutant into that process's copy of the build. Every run of the original code gets the original files back first. After
+each run, Rmut checks that the tests used the assembly it had put there, and not an earlier one. When the warm process
+gives no clear result, or a file cannot be replaced, the same mutant runs in a new process, and with a normal build if
+that is not clear either.
 
 A mutant that does not compile is reported as a build failure without a normal build, but only for errors that no
 project setting can turn off. Rmut searches the project's own files, but not the files of packages or MSBuild files

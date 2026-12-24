@@ -43,6 +43,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private string? productionReference;
     private InMemoryBuild? inMemoryBuild;
     private bool inMemoryBuildDecided;
+    private InMemoryWorkspace? inMemoryWorkspace;
     private string? productionOutput;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -765,11 +766,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return null;
         try
         {
-            // The path stays the one of the original build, because compiled code can contain it.
-            baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
             if (!inMemoryBuildDecided)
             {
                 inMemoryBuildDecided = true;
+                baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
                 var started = Stopwatch.GetTimestamp();
                 var refusal = "The original build did not record one compile of the production project.";
                 if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
@@ -777,21 +777,32 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         productionOutput ?? "", productionReference, timeout, cancellation);
                 log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
                     $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+                if (inMemoryBuild is not null)
+                {
+                    inMemoryWorkspace = new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace);
+                    await TryStartWarmInMemoryAsync(snapshot, inMemoryWorkspace, source, cancellation);
+                }
             }
-            if (inMemoryBuild is not { } build)
+            if (inMemoryWorkspace is not { } mutants)
                 return null;
 
-            var privateSource = baselineWorkspace.Map(source);
-            await File.WriteAllTextAsync(privateSource, mutatedSource, cancellation);
-            var reply = await build.BuildAsync(privateSource, baselineWorkspace, cancellation);
+            var reply = await mutants.BuildAsync(id, baselineWorkspace.Map(source), mutatedSource, cancellation);
             if (reply.Status == CompileStatus.Unsupported)
             {
                 log?.Invoke($"In-memory build not used for {id}. {reply.Detail}");
                 return null;
             }
 
-            var result = reply.Status == CompileStatus.Rejected ? new RunResult(Outcome.BuildFailed, reply.Detail)
-                : await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+            RunResult result;
+            if (reply.Status == CompileStatus.Rejected)
+                result = new RunResult(Outcome.BuildFailed, reply.Detail);
+            else if (warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+                result = warmResult;
+            else
+            {
+                mutants.TestsRan();
+                result = await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+            }
             if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed)
             {
                 log?.Invoke($"In-memory build {id}");
@@ -804,6 +815,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             log?.Invoke($"In-memory build stopped. {ex.Message}");
             inMemoryBuildDecided = true;
+            inMemoryWorkspace?.Dispose();
+            inMemoryWorkspace = null;
             if (inMemoryBuild is { } failed)
             {
                 inMemoryBuild = null;
@@ -811,6 +824,20 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             return null;
         }
+    }
+
+    private async Task TryStartWarmInMemoryAsync(Workspace snapshot, InMemoryWorkspace mutants, string source,
+        CancellationToken cancellation)
+    {
+        if (!useWarmHost)
+            return;
+        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(testProject), cancellation) is not { } target)
+        {
+            log?.Invoke("Warm execution unavailable. The test assembly is unknown.");
+            return;
+        }
+        warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
+            log, cancellation, source);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -1037,7 +1064,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation, onlyMutatedFile);
+        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile);
         return warm is not null;
     }
 
@@ -1088,6 +1115,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var switched = switchedWorkspace;
         if (warm is not null)
             await warm.DisposeAsync();
+        inMemoryWorkspace?.Dispose();
         if (inMemoryBuild is not null)
             await inMemoryBuild.DisposeAsync();
         try

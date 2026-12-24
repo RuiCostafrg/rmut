@@ -51,6 +51,13 @@ internal sealed class ProcessState(string root)
         }
     }
 
+    /// <summary>Accepts these files as they are now, because the host itself just wrote them.</summary>
+    public void Accept(IEnumerable<string> paths)
+    {
+        foreach (var file in paths.Select(path => new FileInfo(path)))
+            files[file.FullName] = (file.Length, file.LastWriteTimeUtc.Ticks);
+    }
+
     /// <summary>Project code in the default context keeps its static state from one mutant to the next.</summary>
     public string? FindStray()
     {

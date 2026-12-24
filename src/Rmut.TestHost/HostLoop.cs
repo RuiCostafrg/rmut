@@ -11,14 +11,16 @@ internal sealed class HostLoop
     private readonly FrameworkContext framework;
     private readonly ITestRunner runner;
     private readonly ProcessState state;
+    private readonly PlacedFiles placed;
     private readonly ConcurrentDictionary<string, string?> scanned = [];
 
-    private HostLoop(string testAssembly, FrameworkContext framework, ITestRunner runner, ProcessState state)
+    private HostLoop(string testAssembly, FrameworkContext framework, ITestRunner runner, string root)
     {
         this.testAssembly = testAssembly;
         this.framework = framework;
         this.runner = runner;
-        this.state = state;
+        state = new ProcessState(root);
+        placed = new PlacedFiles(root);
     }
 
     public static async Task ServeAsync(string testAssembly, string root, TextReader requests, TextWriter replies)
@@ -35,7 +37,7 @@ internal sealed class HostLoop
         await Protocol.WriteAsync(replies, new HostReady(unsupported));
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
-            var result = loop.Run(request.Environment, request.Run);
+            var result = loop.Run(request.Environment, request.Run, request.Files);
             await Protocol.WriteAsync(replies, result);
             if (result.Retired is not null)
                 return;
@@ -51,7 +53,7 @@ internal sealed class HostLoop
             StoppedRun.Install();
             return runner is null
                 ? (null, unsupported)
-                : (new HostLoop(testAssembly, framework, runner, new ProcessState(root)), null);
+                : (new HostLoop(testAssembly, framework, runner, root), null);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException or
             ReflectionTypeLoadException or TypeLoadException)
@@ -60,13 +62,32 @@ internal sealed class HostLoop
         }
     }
 
-    private WarmResult Run(Dictionary<string, string> environment, WarmRun run)
+    private WarmResult Run(Dictionary<string, string> environment, WarmRun run, Dictionary<string, string> files)
     {
+        try
+        {
+            var paths = placed.Place(files);
+            state.Accept(paths);
+            foreach (var path in paths)
+                scanned.TryRemove(path, out _);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            // Windows can keep a file locked. Never run the file that is still there in place of the mutant.
+            var problem = $"The files could not be replaced: {ex.Message}";
+            return new WarmResult(WarmOutcome.Unknown, Detail: problem, Retired: problem);
+        }
+
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
         StoppedRun.End();
-        var (result, context, isolated, unsafeCode) = RunOnce(run);
+        var (result, context, isolated, unsafeCode, other) = RunOnce(run);
+        if (other is not null)
+        {
+            var problem = $"The run loaded another {other} than the one put in place.";
+            return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, problem, problem);
+        }
         if (unsafeCode is not null)
             return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, unsafeCode, unsafeCode, Unsupported: true);
         var stray = framework.FindStray() ?? state.FindStray() ?? (isolated ? null : Path.GetFileNameWithoutExtension(testAssembly));
@@ -93,7 +114,7 @@ internal sealed class HostLoop
 
     // A separate frame, so that no local variable keeps the context alive.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private (WarmResult, WeakReference, bool, string?) RunOnce(WarmRun run)
+    private (WarmResult, WeakReference, bool, string?, string?) RunOnce(WarmRun run)
     {
         var context = new MutantContext(testAssembly, framework, Scan);
         var result = new WarmResult(WarmOutcome.Unknown);
@@ -103,8 +124,9 @@ internal sealed class HostLoop
         thread.Join();
         // A framework that kept the previous mutant's assembly would never load it into this context.
         var isolated = context.Assemblies.Any(assembly => assembly.GetName().Name == Path.GetFileNameWithoutExtension(testAssembly));
+        var other = placed.FindOther();
         context.Unload();
-        return (result, new WeakReference(context), isolated, context.Unsafe);
+        return (result, new WeakReference(context), isolated, context.Unsafe, other);
     }
 
     private string? Scan(string path) => scanned.GetOrAdd(path, ProjectScan.FindUnsafe);

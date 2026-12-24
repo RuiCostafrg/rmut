@@ -104,6 +104,10 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         }
     }
 
+    /// <summary>The files that a mutant replaces besides its source, relative to the workspace.</summary>
+    public IEnumerable<string> Outputs =>
+        assemblies.Concat(symbolFiles).Concat(packages).Select(path => Path.GetRelativePath(original.Root, path));
+
     /// <summary>
     /// Compiles the workspace after one source file changed, and replaces every copy of the original output in it.
     /// </summary>

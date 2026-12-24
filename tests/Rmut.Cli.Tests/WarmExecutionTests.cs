@@ -486,7 +486,7 @@ public sealed partial class MutationRunnerTests
         using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
             CancellationToken.None, includeBuildOutputs: true);
         var log = new List<string>();
-        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), "RMUT", 14,
+        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), WarmExecution.BySwitch("RMUT"), 14,
             TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
         Assert.True(warm is not null, string.Join('\n', log));
 

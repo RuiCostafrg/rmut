@@ -25,9 +25,15 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
     /// <summary>Why this project cannot use a warm process, once that is known.</summary>
     public string? Unsupported { get; private set; }
 
-    /// <summary>Runs the tests with the given environment variables set, which select the mutant.</summary>
-    public async Task<WarmResult> RunAsync(
-        IReadOnlyDictionary<string, string> environment, WarmRun? run = null, CancellationToken cancellation = default)
+    /// <summary>
+    /// Runs the tests with the given environment variables set, or with the given files in place, which select the mutant.
+    /// </summary>
+    /// <param name="files">
+    /// Paths relative to the workspace, with the file that each one has to hold. They stay for the runs that follow, so
+    /// a run of the original code has to name the original files.
+    /// </param>
+    public async Task<WarmResult> RunAsync(IReadOnlyDictionary<string, string> environment, WarmRun? run = null,
+        CancellationToken cancellation = default, IReadOnlyDictionary<string, string>? files = null)
     {
         cancellation.ThrowIfCancellationRequested();
         if (Unsupported is not null)
@@ -48,7 +54,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                     return result = new WarmResult(WarmOutcome.Unknown, Detail: Unsupported, Retired: Unsupported);
             }
 
-            await current.SendAsync(new HostRequest(new(environment), run ?? new WarmRun()), deadline.Token);
+            await current.SendAsync(new HostRequest(new(environment), run ?? new WarmRun(), new(files ?? new Dictionary<string, string>())), deadline.Token);
             result = await current.ReceiveAsync<WarmResult>(deadline.Token);
             if (result.Unsupported)
                 Unsupported = result.Detail;

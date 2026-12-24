@@ -22,7 +22,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -79,8 +79,11 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (compiler == "private-server-replay" && assembly is null))
             return false;
 
-        var testHost = paths.GetValueOrDefault("--switched-test-host", "fresh");
-        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null && !reuse))
+        // The second is the older name.
+        if (paths.ContainsKey("--test-host") && paths.ContainsKey("--switched-test-host"))
+            return false;
+        var testHost = paths.GetValueOrDefault("--test-host") ?? paths.GetValueOrDefault("--switched-test-host", "fresh");
+        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null && !reuse && mutantBuild != "in-memory"))
             return false;
 
         var restore = paths.GetValueOrDefault("--switched-restore", "integrated");

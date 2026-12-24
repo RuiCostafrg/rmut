@@ -292,8 +292,8 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunInMemoryAsync(Action<string> log) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true }, TimeSpan.FromMinutes(2), log, default);
+        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm }, TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);
 
