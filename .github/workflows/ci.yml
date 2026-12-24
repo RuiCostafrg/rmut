@@ -135,7 +135,16 @@ jobs:
             -p:PackageVersion=0.0.0-ci --output "$RUNNER_TEMP/rmut-feed"
           bash scripts/smoke-package.sh "$RUNNER_TEMP/rmut-feed" 0.0.0-ci
 
-  coverage:
+  coverage-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        # The halves take about equally long. The second runs every test that the first leaves out.
+        include:
+          - half: first
+            filter: FullyQualifiedName~StatementsLiterals|FullyQualifiedName~SwitchedExecution|FullyQualifiedName~RelationalAlternatives|FullyQualifiedName~ExtraBaselineThread|FullyQualifiedName~OutcomeReuse|FullyQualifiedName~ConditionsAndGetters|FullyQualifiedName~SeededArtifacts
+          - half: second
+            filter: FullyQualifiedName!~StatementsLiterals&FullyQualifiedName!~SwitchedExecution&FullyQualifiedName!~RelationalAlternatives&FullyQualifiedName!~ExtraBaselineThread&FullyQualifiedName!~OutcomeReuse&FullyQualifiedName!~ConditionsAndGetters&FullyQualifiedName!~SeededArtifacts
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -150,21 +159,46 @@ jobs:
           dotnet-version: 10.0.404
       - name: Require the audited SDK
         run: test "$(dotnet --version)" = 10.0.404
-      - name: Collect production line coverage
-        run: |
-          dotnet test tests/Rmut.Engine.Tests --configuration Release --collect 'XPlat Code Coverage' \
-            --results-directory "$RUNNER_TEMP/coverage/engine"
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' \
-            --results-directory "$RUNNER_TEMP/coverage/cli"
-      - name: Require the production coverage floors
-        shell: bash
-        run: python3 scripts/check-coverage.py "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Collect production line coverage of the engine
+        if: matrix.half == 'first'
+        run: >-
+          dotnet test tests/Rmut.Engine.Tests --configuration Release --collect 'XPlat Code Coverage'
+          --results-directory "$RUNNER_TEMP/coverage/engine"
+      - name: Collect production line coverage of the CLI
+        env:
+          FILTER: ${{ matrix.filter }}
+        run: >-
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' --filter "$FILTER"
+          --results-directory "$RUNNER_TEMP/coverage/cli"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: dotnet-coverage
-          path: ${{ runner.temp }}/coverage/**/coverage.cobertura.xml
+          name: dotnet-coverage-${{ matrix.half }}
+          path: ${{ runner.temp }}/coverage/
           retention-days: 14
+
+  coverage:
+    needs: coverage-tests
+    # A skipped check would count as passed.
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Require both halves to succeed
+        env:
+          RESULT: ${{ needs.coverage-tests.result }}
+        run: test "$RESULT" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dotnet-coverage-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/coverage
+      - name: Require the production coverage floors
+        shell: bash
+        run: python3 scripts/check-coverage.py "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
 
   mutation:
     runs-on: ubuntu-24.04

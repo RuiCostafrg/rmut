@@ -79,6 +79,11 @@ internal static class NativeRunner
                 log("The baseline did not pass with an extra thread. Starting over with the default thread pool.");
                 return await RunAsync(options with { ExtraBaselineThread = false }, timeout, log, cancellation);
             }
+            if (!await session.ConfirmWarmAsync(cancellation))
+            {
+                log("Starting over without the warm test host.");
+                return await RunAsync(options with { WarmTestHost = false }, timeout, log, cancellation);
+            }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
                 if (compilerStopped)

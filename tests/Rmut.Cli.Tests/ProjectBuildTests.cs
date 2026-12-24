@@ -81,13 +81,14 @@ public sealed partial class MutationRunnerTests
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
         Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Contains("Test assembly known from the original build.", log);
         servers.AssertOnlyPrivate();
         fixture.AssertInputsUnchanged();
     }
 
     [Theory]
-    [InlineData(120, true)]
-    [InlineData(20, false)]
+    [InlineData(160, true)]
+    [InlineData(120, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
     {
         using var outside = OutsideTheTestBuild();

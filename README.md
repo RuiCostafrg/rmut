@@ -77,8 +77,15 @@ Three more options make runs with `--switched-test-assembly` faster. All are off
 instead of starting a process for each. Every mutant loads its own copy of your assemblies, so
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
-timed out, Rmut runs that mutant in a new process and says so in the log. State that .NET itself
-keeps, and files outside the workspace copy, can still pass from one mutant to the next. See
+timed out, Rmut runs that mutant in a new process and says so in the log. The tests that
+killed the last mutants run first, with the other tests of their classes. For the first mutant,
+and only when one file is mutated, the test class named after that file runs first: for
+`Calculator.cs` that is `CalculatorTests`, `CalculatorTest`, `CalculatorSpecs` or
+`CalculatorSpec`, with at most 50 tests. The log names the class. If none of these tests fails,
+the full suite decides, so this order only saves time. After the last mutant, Rmut runs the
+unchanged tests once more in that process. If they do not pass, it starts over without the warm
+host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
+one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
 
 `--switched-build split` lowers peak memory. MSBuild and the compiler run one after the other
@@ -108,7 +115,7 @@ They work with `--execution switched` and without `--switched-test-assembly`. Al
   Rmut stops before the tests run.
 - `--switched-original-build without-analyzers` builds the original projects without code analyzers and
   on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
-  project with more than 100 source files, because it never gives memory back.
+  project with more than 150 source files, because it never gives memory back.
 - `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
   `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing
   except that one source file changed. Use a directory outside the checkout.
