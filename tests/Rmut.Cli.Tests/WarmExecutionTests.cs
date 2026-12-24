@@ -103,6 +103,56 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task KillsOfAProcessThatEndedEarlyAreRepeated(bool leaks)
+    {
+        // A mutant in Stored writes a file, which ends the process. The last process then never saw the leaked switch.
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int Tested(int a, int b)
+                {
+                    var sum = a + b;
+                    if (sum < 0)
+                        LEAK
+                    return sum;
+                }
+                public static int Difference(int a, int b) => a - b;
+                public static int Unused() => 2 + 2;
+                public static void Stored(int value)
+                {
+                    if (value < 0)
+                        System.IO.File.WriteAllText("stored.txt", "");
+                }
+            }
+            """.Replace("LEAK", leaks
+                ? """typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });"""
+                : "sum = 0;"), Tests("""
+            public class SumTests
+            {
+                [Fact]
+                public void AddsAndSubtracts()
+                {
+                    Calculator.Stored(1);
+                    Assert.False(System.AppContext.TryGetSwitch("Calculator.Leak", out _));
+                    Assert.Equal(1, Calculator.Difference(3, 2));
+                    Assert.Equal(5, Calculator.Tested(2, 3));
+                }
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.True(log.Any(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)), string.Join('\n', log));
+        Assert.Equal(leaks, log.Contains("Starting over without the warm test host."));
+        if (!leaks)
+            Assert.Contains(log, line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal));
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with
