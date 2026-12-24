@@ -11,7 +11,7 @@ namespace Rmut.Cli;
 internal sealed class ProjectCompilerTargets : IDisposable
 {
     // Starting the server again costs about a second, which only a large project is worth.
-    private static readonly int LargeProject = int.Parse(Environment.GetEnvironmentVariable("RMUT_LARGE") ?? "100");
+    private const int LargeProject = 100;
 
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("rmut-compiler-");
 

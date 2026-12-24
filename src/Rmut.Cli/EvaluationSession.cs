@@ -1123,9 +1123,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (additionalArguments is not null)
             arguments = [.. arguments, .. additionalArguments];
-        var environment = server is null ? [] : PrivateBuildEnvironment;
-        foreach (var setting in (Environment.GetEnvironmentVariable("RMUT_BUILD_ENV") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
-            environment[setting.Split('=')[0]] = setting.Split('=')[1];
+        var environment = server is null ? null : PrivateBuildEnvironment;
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
