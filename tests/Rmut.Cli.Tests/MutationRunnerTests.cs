@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Rmut.Cli.Tests;
 
-public sealed class MutationRunnerTests
+public sealed partial class MutationRunnerTests
 {
     private const string Source = """
         // A supplementary character 😀 and operators + && outside any expression.
@@ -781,7 +781,7 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
-    private sealed class Fixture : IDisposable
+    private sealed partial class Fixture : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("rmut-fixture-");
         private readonly RunOptions options;

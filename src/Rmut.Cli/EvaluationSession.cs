@@ -30,6 +30,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly string? mutateFile;
     private readonly string? testFramework;
     private readonly bool strykerDiscovery;
+    private readonly bool reuseProjectBuild;
+    private readonly bool useProjectCompilerServer;
+    private readonly bool skipOriginalAnalyzers;
+    private readonly ProjectBuildArtifacts? projectArtifacts;
+    private Workspace? projectBuildSnapshot;
+    private string? productionOutput;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
     private readonly bool captureCacheAttribution;
@@ -105,15 +111,34 @@ internal sealed class EvaluationSession : IAsyncDisposable
         testFramework = options.TestFramework;
         if (mutateFile is not null)
             execution += $":mutate-file:{Path.GetRelativePath(root, mutateFile)}";
+        reuseProjectBuild = options.ReuseProjectBuild;
+        if (reuseProjectBuild)
+            execution += ":reuse-project-build";
+        useProjectCompilerServer = options.UseProjectCompilerServer;
+        if (useProjectCompilerServer)
+            execution += ":private-project-compiler";
+        skipOriginalAnalyzers = options.SkipOriginalAnalyzers;
+        if (skipOriginalAnalyzers)
+            execution += ":original-without-analyzers";
+        if (options.ProjectArtifacts is not null)
+            execution += ":seeded-project-artifacts";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
-        if (cache is not null)
+        if (cache is not null || options.ProjectArtifacts is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
         {
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+            if (options.ProjectArtifacts is { } artifacts)
+            {
+                projectArtifacts = ProjectBuildArtifacts.TryOpen(artifacts.Directory, root, mutateFile!, artifacts.InputsPath,
+                    $"{execution}:{testFramework}:{project}:{testProject}");
+                if (projectArtifacts is null)
+                    log?.Invoke("Project build artifacts unavailable. The directory cannot be used, or another run is using it.");
+            }
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot);
         }
         catch
         {
+            projectArtifacts?.Dispose();
             inputSnapshot?.Dispose();
             throw;
         }
@@ -268,9 +293,190 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
     {
+        var build = await BuildOriginalAsync(privateProject, cancellation);
+        if (build.Outcome != Outcome.Passed)
+            return build;
+
+        if (reuseProjectBuild)
+        {
+            try
+            {
+                projectBuildSnapshot = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log?.Invoke($"Baseline build snapshot unavailable: {ex.Message}");
+            }
+        }
+        using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
+            ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
+            : null;
+        var result = await TestAsync(privateProject, cancellation);
+        if (result.Outcome == Outcome.Passed)
+            seed?.Commit();
+        return result;
+    }
+
+    private async Task<RunResult> BuildOriginalAsync(string privateProject, CancellationToken cancellation)
+    {
+        if (projectArtifacts is not null && await TryBuildFromSeedAsync(projectArtifacts, privateProject, cancellation) is { } seeded)
+            return seeded;
+        if (skipOriginalAnalyzers && await TryBuildWithoutAnalyzersAsync(privateProject, cancellation) is { } reduced)
+            return reduced;
+        return useProjectCompilerServer
+            ? await BuildWithPrivateCompilerAsync(privateProject, cancellation)
+            : await BuildRecordingInputsAsync(privateProject, cancellation);
+    }
+
+    private void RestoreCleanBaseline(CancellationToken cancellation)
+    {
+        using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
+        baselineWorkspace.RestoreSnapshot(clean);
+    }
+
+    private const string AnalyzersOffMessage = "Original build: code analyzers off, one MSBuild node.";
+
+    /// <summary>
+    /// Lets MSBuild compile only the edited file's project on top of a seeded build. Returns null, with a clean
+    /// workspace, when no seed fits or its result cannot be confirmed.
+    /// </summary>
+    private async Task<RunResult?> TryBuildFromSeedAsync(ProjectBuildArtifacts artifacts, string privateProject, CancellationToken cancellation)
+    {
+        if (!await artifacts.TryRestoreAsync(baselineWorkspace, privateProject, timeout, cancellation))
+            return null;
+
+        // The restored tree contains files that restore generated, so the inputs are checked in the clean copy.
+        var skipAnalyzers = skipOriginalAnalyzers && inputSnapshot is { } inputs &&
+            OriginalBuildGuard.CheckInputs(inputs.Root) is null &&
+            OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject) is null;
+        if (skipAnalyzers)
+            log?.Invoke(AnalyzersOffMessage);
+        var build = await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
+        if (skipAnalyzers)
+            OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
+        if (build.Outcome == Outcome.Passed)
+        {
+            // The build must have compiled the edited project once, changed its assembly and given it to the tests.
+            var output = (await ReadCompilerInputsAsync(baselineWorkspace.Map(InputPath(project)), cancellation))?.Output;
+            var testTarget = await QueryTestTargetAsync(privateProject, cancellation);
+            if (output is not null && testTarget is not null && File.Exists(output))
+            {
+                var previous = artifacts.SeedFile(Path.GetRelativePath(baselineWorkspace.Root, output));
+                var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(output));
+                if (File.Exists(previous) && File.Exists(dependency))
+                {
+                    if (!await SameContentAsync(output, previous, cancellation) && await SameContentAsync(output, dependency, cancellation))
+                    {
+                        log?.Invoke("MSBuild reused seed compilation artifacts for the edited baseline.");
+                        return build;
+                    }
+                }
+            }
+        }
+
+        RestoreCleanBaseline(cancellation);
+        log?.Invoke("Seed compilation artifacts rejected. Building a pristine baseline.");
+        return null;
+    }
+
+    /// <summary>
+    /// Builds the original projects without analyzers and on one MSBuild node. Returns null, with a clean workspace,
+    /// when the normal build has to run instead.
+    /// </summary>
+    private async Task<RunResult?> TryBuildWithoutAnalyzersAsync(string privateProject, CancellationToken cancellation)
+    {
+        var reason = OriginalBuildGuard.CheckInputs(baselineWorkspace.Root);
+        if (reason is not null)
+        {
+            log?.Invoke($"Original build: using the normal build. {reason}");
+            return null;
+        }
+
+        log?.Invoke(AnalyzersOffMessage);
+        var build = useProjectCompilerServer
+            ? await BuildWithPrivateCompilerAsync(privateProject, cancellation, skipAnalyzers: true)
+            : await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: true);
+        if (build.Outcome == Outcome.RunnerError)
+            return build;
+        if (build.Outcome != Outcome.Passed)
+            reason = "The build without analyzers failed.";
+        else if ((reason = OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject)) is null)
+        {
+            OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
+            return build;
+        }
+
+        RestoreCleanBaseline(cancellation);
+        log?.Invoke($"Original build: starting over with the normal build. {reason}");
+        return null;
+    }
+
+    private async Task<RunResult> BuildWithPrivateCompilerAsync(string privateProject, CancellationToken cancellation, bool skipAnalyzers = false)
+    {
+        compilerServer = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
+        if (compilerServer is null)
+        {
+            log?.Invoke("Private project compiler unavailable. Could not resolve the compiler.");
+            return await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
+        }
+
+        RunResult build;
+        bool stopped;
+        // The SDK hook that this uses may already be taken. The build without analyzers runs on one node.
+        using var restart = skipAnalyzers && !compilerServer.HasSdkCommonTargetsHook() ? new CompilerRestart(compilerServer) : null;
+        try
+        {
+            build = await BuildRecordingInputsAsync(privateProject, cancellation, compilerServer, skipAnalyzers, restart);
+            foreach (var large in restart?.Projects ?? [])
+                log?.Invoke($"Private compiler restarted after {large}.");
+        }
+        finally
+        {
+            stopped = await TryStopCompilerAsync();
+        }
+        if (!stopped)
+            return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
+        if (build.Outcome == Outcome.Passed)
+            log?.Invoke("MSBuild private baseline compiler stopped before tests.");
+        if (build.Outcome == Outcome.Passed || skipAnalyzers)
+            return build;
+
+        // A failed build may leave partially produced assets and intermediates.
+        log?.Invoke("Private project compiler build failed. Retrying with the normal compiler.");
+        RestoreCleanBaseline(cancellation);
+        return await BuildRecordingInputsAsync(privateProject, cancellation);
+    }
+
+    private static async Task<bool> SameContentAsync(string first, string second, CancellationToken cancellation)
+    {
+        var expected = await File.ReadAllBytesAsync(first, cancellation);
+        var actual = await File.ReadAllBytesAsync(second, cancellation);
+        return expected.AsSpan().SequenceEqual(actual);
+    }
+
+    private async Task<string?> QueryTestTargetAsync(string privateProject, CancellationToken cancellation)
+    {
+        string[] query = ["msbuild", privateProject, "-nologo", "-getProperty:TargetPath"];
+        if (testFramework is not null)
+            query = [.. query, $"-property:TargetFramework={testFramework}"];
+        var evaluated = await DotnetProcess.RunAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation, query);
+        var target = evaluated.Output.Trim();
+        return evaluated.ExitCode == 0 && !evaluated.TimedOut && Path.IsPathFullyQualified(target) &&
+            Workspace.Contains(baselineWorkspace.Root, target) ? target : null;
+    }
+
+    /// <summary>Builds the original projects and records how the production project was compiled.</summary>
+    private async Task<RunResult> BuildRecordingInputsAsync(string privateProject, CancellationToken cancellation,
+        CompilerServer? server = null, bool skipAnalyzers = false, CompilerRestart? restart = null)
+    {
+        string[] options = [.. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
+            .. restart is null ? Array.Empty<string>() : [restart.BuildArgument]];
+        // An earlier build in this run may have left its own record.
+        File.Delete(compilerInputs + ".result");
         await File.WriteAllTextAsync(compilerInputs, baselineWorkspace.Map(InputPath(project)), cancellation);
-        var build = await BuildAsync(privateProject, cancellation, additionalArguments:
+        var build = await BuildAsync(privateProject, cancellation, server: server, additionalArguments:
         [
+            .. options,
             "-property:ProvideCommandLineArgs=true",
             // Enable task-parameter events without printing a diagnostic console log.
             "-verbosity:diagnostic",
@@ -280,8 +486,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         ]);
         // An SDK older than .NET 10 cannot load the logger. MSBuild then stops before it builds anything.
         if (build.Outcome == Outcome.BuildFailed && build.Details?.Contains(nameof(CompileInputsLogger), StringComparison.Ordinal) == true)
-            return await EvaluateAsync(privateProject, cancellation);
-        return build.Outcome == Outcome.Passed ? await TestAsync(privateProject, cancellation) : build;
+            return await BuildAsync(privateProject, cancellation, server: server, additionalArguments: options);
+        return build;
     }
 
     private async Task<RunResult> TestOriginalAsync(string privateProject, CancellationToken cancellation)
@@ -429,7 +635,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return new SourceList(new RunResult(Outcome.RunnerError, $"Production source is outside the workspace: {external}"),
                     [], null, false);
         }
-        if (result.Outcome == Outcome.Passed && inputSnapshot is { SkippedLinks: false } snapshot)
+        productionOutput = compiler?.Output;
+        if (result.Outcome == Outcome.Passed && cache is not null && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
             cachedAttribution = captured is not null && compilerReplay is { } plan &&
@@ -597,6 +804,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if ((await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
             return false;
 
+        if (reuseProjectBuild)
+        {
+            if (await TryReuseProjectBuildAsync(files, cancellation) is not { } rejection)
+                return true;
+            log?.Invoke($"Baseline build not reused. {rejection}");
+            if (useWarmHost)
+                log?.Invoke("Warm execution unavailable. It needs the reused baseline build.");
+        }
+
         Workspace? template = null;
         try
         {
@@ -644,6 +860,55 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Lets MSBuild build the instrumented source on top of the original build. Returns the reason when the caller has to
+    /// build in a clean copy instead.
+    /// </summary>
+    private async Task<string?> TryReuseProjectBuildAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
+    {
+        if (projectBuildSnapshot is not { SkippedLinks: false } snapshot)
+            return "The original build could not be copied completely.";
+        if (productionOutput is not { } output || !Workspace.Contains(baselineWorkspace.Root, output))
+            return "The original build did not record one compile of the production project.";
+
+        try
+        {
+            var privateProject = baselineWorkspace.Map(InputPath(testProject));
+            if (await QueryTestTargetAsync(privateProject, cancellation) is not { } testTarget)
+                return "The test assembly is unknown.";
+
+            baselineWorkspace.RestoreSnapshot(snapshot);
+            foreach (var file in files)
+                await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
+
+            var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, additionalArguments: ["--no-restore"]);
+            if (build.Outcome != Outcome.Passed)
+                return $"The instrumented build failed. {build.Details}";
+            var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(output));
+            if (!File.Exists(testTarget) || !File.Exists(dependency) || !File.Exists(output))
+                return "The instrumented build lacks an expected output.";
+            if ((await File.ReadAllBytesAsync(output, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0 ||
+                !await SameContentAsync(output, dependency, cancellation))
+                return "The tests do not use the instrumented assembly.";
+
+            if (!await TryStartWarmAsync(baselineWorkspace, cancellation, testTarget))
+            {
+                using var control = new Workspace(baselineWorkspace.Root, cancellation, includeBuildOutputs: true);
+                if ((await TestSwitchedAsync(baselineWorkspace, control, cancellation)).Outcome != Outcome.Passed)
+                    return "The control run did not pass.";
+                log?.Invoke("MSBuild switched project control passed.");
+            }
+
+            log?.Invoke("MSBuild reused baseline build for switched project.");
+            switchedWorkspace = baselineWorkspace;
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return ex.Message;
+        }
+    }
+
     public async Task<RunResult?> EvaluateSwitchedAsync(string id, CancellationToken cancellation)
     {
         if (switchedWorkspace is not { } template || selector is null)
@@ -666,9 +931,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
     }
 
     // The warm process keeps running for the mutants that follow.
-    private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation) =>
-        useWarmHost && (warm = await WarmExecution.TryStartAsync(template,
-            Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!)), selector!, executedTests, timeout, log, cancellation)) is not null;
+    private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation, string? assembly = null)
+    {
+        if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
+            return false;
+        assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
+        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation);
+        return warm is not null;
+    }
 
     private async Task<bool> ValidateReplayAsync(Workspace template, CancellationToken cancellation)
     {
@@ -707,7 +977,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        // The lease protects the fixed build path, so it is released after the workspace there is deleted.
+        using var artifactLease = projectArtifacts;
         using var snapshot = inputSnapshot;
+        using var projectSnapshot = projectBuildSnapshot;
         using var baseline = baselineWorkspace;
         using var replayInputs = replaySnapshot;
         using var replay = compilerReplay;
@@ -730,7 +1003,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions);
+    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions, string? Output);
 
     // Returns null when the baseline build did not record exactly one production compile.
     private async Task<ProductionCompile?> ReadCompilerInputsAsync(string project, CancellationToken cancellation)
@@ -758,7 +1031,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             .Distinct(comparer)
             .Order(StringComparer.Ordinal)
             .ToArray();
-        return new ProductionCompile(sources, compiler.ParseOptions);
+        var output = compiler.OutputFileName is { } file ? Path.Combine(compiler.OutputDirectory, file) : null;
+        return new ProductionCompile(sources, compiler.ParseOptions, output);
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(
