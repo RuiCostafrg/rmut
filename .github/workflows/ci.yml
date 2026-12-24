@@ -13,12 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # The CLI tests build real projects one at a time, so two jobs share them. The halves take about equally long. The
-  # second runs every test that the first leaves out.
-  FIRST_HALF: FullyQualifiedName~StatementsLiterals|FullyQualifiedName~SwitchedExecution|FullyQualifiedName~RelationalAlternatives|FullyQualifiedName~ExtraBaselineThread|FullyQualifiedName~OutcomeReuse|FullyQualifiedName~ConditionsAndGetters|FullyQualifiedName~SeededArtifacts|FullyQualifiedName~KillsOfAProcess|FullyQualifiedName~MutantsBuiltInMemory|FullyQualifiedName~UnsupportedProjects
-  SECOND_HALF: FullyQualifiedName!~StatementsLiterals&FullyQualifiedName!~SwitchedExecution&FullyQualifiedName!~RelationalAlternatives&FullyQualifiedName!~ExtraBaselineThread&FullyQualifiedName!~OutcomeReuse&FullyQualifiedName!~ConditionsAndGetters&FullyQualifiedName!~SeededArtifacts&FullyQualifiedName!~KillsOfAProcess&FullyQualifiedName!~MutantsBuiltInMemory&FullyQualifiedName!~UnsupportedProjects
-
 jobs:
   pdd:
     runs-on: ubuntu-24.04
@@ -92,8 +86,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
         half: [first, second]
+        # macOS machines are often not available, so one job runs every test there.
+        include:
+          - os: macos-26
+            half: all
     defaults:
       run:
         shell: bash
@@ -116,34 +114,34 @@ jobs:
           info=$(dotnet --info)
           printf '%s\n' "$info"
           grep -Eq '^[[:space:]]*RID:[[:space:]]+osx-arm64[[:space:]]*$' <<< "$info"
-      - if: matrix.half == 'second'
+      - if: matrix.half != 'first'
         run: cargo test --locked --manifest-path src/Rmut.Native/Cargo.toml
-      - if: matrix.half == 'second'
+      - if: matrix.half != 'first'
         run: dotnet test tests/Rmut.Engine.Tests --configuration Release
       - name: Run CLI tests
         if: runner.os != 'macOS'
         env:
-          FILTER: ${{ matrix.half == 'first' && env.FIRST_HALF || env.SECOND_HALF }}
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed' --filter "$FILTER"
+          HALF: ${{ matrix.half }}
+        run: |
+          filter=$(bash scripts/cli-test-half.sh "$HALF")
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed' --filter "$filter"
       - name: Run macOS CLI tests in a separate process session
         if: runner.os == 'macOS'
         # Keep .NET process-tree cancellation away from the runner's process group.
         # https://github.com/dotnet/runtime/issues/131944
-        env:
-          FILTER: ${{ matrix.half == 'first' && env.FIRST_HALF || env.SECOND_HALF }}
         run: >-
           python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed' --filter "$FILTER"
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed'
       - name: Run warm test host tests
-        if: matrix.half == 'first' && runner.os != 'macOS'
+        if: matrix.half != 'second' && runner.os != 'macOS'
         run: dotnet test tests/Rmut.TestHost.Tests --configuration Release
       - name: Run macOS warm test host tests in a separate process session
-        if: matrix.half == 'first' && runner.os == 'macOS'
+        if: runner.os == 'macOS'
         run: >-
           python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
           dotnet test tests/Rmut.TestHost.Tests --configuration Release
       - name: Pack and smoke-test the installed tool
-        if: matrix.half == 'second'
+        if: matrix.half != 'first'
         run: |
           dotnet pack src/Rmut.Cli --configuration Release --no-build \
             -p:PackageVersion=0.0.0-ci --output "$RUNNER_TEMP/rmut-feed"
@@ -175,10 +173,11 @@ jobs:
           --results-directory "$RUNNER_TEMP/coverage/engine"
       - name: Collect production line coverage of the CLI
         env:
-          FILTER: ${{ matrix.half == 'first' && env.FIRST_HALF || env.SECOND_HALF }}
-        run: >-
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' --filter "$FILTER"
-          --results-directory "$RUNNER_TEMP/coverage/cli"
+          HALF: ${{ matrix.half }}
+        run: |
+          filter=$(bash scripts/cli-test-half.sh "$HALF")
+          dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' --filter "$filter" \
+            --results-directory "$RUNNER_TEMP/coverage/cli"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -251,6 +250,19 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: jq -e 'length == 5 and all(. == "success")' <<< "$RESULTS"
+      # The result of a matrix says nothing about a job that is missing from it.
+      - name: Require both halves of the tests on every platform
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: >-
+            ["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)",
+            "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
+            "platforms (windows-2025, first)", "platforms (windows-2025, second)",
+            "platforms (macos-26, all)", "coverage-tests (first)", "coverage-tests (second)"]
+        run: |
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
+            --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
+          jq -en --argjson jobs "$JOBS" --rawfile passed "$RUNNER_TEMP/passed" '$jobs - ($passed | split("\n")) == []'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.ref_type == 'tag'
         with:
