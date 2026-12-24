@@ -51,7 +51,7 @@ public sealed partial class MutationRunnerTests
                 public static int Untested() => 3 + 2;
                 private const int Invalid = 3 * 0;
                 public static bool Small(byte value) => value == 2 + 100;
-                public static int Start = 3 + 3;
+                public static bool Counted(System.Collections.Generic.IEnumerable<int> items) => System.Linq.Enumerable.Count(items) >= 0;
                 public static int Depth(int value) => value is 0 ? 0 : Depth(value - 1);
                 [System.Text.RegularExpressions.GeneratedRegex("a+")]
                 private static partial System.Text.RegularExpressions.Regex Pattern();
@@ -61,8 +61,8 @@ public sealed partial class MutationRunnerTests
         fixture.Replace("prod/Calculator.csproj", """
             <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652</WarningsAsErrors></PropertyGroup></Project>
             """);
-        // This rule finds only the mutant that starts the field with zero.
-        fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1805.severity = error\n");
+        // This rule accepts "Count() >= 0" and rejects the mutant "Count() > 0".
+        fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1827.severity = error\n");
         var log = new List<string>();
 
         var normal = await fixture.RunNativeAsync();
@@ -70,10 +70,11 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
         Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
-        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed, Outcome.BuildFailed, Outcome.BuildFailed, Outcome.RunnerError],
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed, Outcome.Survived, Outcome.BuildFailed,
+                Outcome.Survived, Outcome.BuildFailed, Outcome.RunnerError],
             report.Mutants.Select(mutant => mutant.Outcome));
-        string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
-            NotUsed + "{0}. *CS0652*", NotUsed + "{0}. *CA1805*", "In-memory build repeated for {0}. *"];
+        string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
+            NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build repeated for {0}. *"];
         foreach (var (mutant, pattern) in report.Mutants.Zip(expected))
         {
             var regex = "^" + Regex.Escape(string.Format(pattern, mutant.Id)).Replace("\\*", ".*", StringComparison.Ordinal) + "$";
