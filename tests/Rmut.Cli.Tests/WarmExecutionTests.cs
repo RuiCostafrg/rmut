@@ -178,17 +178,14 @@ public sealed partial class MutationRunnerTests
         using var fixture = new Fixture("", """
             public static class Calculator
             {
-                public static int Tested(int a, int b)
+                public static int Tested(int a, int b) => Leak(a + b);
+                public static int Stable() => Zero(System.AppContext.TryGetSwitch("Calculator.Leak", out _) ? 1 : 0);
+                private static int Zero(int leaked) => leaked - leaked;
+                private static int Leak(int sum)
                 {
-                    var sum = a + b;
                     if (int.IsNegative(sum))
                         typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });
                     return sum;
-                }
-                public static int Stable()
-                {
-                    var leaked = System.AppContext.TryGetSwitch("Calculator.Leak", out _) ? 1 : 0;
-                    return leaked - leaked;
                 }
             }
             """, Tests("""
