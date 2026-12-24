@@ -281,6 +281,121 @@ public sealed partial class MutationRunnerTests
             Assert.Contains(log, line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task StoppingWhileTestClassesWaitKeepsTheProcess()
+    {
+        // Only two of the classes run at once. A failure cancels the others, and xUnit 2.9 leaves that exception unhandled.
+        using var fixture = new Fixture("", TwoMethods, Tests($$"""
+            [assembly: CollectionBehavior(MaxParallelThreads = 2)]
+
+            public abstract class Waiting
+            {
+                [Fact]
+                public void Calculates()
+                {
+                    System.Threading.Thread.Sleep(30);
+                    Assert.Equal(7, Calculator.Sum(1, 2, 4));
+                    Assert.Equal(1, Calculator.Difference(3, 2));
+                }
+            }
+            {{string.Join('\n', Enumerable.Range(1, 20).Select(number => $"public class Tests{number} : Waiting {{ }}"))}}
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Killed, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        AssertWarm(log, 4);
+        Assert.False(log.Any(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)), string.Join('\n', log));
+    }
+
+    [Fact]
+    public async Task AKillReportedJustBeforeACrashIsRepeated()
+    {
+        // The mutant in Difference makes a timer of .NET crash the process later, when nothing refers to the mutant any more.
+        // The control before the next mutant waits for that crash. Files outside the working copy make both happen only once.
+        var marks = Directory.CreateTempSubdirectory("rmut-crash-");
+        try
+        {
+            using var fixture = new Fixture("", TwoMethods, Tests($$"""
+                using System.IO;
+                using System.Threading;
+
+                public class SumTests { [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4)); }
+                public class DifferenceTests
+                {
+                    private const string Armed = @"{{Path.Combine(marks.FullName, "armed")}}";
+                    private const string Awaited = @"{{Path.Combine(marks.FullName, "awaited")}}";
+
+                    [Fact]
+                    public void Subtracts()
+                    {
+                        if (File.Exists(Armed) && !File.Exists(Awaited))
+                        {
+                            File.WriteAllText(Awaited, "");
+                            Thread.Sleep(60_000);
+                        }
+                        var difference = Calculator.Difference(3, 2);
+                        if (difference != 1 && !File.Exists(Armed))
+                        {
+                            File.WriteAllText(Armed, "");
+                            CrashLater();
+                        }
+                        Assert.Equal(1, difference);
+                    }
+
+                    private static void CrashLater()
+                    {
+                        var barrier = new Barrier(1);
+                        barrier.Dispose();
+                        using (ExecutionContext.SuppressFlow())
+                            new CancellationTokenSource(5_000).Token.Register(barrier.SignalAndWait);
+                    }
+                }
+                """));
+            var log = new List<string>();
+            var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+            var fresh = await fixture.RunNativeAsync();
+
+            Assert.True(fresh.Mutants.Select(Identity).SequenceEqual(warm.Mutants.Select(Identity)), string.Join('\n', log));
+            Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Killed, Outcome.Survived], warm.Mutants.Select(mutant => mutant.Outcome));
+            // The kill was reported by a process that still ran, and the crash came after it.
+            var reported = log.IndexOf($"Warm execution {warm.Mutants[2].Id}");
+            var crashed = log.FindIndex(line => line.EndsWith("The control with these tests ended as Crashed.", StringComparison.Ordinal));
+            Assert.True(reported >= 0 && reported < crashed, string.Join('\n', log));
+            Assert.True(log.IndexOf($"Warm kill repeated {warm.Mutants[2].Id}.") > crashed, string.Join('\n', log));
+            Assert.DoesNotContain("Starting over without the warm test host.", log);
+        }
+        finally
+        {
+            marks.Delete(recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task AControlThatHangsTurnsTheFirstTestsOff()
+    {
+        // This assembly runs from <repository>/tests/Rmut.Cli.Tests/bin/<configuration>/net10.0.
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
+            CancellationToken.None, includeBuildOutputs: true);
+        var log = new List<string>();
+        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), "RMUT", 14,
+            TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
+        Assert.True(warm is not null, string.Join('\n', log));
+
+        // The test that kills this mutant hangs when it runs without the others.
+        foreach (var id in new[] { "needs-others", "none", "needs-others", "none" })
+            Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == (id == "none" ? Outcome.Passed : Outcome.TestFailed),
+                string.Join('\n', log));
+
+        Assert.Equal(["Warm first tests are off. Their control ended the process. The run timed out."],
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+        Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with

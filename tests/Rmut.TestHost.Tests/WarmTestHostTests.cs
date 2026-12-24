@@ -4,7 +4,24 @@ using Xunit;
 
 namespace Rmut.TestHost.Tests;
 
-public sealed class XunitWarmHostTests() : WarmTestHostTests("XunitTests");
+public sealed class XunitWarmHostTests() : WarmTestHostTests("XunitTests")
+{
+    [Theory]
+    [InlineData("equal")]
+    [InlineData("equal-object")]
+    [InlineData("equal-list")]
+    [InlineData("equivalent")]
+    [InlineData("own-exception", 1)]
+    public async Task ReusesTheProcessAfterXunitCachedAProjectType(string mutant, int failed = 0)
+    {
+        await using var host = CreateHost(TimeSpan.FromMinutes(1));
+
+        for (var round = 0; round < 3; round++)
+            Assert.Equal((failed == 0 ? WarmOutcome.Passed : WarmOutcome.Failed, 4 - failed, failed), await RunAsync(host, mutant));
+
+        Assert.Equal(1, host.Starts);
+    }
+}
 public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests")
 {
     [Fact]
@@ -289,7 +306,7 @@ public abstract class WarmTestHostTests(string fixture)
 
     private static Dictionary<string, string> Select(string mutant) => new() { ["RMUT"] = mutant };
 
-    private static async Task<(WarmOutcome, int, int)> RunAsync(WarmTestHost host, string mutant)
+    protected static async Task<(WarmOutcome, int, int)> RunAsync(WarmTestHost host, string mutant)
     {
         var result = await host.RunAsync(Select(mutant));
         // The detail explains a mismatch better than the counts do.

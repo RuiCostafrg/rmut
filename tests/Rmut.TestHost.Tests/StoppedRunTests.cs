@@ -1,0 +1,70 @@
+using Xunit;
+
+namespace Rmut.TestHost.Tests;
+
+public sealed class StoppedRunTests
+{
+    [Fact]
+    public async Task ReusesTheProcessAfterAFailureStopsTheWaitingClasses()
+    {
+        await using var host = CreateHost();
+
+        for (var round = 0; round < 15; round++)
+        {
+            var result = await RunAsync(host, "fail", stop: true);
+            Assert.True(result is { Outcome: WarmOutcome.Failed, Failed: 1 }, result.ToString());
+        }
+
+        AssertClean(await RunAsync(host, "none", stop: false));
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
+    public async Task KeepsAwayWhatATestDoesAfterTheRunStopped()
+    {
+        await using var host = CreateHost();
+
+        for (var round = 0; round < 8; round++)
+        {
+            var result = await RunAsync(host, "late", stop: true);
+            Assert.True(result is { Outcome: WarmOutcome.Failed, Failed: 1 }, result.ToString());
+            AssertClean(await RunAsync(host, "none", stop: false));
+        }
+    }
+
+    [Fact]
+    public async Task AnUnhandledExceptionOfTheProjectStillEndsTheProcess()
+    {
+        await using var host = CreateHost();
+
+        var result = await RunAsync(host, "crash", stop: true);
+
+        Assert.Equal(WarmOutcome.Crashed, result.Outcome);
+        Assert.Contains("OperationCanceledException", result.Detail);
+        AssertClean(await RunAsync(host, "none", stop: false));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Fact]
+    public async Task IgnoresOnlyTheCancellationOfAWaitingClass()
+    {
+        Assert.False(StoppedRun.IsWaitingClass(new OperationCanceledException()));
+        Assert.False(StoppedRun.IsWaitingClass(await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => new SemaphoreSlim(0).WaitAsync(new CancellationTokenSource(10).Token))));
+    }
+
+    private static void AssertClean(WarmResult result) =>
+        Assert.True(result is { Outcome: WarmOutcome.Passed, Passed: 14 }, result.ToString());
+
+    private static Task<WarmResult> RunAsync(WarmTestHost host, string mutant, bool stop) =>
+        host.RunAsync(new Dictionary<string, string> { ["RMUT"] = mutant }, new WarmRun(StopAtFirstFailure: stop));
+
+    private static WarmTestHost CreateHost()
+    {
+        // This assembly runs from <repository>/tests/Rmut.TestHost.Tests/bin/<configuration>/net10.0.
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        var directory = Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0");
+        return new WarmTestHost(_ => WorkspaceCopy.Create(directory, Path.Combine(directory, "XunitStopTests.dll")), TimeSpan.FromMinutes(1));
+    }
+}

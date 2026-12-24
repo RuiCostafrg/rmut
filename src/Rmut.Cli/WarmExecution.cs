@@ -177,9 +177,10 @@ internal sealed class WarmExecution : IAsyncDisposable
             return confirmed = first;
         if (control.Retired is not null)
             ProcessEnded();
-        if (control.Outcome == WarmOutcome.Passed)
+        if (control.Outcome is WarmOutcome.Passed or WarmOutcome.TimedOut)
         {
             // Every process would end after its control, so none could run a mutant that the control covers.
+            // Another control that hangs would cost the full time limit again.
             canRunFirst = false;
             log?.Invoke($"Warm first tests are off. Their control ended the process. {control.Retired}");
             return null;

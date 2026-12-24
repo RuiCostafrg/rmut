@@ -35,4 +35,5 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 - Files outside the working copy are not watched. Fresh test processes share those as well.
 - Run settings files are not read. A project that has one must run fresh.
 - Native calls that name a library by its full path are not noticed.
-- The host empties some private caches of the test frameworks and of .NET, so that a finished mutant can unload. If a version renames them, every mutant gets a new process. That is slower but still correct.
+- Stopping at the first failure can crash the process with xUnit 2.8 and 2.9, when test classes still wait for a free thread. The host prevents this on .NET 10 and later. On older versions the outcome is `crashed`, and the next mutant gets a new process.
+- The host empties some private caches of the test frameworks and of .NET, so that a finished mutant can unload. If a version renames them, mutants that fill them get a new process, and the log names the caches of xUnit that the host did not find. That is slower but still correct.
