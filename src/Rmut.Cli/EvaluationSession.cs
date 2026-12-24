@@ -33,6 +33,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
     private string? recordedTestTarget;
+    private string? onlyMutatedFile;
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
@@ -748,6 +749,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (selector is null)
             return false;
+        onlyMutatedFile = files is [var single] ? originals[single.Index] : null;
 
         if (replaySnapshot is { } snapshot && replayCompilerSdk is { } server && compilerReplay is { } replay)
         {
@@ -967,7 +969,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation);
+        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation, onlyMutatedFile);
         return warm is not null;
     }
 
@@ -1123,7 +1125,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (additionalArguments is not null)
             arguments = [.. arguments, .. additionalArguments];
-        var environment = server is null ? null : PrivateBuildEnvironment;
+        var environment = server is null ? [] : PrivateBuildEnvironment;
+        environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
