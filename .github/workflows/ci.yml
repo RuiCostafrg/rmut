@@ -81,8 +81,8 @@ jobs:
 
   platforms:
     runs-on: ${{ matrix.os }}
-    # GitHub reports longer queue times for macOS ARM64 runners.
-    timeout-minutes: ${{ matrix.os == 'macos-26' && 60 || 35 }}
+    # The CLI tests build real projects one at a time and took over 33 minutes on Windows.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
