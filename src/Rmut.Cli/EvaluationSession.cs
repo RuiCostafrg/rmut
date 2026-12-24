@@ -130,7 +130,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (options.ProjectArtifacts is { } artifacts)
             {
                 projectArtifacts = ProjectBuildArtifacts.TryOpen(artifacts.Directory, root, mutateFile!, artifacts.InputsPath,
-                    $"{execution}:{testFramework}:{project}:{testProject}");
+                    $"{execution}:{testFramework}:{project}:{testProject}", log);
                 if (projectArtifacts is null)
                     log?.Invoke("Project build artifacts unavailable. The directory cannot be used, or another run is using it.");
             }
