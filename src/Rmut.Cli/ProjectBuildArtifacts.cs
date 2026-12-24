@@ -215,7 +215,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         foreach (var path in dependencies)
         {
             Add(path);
-            Add(FingerprintTree(path, cancellation));
+            Add(FingerprintTree(path, cancellation, allowInternalLinks: true));
         }
         return Convert.ToHexString(hash.GetHashAndReset());
 
@@ -226,7 +226,12 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
     }
 
-    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null)
+    /// <summary>
+    /// Hashes every file below the root. .NET 11 SDKs contain links between their own files. Such a link is recorded by
+    /// its target, whose content is hashed where it lies. A link that leaves the tree could change unnoticed.
+    /// </summary>
+    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null,
+        bool allowInternalLinks = false)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -240,7 +245,15 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
                 return;
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"{path} is a link.");
+            {
+                if (!allowInternalLinks || new FileInfo(path).LinkTarget is not { } target ||
+                    !Workspace.Contains(root, Path.GetFullPath(target, Path.GetDirectoryName(path)!)))
+                    throw new IOException($"{path} is a link.");
+                Add("link");
+                Add(relative);
+                Add(target);
+                return;
+            }
             var directory = (attributes & FileAttributes.Directory) != 0;
             Add(directory ? "directory" : "file");
             Add(relative);
