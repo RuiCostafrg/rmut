@@ -11,18 +11,48 @@ pub struct Mutation<'a> {
     pub id: String,
     pub line: usize,
     pub original: &'a str,
-    pub replacement: Cow<'a, str>,
+    pub replacement: Replacement<'a>,
     pub offset: usize,
     start: usize,
     end: usize,
     switch: Option<Rc<Switch>>,
 }
 
+/// What an edit puts in place of the original. The two block forms use spare values of
+/// the text, so that they do not make every mutation larger.
+pub enum Replacement<'a> {
+    Text(Cow<'a, str>),
+    EmptyBlock,
+    /// The body of a method that must return a value.
+    DefaultReturn,
+}
+
+impl Replacement<'_> {
+    /// The text that names the mutation. A removed block is `{}` in every report.
+    pub fn text(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::EmptyBlock | Self::DefaultReturn => "{}",
+        }
+    }
+}
+
 impl Mutation<'_> {
+    pub fn removes_block(&self) -> bool {
+        !matches!(self.replacement, Replacement::Text(_))
+    }
+
+    pub fn range(&self) -> Range<usize> {
+        self.start..self.end
+    }
+
     pub fn apply(&self, source: &str) -> String {
         let left = &source[..self.start];
         let right = &source[self.end..];
-        let replacement = self.replacement.as_ref();
+        let replacement = match &self.replacement {
+            Replacement::DefaultReturn => "{ return default; }",
+            replacement => replacement.text(),
+        };
         let before = separator(left, replacement);
         let after = separator(replacement, right);
         format!("{left}{before}{replacement}{after}{right}")
@@ -66,6 +96,10 @@ enum Form {
     Condition,
     /// The offset of `=>` and the end of the property that it belongs to.
     Getter(usize, usize),
+    /// A whole statement, so that a call sees the arguments that a fresh build would give it.
+    Statement,
+    /// Leave the block at whose start the empty range lies.
+    Exit(&'static str),
 }
 
 fn switch_for(node: Node<'_>, source: &str) -> Option<Switch> {
@@ -79,8 +113,100 @@ fn switch_for(node: Node<'_>, source: &str) -> Option<Switch> {
                 form: Form::Condition,
             })
         }
+        "expression_statement" => switch_statement(node, source),
+        "return_statement" => switch_returned_literal(node, source),
         _ => None,
     }
+}
+
+/// The statement is copied for each alternative, so nothing in it may declare or assign a variable.
+fn switch_statement(node: Node<'_>, source: &str) -> Option<Switch> {
+    let is_call = first_syntax_child(node)?.kind() == "invocation_expression";
+    (is_call
+        && node.parent()?.kind() == "block"
+        && is_single_line(node, source)
+        && !contains_syntax(
+            node,
+            &[
+                "lambda_expression",
+                "anonymous_method_expression",
+                "assignment_expression",
+                "declaration_pattern",
+                "declaration_expression",
+                "switch_expression",
+                "out",
+            ],
+        ))
+    .then(|| Switch {
+        range: node.byte_range(),
+        form: Form::Statement,
+    })
+}
+
+/// In a `bool` method the literal needs no conversion, so any other `bool` can take its place.
+fn switch_returned_literal(node: Node<'_>, source: &str) -> Option<Switch> {
+    let literal = first_syntax_child(node).filter(|child| child.kind() == "boolean_literal")?;
+    let function = ancestors(node).find(|parent| {
+        matches!(
+            parent.kind(),
+            "method_declaration"
+                | "local_function_statement"
+                | "lambda_expression"
+                | "anonymous_method_expression"
+                | "accessor_declaration"
+        )
+    })?;
+    (function.kind() == "method_declaration"
+        && &source[function.child_by_field_name("returns")?.byte_range()] == "bool")
+        .then(|| Switch {
+            range: literal.byte_range(),
+            form: Form::Value,
+        })
+}
+
+/// Leaving a body at its start does the same as removing its statements.
+fn switch_block(block: Node<'_>, source: &str, returns_default: bool) -> Option<Switch> {
+    let owner = block.parent()?;
+    let exit = match owner.kind() {
+        "constructor_declaration" => "return;",
+        "method_declaration" if returns_default => "return default;",
+        _ => return None,
+    };
+    // Every `out` parameter needs a value before the method returns.
+    let parameters = owner.child_by_field_name("parameters")?;
+    let inside = block.start_byte() + 1;
+    (!source[parameters.byte_range()]
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word == "out"))
+    .then(|| Switch {
+        range: inside..inside,
+        form: Form::Exit(exit),
+    })
+}
+
+/// Whether an empty body needs a `return` to compile, as Stryker.NET adds one there.
+fn needs_default_return(block: Node<'_>, source: &str) -> bool {
+    let Some(method) = block
+        .parent()
+        .filter(|parent| parent.kind() == "method_declaration")
+    else {
+        return false;
+    };
+    let Some(returns) = method.child_by_field_name("returns") else {
+        return false;
+    };
+    returns.kind() != "ref_type"
+        && &source[returns.byte_range()] != "void"
+        && !method
+            .named_children(&mut method.walk())
+            .any(|child| child.kind() == "modifier" && &source[child.byte_range()] == "async")
+        && block
+            .named_children(&mut block.walk())
+            .filter(|child| !child.is_extra())
+            .last()
+            .is_some_and(|last| {
+                last.kind() == "return_statement" && first_syntax_child(last).is_some()
+            })
 }
 
 fn is_single_line(node: Node<'_>, source: &str) -> bool {
@@ -96,16 +222,16 @@ fn switch_getter(property: Node<'_>, source: &str) -> Option<Switch> {
     let arrow = property
         .children(&mut cursor)
         .find(|child| child.kind() == "arrow_expression_clause")?;
-    let mut cursor = arrow.walk();
-    let node = arrow
-        .named_children(&mut cursor)
-        .find(|child| child.kind() == "binary_expression")?;
-    let compares = !matches!(node.child_by_field_name("operator")?.kind(), "&&" | "||");
-    (&source[returns.byte_range()] == "bool"
-        && compares
-        && is_single_line(node, source)
-        && is_simple_condition(node))
-    .then(|| Switch {
+    let node = first_syntax_child(arrow)?;
+    let fits = match (&source[returns.byte_range()], node.kind()) {
+        ("bool", "binary_expression") => {
+            !matches!(node.child_by_field_name("operator")?.kind(), "&&" | "||")
+                && is_simple_condition(node)
+        }
+        ("string", "string_literal") => true,
+        _ => false,
+    };
+    (fits && is_single_line(node, source)).then(|| Switch {
         range: node.byte_range(),
         form: Form::Getter(arrow.start_byte(), property.end_byte()),
     })
@@ -149,6 +275,7 @@ fn is_simple_condition(node: Node<'_>) -> bool {
                         simple
                     })
             }
+            "binary_expression" => is_simple_condition(node),
             _ => is_atom(node),
         }
     }
@@ -254,15 +381,38 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
     let mut cursor = 0;
     for ((start, end), (form, mutants)) in expressions {
         let original = &source[start..end];
-        let alternatives = mutants.iter().map(|mutant| {
-            let selected = format!(
+        let select = |mutant: &Mutation<'_>| {
+            format!(
                 "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\"",
                 mutant.id
-            );
+            )
+        };
+        if let Form::Exit(exit) = form {
+            result.push_str(&source[cursor..start]);
+            for mutant in mutants {
+                write!(result, " if ({}) {{ {exit} }}", select(mutant))
+                    .expect("writing to String cannot fail");
+            }
+            cursor = end;
+            continue;
+        }
+        let alternatives = mutants.iter().map(|mutant| {
             let left = &source[start..mutant.start];
             let right = &source[mutant.end..end];
-            (selected, format!("{left} {} {right}", mutant.replacement))
+            let replacement = mutant.replacement.text();
+            (select(mutant), format!("{left} {replacement} {right}"))
         });
+        if let Form::Statement = form {
+            result.push_str(&source[cursor..start]);
+            result.push_str("{ ");
+            for (selected, alternative) in alternatives {
+                write!(result, "if ({selected}) {{ {alternative} }} else ")
+                    .expect("writing to String cannot fail");
+            }
+            write!(result, "{{ {original} }} }}").expect("writing to String cannot fail");
+            cursor = end;
+            continue;
+        }
         if let Form::Getter(arrow, property_end) = form {
             // Each `return` converts its own alternative to the type of the property.
             result.push_str(&source[cursor..arrow]);
@@ -414,6 +564,9 @@ pub fn discover<'a>(
                 node.kind(),
                 "method_declaration" | "property_declaration" | "if_statement"
             )
+            || switched
+                && stryker
+                && matches!(node.kind(), "expression_statement" | "return_statement")
         {
             switchable = switch_for(node, source).map(Rc::new);
         }
@@ -440,13 +593,14 @@ pub fn discover<'a>(
                 };
                 if !alternatives.is_empty() {
                     let operator = operator.byte_range();
-                    let switch = switchable
-                        .clone()
-                        .filter(|switch: &Rc<Switch>| switch.range.contains(&operator.start));
+                    let switch = switchable.clone().filter(|switch: &Rc<Switch>| {
+                        switch.range.contains(&operator.start)
+                            && !matches!(switch.form, Form::Statement)
+                    });
                     for &replacement in alternatives {
                         edits.push(Edit {
                             range: operator.clone(),
-                            replacement: Cow::Borrowed(replacement),
+                            replacement: Replacement::Text(Cow::Borrowed(replacement)),
                             switch: switch.clone(),
                         });
                     }
@@ -466,7 +620,7 @@ pub fn discover<'a>(
                     for &replacement in replacements(&source[operator.clone()]) {
                         edits.push(Edit {
                             range: operator.clone(),
-                            replacement: Cow::Borrowed(replacement),
+                            replacement: Replacement::Text(Cow::Borrowed(replacement)),
                             switch: None,
                         });
                     }
@@ -475,7 +629,7 @@ pub fn discover<'a>(
         }
         // The unary operator inside a misread cast is the binary one added above.
         if stryker && included && misread != Some(node.start_byte()) {
-            stryker_edits(node, source, &mut edits);
+            stryker_edits(node, source, switched, switchable.as_ref(), &mut edits);
         }
         if cursor.goto_first_child() {
             continue;
@@ -510,7 +664,7 @@ pub fn discover<'a>(
                     .count()
                     - prefix.matches("\r\n").count();
                 previous = range.start;
-                let identity = format!("{offset}:{original}:{replacement}:{path}");
+                let identity = format!("{offset}:{original}:{}:{path}", replacement.text());
                 Mutation {
                     id: format!("{:X}", Sha256::digest(identity.as_bytes())),
                     line,
@@ -532,7 +686,7 @@ pub fn discover<'a>(
 
 struct Edit<'a> {
     range: Range<usize>,
-    replacement: Cow<'a, str>,
+    replacement: Replacement<'a>,
     switch: Option<Rc<Switch>>,
 }
 
@@ -803,13 +957,44 @@ fn conditional_branches<'a>(node: Node<'_>, source: &'a str) -> Option<(&'a str,
     ))
 }
 
-fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>) {
+fn stryker_edits<'a>(
+    node: Node<'_>,
+    source: &'a str,
+    switched: bool,
+    switchable: Option<&Rc<Switch>>,
+    edits: &mut Vec<Edit<'a>>,
+) {
     let text = |node: Node<'_>| &source[node.byte_range()];
-    let mut add = |range, replacement| {
+    if node.kind() == "block" && removable_block(node, source) {
+        let returns_default = needs_default_return(node, source);
+        edits.push(Edit {
+            range: node.byte_range(),
+            replacement: if returns_default {
+                Replacement::DefaultReturn
+            } else {
+                Replacement::EmptyBlock
+            },
+            switch: switched
+                .then(|| switch_block(node, source, returns_default).map(Rc::new))
+                .flatten(),
+        });
+        return;
+    }
+    // These edits compile wherever the original does. One edit that does not would cost
+    // the whole shared build.
+    let keeps_type = match node.kind() {
+        "binary_expression" | "boolean_literal" | "string_literal" | "expression_statement" => true,
+        "prefix_unary_expression" => text(node).starts_with('!'),
+        _ => false,
+    };
+    let mut add = |range: Range<usize>, replacement| {
+        let switch = switchable.filter(|switch| {
+            keeps_type && switch.range.start <= range.start && range.end <= switch.range.end
+        });
         edits.push(Edit {
             range,
-            replacement,
-            switch: None,
+            replacement: Replacement::Text(replacement),
+            switch: switch.cloned(),
         })
     };
     if negatable_condition(node) {
@@ -843,7 +1028,6 @@ fn stryker_edits<'a>(node: Node<'_>, source: &'a str, edits: &mut Vec<Edit<'a>>)
             }
             return;
         }
-        "block" if removable_block(node, source) => "{}",
         "boolean_literal" => match text(node) {
             "true" => "false",
             _ => "true",
@@ -960,7 +1144,7 @@ mod tests {
         let replacements: Vec<_> = expanded
             .mutations
             .iter()
-            .map(|mutation| mutation.replacement.as_ref())
+            .map(|mutation| mutation.replacement.text())
             .collect();
         assert_eq!(
             replacements,
@@ -1017,7 +1201,7 @@ mod tests {
         let edits: Vec<_> = discovery
             .mutations
             .iter()
-            .map(|mutation| mutation.replacement.as_ref())
+            .map(|mutation| mutation.replacement.text())
             .collect();
         assert_eq!(
             edits,
@@ -1111,7 +1295,7 @@ mod tests {
             ("object P => a == b;", vec![""]),
             ("void M() { if (t == \"\") N(); }", vec!["t == \"\""]),
             ("void M() { if (s == null) N(); }", vec!["s == null"]),
-            ("void M() { if (a < b && c) N(); }", vec![""; 3]),
+            ("void M() { if (a < b && c) N(); }", vec!["a < b && c"; 3]),
             (
                 "void M() { if (char.IsControl(c) && !q) N(); }",
                 vec!["char.IsControl(c) && !q"],
@@ -1172,6 +1356,123 @@ mod tests {
         assert_eq!(
             switched,
             "class C {\n    bool P { get { if (s0) return i  >  n; if (s1) return i  <=  n; return // note\n        i < n; } }\n    void M() { if ((s2 ? ((a  ||  !b) ? true : false) : ((a && !b) ? true : false))) N(); }\n}\n"
+        );
+    }
+
+    /// Every Stryker edit of the members, after `+` when it shares a build and `-` when it does not.
+    fn forms(members: &str) -> Vec<String> {
+        let source = format!("class C {{ {members} }}");
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let found = discover(&mut parser, "C.cs", &source, &source, true, true).unwrap();
+        if let Some(switched) = instrument(&source, &found.mutations, "S") {
+            let tree = parser.parse(&switched, None).unwrap();
+            assert!(!tree.root_node().has_error(), "{switched}");
+        }
+        found
+            .mutations
+            .iter()
+            .map(|mutation| {
+                let sign = if mutation.can_switch() { '+' } else { '-' };
+                let edited = mutation.apply(&source);
+                format!("{sign}{}", &edited["class C { ".len()..edited.len() - 2])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn switches_statements_literals_and_removed_bodies() {
+        for (members, expected) in [
+            ("C(int a) { x = a; }", vec!["+C(int a) {}"]),
+            ("T M() { return x; }", vec!["+T M() { return default; }"]),
+            (
+                "T M(out int a) { return N(out a); }",
+                vec!["-T M(out int a) { return default; }"],
+            ),
+            ("void M() { x = 1; }", vec!["-void M() {}"]),
+            (
+                "async Task<T> M() { return x; }",
+                vec!["-async Task<T> M() {}"],
+            ),
+            ("string P => \"p\";", vec!["+string P => \"\";"]),
+            ("object P => \"p\";", vec!["-object P => \"\";"]),
+            (
+                "bool M() { return true; }",
+                vec![
+                    "+bool M() { return default; }",
+                    "+bool M() { return false; }",
+                ],
+            ),
+            (
+                "object M() { return true; }",
+                vec![
+                    "+object M() { return default; }",
+                    "-object M() { return false; }",
+                ],
+            ),
+            (
+                "void M() { N(\"a\", b); }",
+                vec![
+                    "-void M() {}",
+                    "+void M() { ; }",
+                    "+void M() { N(\"\", b); }",
+                ],
+            ),
+            // A copy of these statements would declare a variable twice or move the lambda.
+            (
+                "void M() { N(o is int i); }",
+                vec![
+                    "-void M() {}",
+                    "-void M() { ; }",
+                    "-void M() { N(o is not int i); }",
+                ],
+            ),
+            (
+                "void M() { N(() => \"a\"); }",
+                vec![
+                    "-void M() {}",
+                    "-void M() { ; }",
+                    "-void M() { N(() => \"\"); }",
+                ],
+            ),
+            (
+                "void M() { if (a != null && !a.B(c)) x = 1; }",
+                vec![
+                    "-void M() {}",
+                    "+void M() { if (!(a != null && !a.B(c))) x = 1; }",
+                    "+void M() { if (a == null && !a.B(c)) x = 1; }",
+                    "+void M() { if (a != null || !a.B(c)) x = 1; }",
+                    "+void M() { if (a != null && a.B(c)) x = 1; }",
+                ],
+            ),
+        ] {
+            assert_eq!(forms(members), expected, "{members}");
+        }
+    }
+
+    #[test]
+    fn writes_statements_and_removed_bodies_into_one_source() {
+        let source = "class C {\n    C(int a)\n    {\n        x = a;\n    }\n    T M() { N(\"b\"); return x; }\n}\n";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let found = discover(&mut parser, "C.cs", source, source, true, true).unwrap();
+        let mut switched = instrument(source, &found.mutations, "S").unwrap();
+        for (index, mutation) in found.mutations.iter().enumerate() {
+            switched = switched.replace(
+                &format!(
+                    "global::System.Environment.GetEnvironmentVariable(\"S\") == \"{}\"",
+                    mutation.id
+                ),
+                &format!("s{index}"),
+            );
+        }
+        assert_eq!(
+            switched,
+            "class C {\n    C(int a)\n    { if (s0) { return; }\n        x = a;\n    }\n    T M() { if (s1) { return default; } { if (s2) {  ;  } else if (s3) { N( \"\" ); } else { N(\"b\"); } } return x; }\n}\n"
         );
     }
 }
