@@ -1,0 +1,13 @@
+diff --git a/src/FluentValidation.Tests/RegularExpressionValidatorTests.cs b/src/FluentValidation.Tests/RegularExpressionValidatorTests.cs
+index 7b27e8f..a0a5b2a 100644
+--- a/src/FluentValidation.Tests/RegularExpressionValidatorTests.cs
++++ b/src/FluentValidation.Tests/RegularExpressionValidatorTests.cs
+@@ -44,7 +44,7 @@ public  RegularExpressionValidatorTests() {
+ 
+ 	[Fact]
+ 	public void When_the_text_matches_the_regular_expression_then_the_validator_should_pass() {
+-		string input = "S3";
++		string input = "A7";
+ 		var result = validator.Validate(new Person{Surname = input });
+ 		result.IsValid.ShouldBeTrue();
+ 	}
