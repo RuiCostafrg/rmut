@@ -7,7 +7,8 @@ namespace Rmut.Cli;
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
-/// tests of their classes, because neighboring mutants often fail the same tests. That order only saves time: when none of them fails, the full suite decides.
+/// tests of their classes, because neighboring mutants often fail the same tests. Before the first kill, the test classes
+/// named after the mutated file take their place. That order only saves time: when none of them fails, the full suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
@@ -20,6 +21,8 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private readonly int expectedTests;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
+    // The tests to try before any test has killed a mutant.
+    private string[] guess = [];
     // The most recent one comes first.
     private readonly List<string> killers = [];
     // A failure counts only when these same tests, run together, passed with every switch off.
@@ -49,7 +52,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// exactly as many tests as the original code did under dotnet test.
     /// </summary>
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, string selector,
-        int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation)
+        int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null)
     {
         var execution = new WarmExecution(template, testAssembly, selector, expectedTests, timeout, log);
         try
@@ -57,6 +60,12 @@ internal sealed class WarmExecution : IAsyncDisposable
             var control = await execution.host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
             execution.usable = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
             execution.testsByClass = control.Tests.ToLookup(ClassOf, StringComparer.Ordinal);
+            if (Path.GetFileNameWithoutExtension(mutatedFile) is { Length: > 0 } name)
+                execution.guess = [.. execution.testsByClass
+                    .Where(tests => tests.Key[(tests.Key.LastIndexOfAny(['.', '+']) + 1)..].StartsWith(name, StringComparison.Ordinal))
+                    .SelectMany(tests => tests)];
+            if (execution.guess.Length > MaximumFirst)
+                execution.guess = [];
             if (!execution.usable)
                 log?.Invoke($"Warm execution unavailable. The control ended as {control.Outcome} with {control.Passed} of " +
                     $"{expectedTests} tests passed. {control.Detail}".TrimEnd());
@@ -85,6 +94,7 @@ internal sealed class WarmExecution : IAsyncDisposable
                 log?.Invoke($"Warm first tests killed {id}.");
             else if (result.Outcome is not (WarmOutcome.TimedOut or WarmOutcome.Crashed))
                 result = null;
+            guess = [];
         }
         if (result is null)
             (result, unclear) = await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
@@ -139,7 +149,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     private async Task<IReadOnlyCollection<string>?> FirstTestsAsync(CancellationToken cancellation)
     {
         var recent = killers.Take(MaximumKillers).ToArray();
-        var first = recent.ToHashSet(StringComparer.Ordinal);
+        var first = (recent.Length == 0 ? guess : recent).ToHashSet(StringComparer.Ordinal);
         foreach (var owner in recent.Select(ClassOf).Distinct(StringComparer.Ordinal))
         {
             var neighbors = testsByClass[owner].Except(rejected).Except(first).ToArray();
@@ -155,8 +165,11 @@ internal sealed class WarmExecution : IAsyncDisposable
         if (control.Outcome == WarmOutcome.Passed)
             return confirmed = first;
 
+        guess = [];
         // The test that joined last is the one that the others passed without.
-        var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : recent[0];
+        var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : recent.FirstOrDefault();
+        if (name is null)
+            return null;
         rejected.Add(name);
         killers.Remove(name);
         log?.Invoke($"Warm first tests leave out {name}. The control with these tests ended as {control.Outcome}.");

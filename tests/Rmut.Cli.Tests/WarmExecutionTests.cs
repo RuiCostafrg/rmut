@@ -56,8 +56,53 @@ public sealed partial class MutationRunnerTests
         var warm = await fixture.RunWarmAssemblyAsync(log.Add);
 
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
-        // Nothing failed in Subtracts before the third mutant.
-        Assert.Equal([$"Warm first tests killed {warm.Mutants[1].Id}.", $"Warm first tests killed {warm.Mutants[2].Id}."],
+        // The class is named after the mutated file, so it runs first from the start. Nothing failed in Subtracts before the third mutant.
+        Assert.Equal(warm.Mutants.Take(3).Select(mutant => $"Warm first tests killed {mutant.Id}."),
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ClassNamedAfterTheFileIsOnlyAGuess()
+    {
+        // The class with the matching name misses every mutant in Sum, so the other class has to kill them.
+        using var fixture = new Fixture("", TwoMethods, Tests("""
+            public class CalculatorTests { [Fact] public void Subtracts() => Assert.Equal(1, Calculator.Difference(3, 2)); }
+            public class SumTests { [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4)); }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Killed, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.Equal([$"Warm first tests killed {warm.Mutants[1].Id}."],
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task ClassNamedAfterTheFileMustPassWithoutAMutantFirst()
+    {
+        // By itself the class always fails, so its failure would say nothing about a mutant.
+        using var fixture = new Fixture("", TwoMethods, Tests("""
+            public static class Shared { public static volatile bool Ready; }
+            public class OtherTests { [Fact] public void Prepares() => Shared.Ready = true; }
+            public class CalculatorTests
+            {
+                [Fact]
+                public void ReachesUnusedAfterTheOther()
+                {
+                    Assert.True(System.Threading.SpinWait.SpinUntil(() => Shared.Ready, 5000));
+                    Assert.Equal(4, Calculator.Unused() * 0 + 4);
+                }
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.All(fresh.Mutants, mutant => Assert.Equal(Outcome.Survived, mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.Equal(["Warm first tests leave out CalculatorTests.ReachesUnusedAfterTheOther. The control with these tests ended as Failed."],
             log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
     }
 
