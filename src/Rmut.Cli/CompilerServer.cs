@@ -1,11 +1,25 @@
+using System.Xml.Linq;
+
 namespace Rmut.Cli;
 
 internal sealed class CompilerServer(string assembly) : IAsyncDisposable
 {
     private readonly string pipe = $"rmut-{Guid.NewGuid():N}";
 
-    public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
+    // Not every compile in the SDK passes the server name on. The one for translated resources does not, so with a
+    // shared compiler it starts the default server, which nobody stops. Only the main compile may use a server.
+    public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=false",
         $"-p:SharedCompilationId={pipe}"];
+
+    /// <summary>The build targets that let the main compile of a project use the private server.</summary>
+    public IEnumerable<XElement> Targets()
+    {
+        XElement Share(string name, string when, string value) => new("Target", new XAttribute("Name", name),
+            new XAttribute(when, "CoreCompile"), new XAttribute("Condition", $"'$(SharedCompilationId)' == '{pipe}'"),
+            new XElement("PropertyGroup", new XElement("UseSharedCompilation", value)));
+        yield return Share("RmutUsePrivateCompiler", "BeforeTargets", "true");
+        yield return Share("RmutLeavePrivateCompiler", "AfterTargets", "false");
+    }
 
     public static async Task<CompilerServer?> TryCreateAsync(string directory, TimeSpan timeout,
         CancellationToken cancellation)
