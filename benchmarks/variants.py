@@ -10,12 +10,12 @@ report, parent = map(Path, sys.argv[1:])
 [pair] = report.glob("results/pair-01/pair.json")
 sample = json.loads(pair.read_text())["rmut"]
 source = str(report / "results/pair-01/rmut/source")
-VARIANTS = {"restart": {}, "keep": {"RMUT_LARGE": "150"}}
+VARIANTS = {"restart": {}, "keep": {"RMUT_LARGE": "150"}, "keep-pgo": {"RMUT_LARGE": "150", "RMUT_PGO": "1"}}
 env = dict(run.ENV)
 rows = []
 for turn in range(6):
     names = list(VARIANTS)
-    for name in names[turn % 2:] + names[:turn % 2]:
+    for name in names[turn % 3:] + names[:turn % 3]:
         directory = report / "variants" / f"{turn}-{name}"
         directory.mkdir(parents=True)
         workspace = directory / "source"

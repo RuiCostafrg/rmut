@@ -1126,7 +1126,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (additionalArguments is not null)
             arguments = [.. arguments, .. additionalArguments];
         var environment = server is null ? [] : PrivateBuildEnvironment;
-        environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
+        if (Environment.GetEnvironmentVariable("RMUT_PGO") is null)
+            environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
