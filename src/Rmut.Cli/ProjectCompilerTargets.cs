@@ -10,8 +10,10 @@ namespace Rmut.Cli;
 /// </summary>
 internal sealed class ProjectCompilerTargets : IDisposable
 {
-    // Starting the server again costs about a second, which only a large project is worth.
-    private const int LargeProject = 100;
+    // A restart costs about 0.7 s for every project size, and the memory it frees grows with the project: about 40 MiB
+    // for 50 files of 5 KB, 100 MiB for 150 files and 250 MiB for 400 files. There is no natural limit in between.
+    // This one restarts only when that frees more than about 100 MiB.
+    private const int LargeProject = 150;
 
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("rmut-compiler-");
 
