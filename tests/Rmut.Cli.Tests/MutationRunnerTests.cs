@@ -435,10 +435,11 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
-        // One baseline run by VSTest, then the warm control and one warm run for each switched mutant.
+        // One baseline run by VSTest. The rest is warm: the control, the killed mutant, the control of the test that killed it,
+        // the survivor with that test and then with the full suite, and the final control.
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
-        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 6), hosts[1..]);
         // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
         Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
         Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
