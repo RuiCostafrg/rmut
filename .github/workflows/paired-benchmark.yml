@@ -121,7 +121,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        filter: ["FullyQualifiedName~BesideTheBuild|FullyQualifiedName~RunOptions", "FullyQualifiedName~Translated|FullyQualifiedName~CompilerRestarts|FullyQualifiedName~Analyzers|FullyQualifiedName~Artifacts|FullyQualifiedName~WarmHostRuns|FullyQualifiedName~ChangedProduction"]
+        filter: ["FullyQualifiedName~BesideTheBuild|FullyQualifiedName~RunOptions|FullyQualifiedName~FalseKill|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf", "FullyQualifiedName~Translated|FullyQualifiedName~CompilerRestarts|FullyQualifiedName~Analyzers|FullyQualifiedName~Artifacts|FullyQualifiedName~WarmHostRuns|FullyQualifiedName~ChangedProduction"]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
