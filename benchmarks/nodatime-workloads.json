@@ -1,0 +1,175 @@
+{
+  "nodatime-tokens": {
+    "repository": "https://github.com/nodatime/nodatime.git",
+    "revision": "769ee7b1a2895b693245263f7824b1048edb768d",
+    "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
+    "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
+    "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "shared_operators": true,
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation",
+      "Assignment statement mutation",
+      "Update expression mutation",
+      "Bitwise operator mutation",
+      "Conditional expression mutation",
+      "PostIncrementExpression to PostDecrementExpression mutation"
+    ],
+    "rmut_args": [
+      "--project-framework",
+      "net10.0",
+      "--test-framework",
+      "net10.0",
+      "--mutate-file",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--relational-operators",
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/Tzdb/Tokens.cs"
+      ],
+      "target-framework": "net10.0",
+      "concurrency": 1
+    },
+    "require_terminal_outcomes": true,
+    "verify_fresh_control": true,
+    "excluded_compile_error_mutators": [
+      "Linq method mutation (Append() to Prepend())",
+      "Linq method mutation (Count() to Sum())"
+    ],
+    "require_switched": true,
+    "require_msbuild_project_switch": true,
+    "require_reused_project_build": true
+  },
+  "incremental-nodatime-tokens": {
+    "repository": "https://github.com/nodatime/nodatime.git",
+    "revision": "769ee7b1a2895b693245263f7824b1048edb768d",
+    "project": "src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj",
+    "test_project": "src/NodaTime.TzdbCompiler.Test/NodaTime.TzdbCompiler.Test.csproj",
+    "mutation_file": "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+    "shared_operators": true,
+    "excluded_mutator_names": [
+      "Block removal mutation",
+      "Boolean mutation",
+      "String mutation",
+      "Negate expression",
+      "LogicalNotExpression to un-LogicalNotExpression mutation",
+      "Statement mutation",
+      "Assignment statement mutation",
+      "Update expression mutation",
+      "Bitwise operator mutation",
+      "Conditional expression mutation",
+      "PostIncrementExpression to PostDecrementExpression mutation"
+    ],
+    "rmut_args": [
+      "--project-framework",
+      "net10.0",
+      "--test-framework",
+      "net10.0",
+      "--mutate-file",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--relational-operators",
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/Tzdb/Tokens.cs"
+      ],
+      "target-framework": "net10.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "require_terminal_outcomes": true,
+    "verify_fresh_control": true,
+    "rmut_seed_args": [
+      "--project-framework",
+      "net10.0",
+      "--test-framework",
+      "net10.0",
+      "--mutate-file",
+      "src/NodaTime.TzdbCompiler/Tzdb/Tokens.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--outcome-cache",
+      "{run_dir}/outcomes.bin",
+      "--cache-inputs",
+      "{workspace}/cache-inputs.json",
+      "--relational-operators",
+      "boundary-and-reversal",
+      "--switched-project-build",
+      "reuse-baseline"
+    ],
+    "stryker_seed_config": {
+      "mutate": [
+        "**/Tzdb/Tokens.cs"
+      ],
+      "target-framework": "net10.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "production_patch": "incremental/nodatime-tokens-production.patch",
+    "verify_outcome_reuse": true,
+    "cache_inputs": {
+      "complete": true,
+      "externalInputs": []
+    },
+    "excluded_compile_error_mutators": [
+      "Linq method mutation (Append() to Prepend())",
+      "Linq method mutation (Count() to Sum())"
+    ],
+    "require_switched": true,
+    "require_msbuild_project_switch": true,
+    "require_reused_project_build": true
+  }
+}

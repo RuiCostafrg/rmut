@@ -1,0 +1,2 @@
+# The pinned upstream C# sources use CRLF and tab indentation.
+fluentvalidation-regex-*.patch -text whitespace=cr-at-eol,-space-before-tab,-blank-at-eol

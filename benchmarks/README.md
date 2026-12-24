@@ -25,13 +25,13 @@ python3 -B benchmarks/run.py compare shared-operators \
 | `switched-operators` | Five independent arithmetic and equality edits supported by the Rust switched runner. One xUnit test kills four mutants and leaves one survivor. |
 | `switched-assembly` | Same fixture with Rmut opting into direct VSTest DLL execution. |
 | `shared-operators` | Equivalent arithmetic, equality and logical mutants. Two edits share a line. The tests kill four mutants and leave one survivor with coverage analysis off. |
-| `relational-gap` | Both tools agree on the two replacements for the same comparison expression. |
+| `relational-gap` | Stryker has a second replacement for the same comparison expression. |
 | `no-coverage-gap` | Stryker per-test coverage distinguishes an uncovered mutation from a survivor. |
 | `operator-exclusion-gap` | A configured Stryker mutator exclusion changes the outcome for the logical edit. |
 | `smart-enum` | Small real library and its unit tests. The pinned upstream project is multi-targeted. |
 | `fluent-validation` | Larger real library and its unit tests. The pinned test project targets multiple runtimes. |
 
-For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The manifest applies a shared build patch to the archived source before making the two tool copies. SmartEnum uses its .NET 10 library and unit test targets. FluentValidation uses its .NET 10 unit test target with its existing .NET 8 production target and an explicit reference to the library already in its dependency graph. Both comparisons use the selected upstream test project and all default mutators. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
+For a real project, clone the repository listed in [workloads.json](workloads.json), fetch the exact revision, and pass the checkout with `--checkout`. The harness extracts that revision with `git archive`. The checkout may contain unrelated local edits. The gap and real-project workloads are limited to compare mode. The current compatibility gaps are listed in the [feature inventory](STRYKER-5.1.0.md).
 
 ## Measure the switched runner
 
@@ -40,10 +40,7 @@ on the candidate branch through GitHub Actions. It installs the Release Rmut
 package built from that revision and Stryker.NET 5.1.0, uses an isolated .NET
 10.0.404 SDK, and delegates cgroup v2 accounting on an Ubuntu x64 runner. Download
 the `paired-benchmark` artifact from the run for the raw evidence, including when
-a gate fails. A missed gate shows as a warning on the run. Select `require-targets`
-to fail the run instead, for example before a release.
-
-Select `switched-assembly` to measure the opt-in DLL path. The
+a gate fails. Select `switched-assembly` to measure the opt-in DLL path. The
 optional `profile` input collects a separate Rmut trace after measurement with
 process and file-copy syscalls, MSBuild performance summaries, and TRX timings.
 
@@ -60,7 +57,7 @@ Each trial starts with a fresh source copy and uses the same shared NuGet packag
 
 The child cgroup measures peak charged memory, including charged file cache and short-lived descendants, and total user plus system CPU seconds. Average CPU percentage is CPU seconds divided by elapsed seconds times 100 and can exceed 100% on a multicore host. Peak cgroup memory depends on kernel page-cache accounting. Compare runs on the same host with consistent cache preparation.
 
-`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the tools agreed, 1 means they disagreed, and 2 means setup failed. A missed or inconclusive performance gate is printed and recorded in `summary.json`, and changes the exit status to 1 only with `--require-targets`. Use that option before a release.
+`summary.json` reports each metric's median and range, both ratio of medians and median paired ratio, and the gate verdict. The elapsed-time gate is 0.50× of Stryker. The memory and CPU gates are 0.80×. Observations crossing a gate are inconclusive. A run with any correctness mismatch or process failure emits no performance summary. Exit 0 means the requested gate passed, 1 means a comparison or performance gate failed or was inconclusive, and 2 means setup failed.
 
 Incremental comparison uses `--scenario incremental` with a workload manifest that supplies both `stryker_seed_config` / `stryker_config` and `rmut_seed_args` / `rmut_args`. The seed and measured stages reuse the same source and output root per tool. Rmut arguments may reference `{workspace}` and `{run_dir}`. An optional `incremental_patch` relative to the workload manifest is applied after both tools have independently seeded from identical source. The seed Git commit is on branch `benchmark-base`. The harness compares each tool's incremental outcomes with its own fresh outcomes and checks
 Rmut's cache hits. To exercise the shared fixture, use `compare incremental-operators --scenario
@@ -259,7 +256,7 @@ at 118.3 MiB PSS alongside the project-based test launcher (68.3 MiB PSS),
 VSTest console (35.6 MiB), and testhost (40.0 MiB). The highest sampled
 Stryker charge was 228.0 MiB during test execution. Its main process
 (163.5 MiB PSS), VSTest console (49.8 MiB), and testhost (53.8 MiB)
-overlapped. PSS is each process's proportional share of its resident memory. Its sum differs from cgroup
+overlapped. PSS identifies resident processes. Its sum differs from cgroup
 charge. The diagnostic produced zero timed pairs.
 [Initial memory diagnostic](https://github.com/RuiCostafrg/rmut/actions/runs/46307682151)
 
@@ -426,36 +423,3 @@ Complete hits retain the serial checks around original baseline testing.
 The harness records the intersection of the fingerprint and replay
 preparation intervals. The paired run and separate phase diagnostic
 will show whether the overlap moves the end-to-end result.
-
-### Integrated baseline restore
-
-The `incremental-switched-integrated-baseline` workload combines restore
-and build in one MSBuild invocation using the existing integrated mode.
-Its control is `incremental-switched-cache-overlap` with separate restore.
-Both arms use the same installed tools, independently seed, and retain
-the same input checks, build and test hooks, worker budgets, production
-patch, and independent fresh outcome comparison. Compare the candidate's
-baseline build phase with the sum of restore and build in the control.
-The hosted measurements are pending.
-
-### Warm test host, split build and extra baseline thread
-
-The `incremental-switched-warm*` workloads run the same production edit as the
-workloads above and add `--switched-test-host warm`. Each name says which other
-options it combines:
-
-| Workload | Adds |
-|---|---|
-| `incremental-switched-warm` | the warm host to compiler replay |
-| `…-warm-separate`, `…-warm-standalone`, `…-warm-before-test` | a separate restore, a standalone replay process, or replay before the baseline test |
-| `…-warm-direct-baseline`, `…-warm-captured` | the direct baseline, and then captured cache attribution |
-| `…-warm-split` | `--switched-build split` |
-| `…-warm-split-threads` | `--switched-build split` and `--switched-baseline-threads extra` |
-
-The harness fails a sample if any switched mutant ran outside the warm process, if the
-split build was not used, or if the baseline did not pass once with the extra thread.
-The fresh control run uses none of these options.
-
-Rmut sets `DOTNET_ThreadPool_ForceMinWorkerThreads` for its original baseline test in the last
-workload. Nothing sets it for Stryker.NET. In 336 observed Stryker.NET test processes
-on six runners, none showed the wait that this setting avoids.
