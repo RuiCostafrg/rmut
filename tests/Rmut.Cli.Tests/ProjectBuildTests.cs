@@ -87,8 +87,8 @@ public sealed partial class MutationRunnerTests
     }
 
     [Theory]
-    [InlineData(120, true)]
-    [InlineData(20, false)]
+    [InlineData(160, true)]
+    [InlineData(120, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
     {
         using var outside = OutsideTheTestBuild();

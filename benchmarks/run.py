@@ -13,7 +13,6 @@ import signal
 import statistics
 import subprocess
 import sys
-import threading
 import time
 import uuid
 
@@ -114,34 +113,6 @@ def process_launcher(command, group=None):
     ]
 
 
-def watch_log(log, start, stop):
-    # Diagnostic: when did each part of the log appear?
-    seen, rows = 0, []
-    while not stop.wait(0.05):
-        size = log.stat().st_size
-        if size != seen:
-            seen = size
-            rows.append([round(time.monotonic() - start, 3), size])
-    write_json(log.with_name("log-times.json"), rows)
-
-
-def report_leftovers(group, log, elapsed):
-    # Diagnostic: which processes outlive the tool? They are stopped here.
-    time.sleep(3)
-    if not group.populated():
-        return
-    rows = [f"tool ended after {elapsed:.3f} s"]
-    for pid in (group.path / "cgroup.procs").read_text().split():
-        rows.append(subprocess.run(["ps", "-o", "pid,ppid,sid,etimes,stat,args", "-ww", "-p", pid],
-                                   capture_output=True, text=True).stdout)
-    temp = os.environ.get("TMPDIR", "/tmp")
-    rows.append(subprocess.run(f"ls -laR {temp}/.dotnet; ls -la {temp} | head -80; cat /proc/locks", shell=True,
-                               capture_output=True, text=True).stdout)
-    log.with_name("leftovers.log").write_text("\n".join(rows))
-    print(f"LEFTOVER {log}: {rows[0]}\n{rows[1]}", flush=True)
-    (group.path / "cgroup.kill").write_text("1")
-
-
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
@@ -155,14 +126,9 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     with Cgroup(parent) as group, log.open("w") as stream:
         # Join before exec so all child work, including startup, inherits the cgroup.
         launcher = process_launcher(command, group.path)
-        compiler_logs = log.with_name("compiler-logs")
-        compiler_logs.mkdir()
         start = time.monotonic()
         deadline = start + timeout
-        stop = threading.Event()
-        watcher = threading.Thread(target=watch_log, args=(log, start, stop))
-        watcher.start()
-        with subprocess.Popen(launcher, cwd=cwd, env={**ENV, "RoslynCommandLineLogFile": str(compiler_logs)}, stdout=stream,
+        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
                               stderr=subprocess.STDOUT) as process:
             try:
                 if profile:
@@ -177,8 +143,6 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                     code = process.returncode
                 else:
                     code = process.wait(timeout=timeout)
-                report_leftovers_after = time.monotonic() - start
-                report_leftovers(group, log, report_leftovers_after)
                 while group.populated():
                     if time.monotonic() >= deadline:
                         raise TimeoutError("Process tree stayed alive past timeout")
@@ -187,10 +151,7 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
                 raise
-            finally:
-                stop.set()
-                watcher.join()
-        return {"exit_code": code, **group.measure(report_leftovers_after)}
+        return {"exit_code": code, **group.measure(time.monotonic() - start)}
 
 
 def preflight(parent, output):

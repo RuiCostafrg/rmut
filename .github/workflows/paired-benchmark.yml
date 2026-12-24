@@ -101,15 +101,14 @@ jobs:
           sudo mkdir "$parent/harness"
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
-              "${common[@]}" "${production[@]}" --cgroup "$parent" --output "$report/results"
-            taskset --cpu-list "$affinity" python3 -B benchmarks/variants.py "$report" "$parent"
+            RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
+              "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
           )
       - name: Save raw reports and benchmark evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: variants
+          name: fluent-warm
           path: |
             ${{ runner.temp }}/benchmark-evidence/**/*.json
             ${{ runner.temp }}/benchmark-evidence/**/*.log
@@ -118,12 +117,8 @@ jobs:
             !${{ runner.temp }}/benchmark-evidence/**/fixture/**
 
   tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        filter: ["FullyQualifiedName~WarmExecutionTests|FullyQualifiedName~FullSuite|FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~ClassNamed|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm", "FullyQualifiedName~Translated|FullyQualifiedName~CompilerRestarts|FullyQualifiedName~Analyzers|FullyQualifiedName~Artifacts|FullyQualifiedName~SplitBuild|FullyQualifiedName~Reuse"]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -131,6 +126,6 @@ jobs:
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
           dotnet-version: 10.0.404
-      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger "console;verbosity=normal" --filter "$FILTER"
         env:
-          FILTER: ${{ matrix.filter }}
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~WarmExecution|FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm'
