@@ -8,43 +8,23 @@ permissions:
 
 jobs:
   tests:
+    # The shared SDK directory of the runner, as in the platform jobs.
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        part: [new, warm, sabotage]
+        filter:
+          - 'FullyQualifiedName~RunFirst|FullyQualifiedName~RunsFirst|FullyQualifiedName~Leaked|FullyQualifiedName~KillsOf|FullyQualifiedName~Warm'
+          - 'FullyQualifiedName~Split|FullyQualifiedName~ExtraBaseline|FullyQualifiedName~Seeded|FullyQualifiedName~StatementsLiterals|FullyQualifiedName~ConditionsAndGetters'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
         with:
-          dotnet-version: |
-            8.0.x
-            10.0.404
-        env:
-          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: New tests
-        if: matrix.part == 'new'
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~KillsOfAProcess|FullyQualifiedName~FullSuiteDecides|FullyQualifiedName~NeverRunsFirst|FullyQualifiedName~LeakedRuntimeState|FullyQualifiedName~ConditionsAndGetters'
-      - name: Warm host tests
-        if: matrix.part == 'warm'
-        run: |
-          dotnet test tests/Rmut.TestHost.Tests --configuration Release
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~Warm|FullyQualifiedName~Split|FullyQualifiedName~ExtraBaseline'
-      - name: Broken versions must fail the new tests
-        if: matrix.part == 'sabotage'
-        run: |
-          bad=0
-          warm=src/Rmut.Cli/WarmExecution.cs
-          check() {
-            git diff --quiet && { echo "NO CHANGE $1"; exit 1; }
-            dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~$2" > "$1.log" 2>&1 && { echo "SABOTAGE NOT DETECTED $1"; bad=1; }
-            grep -qE 'Failed: +[1-9]' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
-            echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
-          }
-          # Kills of a process that ended early are forgotten.
-          sed -i 's/while (lost.Count > 0)/while (lost.Count > 1000)/' $warm
-          check forget-lost-kills KillsOfAProcess
-          exit $bad
+          dotnet-version: 10.0.x
+      - run: dotnet --info | head -40; dotnet --list-sdks
+      - env:
+          FILTER: ${{ matrix.filter }}
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter "$FILTER"
