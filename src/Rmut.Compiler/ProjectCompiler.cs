@@ -1,0 +1,282 @@
+using System.Collections.Immutable;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Diagnostics;
+using Microsoft.CodeAnalysis.Emit;
+using Microsoft.CodeAnalysis.Text;
+
+namespace Rmut.Compiler;
+
+/// <summary>
+/// Keeps one project in memory and compiles it again for each changed source file. It accepts a project only when it
+/// recognizes every compiler option and when it reproduces, byte by byte, the files that MSBuild wrote.
+/// </summary>
+internal sealed class ProjectCompiler
+{
+    // Anything else, such as signing, resources or embedded files, keeps the normal build.
+    private static readonly HashSet<string> SupportedOptions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "additionalfile", "analyzer", "analyzerconfig", "checked", "checksumalgorithm", "debug", "define", "deterministic",
+        "doc", "errorreport", "features", "filealign", "fullpaths", "highentropyva", "langversion", "noconfig", "nostdlib",
+        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "target",
+        "unsafe", "utf8output", "warn", "warnaserror"
+    };
+
+    private readonly CSharpCommandLineArguments arguments;
+    private readonly CSharpCompilation original;
+    private readonly Dictionary<string, SyntaxTree> trees;
+    private readonly HashSet<string> frameworkAssemblies;
+    private readonly EmitOptions emitOptions;
+    private readonly AnalyzerOptions analyzerOptions;
+    private readonly ImmutableArray<DiagnosticAnalyzer> analyzers;
+    private GeneratorDriver? generators;
+    private Files expected = new([], [], [], []);
+
+    private sealed record Files(byte[] Assembly, byte[] Symbols, byte[] Reference, byte[] Documentation);
+
+    private ProjectCompiler(CSharpCommandLineArguments arguments, CSharpCompilation original, HashSet<string> frameworkAssemblies,
+        AnalyzerOptions analyzerOptions, ImmutableArray<DiagnosticAnalyzer> analyzers, GeneratorDriver? generators)
+    {
+        this.arguments = arguments;
+        this.original = original;
+        this.frameworkAssemblies = frameworkAssemblies;
+        this.analyzerOptions = analyzerOptions;
+        this.analyzers = analyzers;
+        this.generators = generators;
+        trees = original.SyntaxTrees.ToDictionary(tree => tree.FilePath, StringComparer.Ordinal);
+        emitOptions = arguments.EmitOptions.WithPdbFilePath(SymbolsPath(arguments)).WithIncludePrivateMembers(false);
+    }
+
+    /// <summary>Returns the reason why the project keeps its normal build, or null.</summary>
+    public static string? Open(OpenRequest request, out ProjectCompiler? compiler)
+    {
+        compiler = null;
+        foreach (var argument in request.Arguments.Where(argument => argument.StartsWith('/')))
+        {
+            var name = argument[1..].Split(':')[0].TrimEnd('+', '-');
+            // On Linux and macOS a source file can start with a slash too.
+            if (!SupportedOptions.Contains(name) && !File.Exists(argument))
+                return $"The compiler option /{name} is not supported.";
+        }
+
+        var arguments = CSharpCommandLineParser.Default.Parse(request.Arguments, request.Directory, null);
+        if (arguments.Errors.FirstOrDefault(error => error.Severity == DiagnosticSeverity.Error) is { } invalid)
+            return $"The compiler options could not be read: {invalid.GetMessage()}";
+        var settings = arguments.CompilationOptions;
+        if (settings.OutputKind != OutputKind.DynamicallyLinkedLibrary)
+            return "The project is not a library.";
+        if (!settings.Deterministic)
+            return "The compiler output is not deterministic.";
+        if (!arguments.EmitPdb || arguments.EmitOptions.DebugInformationFormat != DebugInformationFormat.PortablePdb)
+            return "The project does not write a separate portable symbol file.";
+        if (arguments.OutputRefFilePath is null)
+            return "The project does not write a reference assembly.";
+
+        var directory = request.Directory;
+        var config = AnalyzerConfigSet.Create(arguments.AnalyzerConfigPaths
+            .Select(path => AnalyzerConfig.Parse(File.ReadAllText(path), path)).ToList(), out var configProblems);
+        if (configProblems.FirstOrDefault(problem => problem.Severity >= DiagnosticSeverity.Warning) is { } configProblem)
+            return $"The analyzer configuration has a problem: {configProblem.GetMessage()}";
+        var configFiles = new ConfigFiles(config);
+
+        var packs = Path.GetFullPath("../../../../packs", request.Compiler);
+        var references = arguments.MetadataReferences
+            .Select(reference => MetadataReference.CreateFromFile(Path.GetFullPath(reference.Reference, directory), reference.Properties))
+            .ToArray();
+        var original = CSharpCompilation.Create(arguments.CompilationName,
+            arguments.SourceFiles.Select(file => ReadTree(arguments, file.Path)), references,
+            settings.WithSyntaxTreeOptionsProvider(configFiles.Severities)
+                .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default)
+                .WithMetadataReferenceResolver(null)
+                .WithXmlReferenceResolver(new XmlFileResolver(directory))
+                .WithSourceReferenceResolver(new SourceFileResolver([], directory, arguments.PathMap)));
+
+        var additional = arguments.AdditionalFiles.Select(file => (AdditionalText)new AdditionalFile(file.Path,
+            Read(arguments, file.Path))).ToImmutableArray();
+        var problem = SelectAnalyzers(arguments, configFiles, packs, directory, out var analyzers, out var generators);
+        if (problem is not null)
+            return problem;
+
+        var driver = generators.Length == 0 ? null : CSharpGeneratorDriver.Create(generators, additional, arguments.ParseOptions,
+            configFiles, new GeneratorDriverOptions(IncrementalGeneratorOutputKind.Host, baseDirectory: arguments.OutputDirectory));
+        var framework = references.Where(reference => IsFramework(reference.FilePath!, packs))
+            .Select(reference => Path.GetFileNameWithoutExtension(reference.FilePath!))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var candidate = new ProjectCompiler(arguments, original, framework, new AnalyzerOptions(additional, configFiles),
+            analyzers, driver);
+        problem = candidate.VerifyOriginal();
+        if (problem is null)
+            compiler = candidate;
+        return problem;
+    }
+
+    /// <summary>Compiles the unchanged project and compares every file with the one that MSBuild left.</summary>
+    private string? VerifyOriginal()
+    {
+        var reply = Emit(original, out var files);
+        if (files is null)
+            return $"The original project does not compile in memory. {reply.Detail}";
+        foreach (var (name, path, content) in new[]
+        {
+            ("assembly", Path.Combine(arguments.OutputDirectory, arguments.OutputFileName!), files.Assembly),
+            ("symbol file", SymbolsPath(arguments), files.Symbols),
+            ("reference assembly", arguments.OutputRefFilePath!, files.Reference),
+            ("documentation file", arguments.DocumentationPath, files.Documentation)
+        })
+        {
+            if (path is not null && !File.ReadAllBytes(path).AsSpan().SequenceEqual(content))
+                return $"The {name} compiled in memory differs from the one that MSBuild built.";
+        }
+        expected = files;
+        return null;
+    }
+
+    public Reply Compile(CompileRequest request)
+    {
+        if (!trees.TryGetValue(request.Source, out var tree))
+            return new Reply(CompileStatus.Unsupported, "The project does not compile this file.");
+        if (arguments.AdditionalFiles.Any(file => file.Path == request.Source))
+            return new Reply(CompileStatus.Unsupported, "Analyzers also read this file.");
+
+        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source)), out var files);
+        if (files is null)
+            return reply;
+        // Other projects compile against the reference assembly. It holds everything that they can copy into their own
+        // code, such as public constants and default values of parameters.
+        if (!files.Reference.AsSpan().SequenceEqual(expected.Reference))
+            return new Reply(CompileStatus.Unsupported, "The mutant changes the reference assembly.");
+        if (!files.Documentation.AsSpan().SequenceEqual(expected.Documentation))
+            return new Reply(CompileStatus.Unsupported, "The mutant changes the documentation file.");
+        // MSBuild copies libraries that the assembly uses, so a use that disappears can change the test directory.
+        if (!UsedLibraries(files.Assembly).SetEquals(UsedLibraries(expected.Assembly)))
+            return new Reply(CompileStatus.Unsupported, "The mutant changes which libraries the assembly uses.");
+
+        File.WriteAllBytes(request.Assembly, files.Assembly);
+        File.WriteAllBytes(request.Symbols, files.Symbols);
+        return reply;
+    }
+
+    private Reply Emit(Compilation compilation, out Files? files)
+    {
+        files = null;
+        if (generators is not null)
+        {
+            var result = generators.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var reported);
+            // The first run is the original's. Every mutant starts from its cached results.
+            if (expected.Assembly.Length == 0)
+                generators = result;
+            if (result.GetRunResult().Results.Any(generator => generator.Exception is not null) || reported.Any(Stops))
+                return new Reply(CompileStatus.Unsupported, "A source generator reported an error.");
+        }
+
+        using var assembly = new MemoryStream();
+        using var symbols = new MemoryStream();
+        using var reference = new MemoryStream();
+        using var documentation = new MemoryStream();
+        using var version = compilation.CreateDefaultWin32Resources(versionResource: true, noManifest: true,
+            manifestContents: null, iconInIcoFormat: null);
+        var emitted = compilation.Emit(assembly, symbols, arguments.DocumentationPath is null ? null : documentation,
+            version, options: emitOptions, metadataPEStream: reference);
+        var errors = emitted.Diagnostics.Where(Stops).ToArray();
+        if (!emitted.Success || errors.Length != 0)
+        {
+            // Project settings decide whether a warning stops the build, so a normal build has to confirm those.
+            var certain = errors.Any(error => error.DefaultSeverity == DiagnosticSeverity.Error);
+            return new Reply(certain ? CompileStatus.Rejected : CompileStatus.Unsupported,
+                string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
+        }
+
+        if (analyzers.Length != 0)
+        {
+            Exception? failure = null;
+            var analysis = compilation.WithAnalyzers(analyzers, new CompilationWithAnalyzersOptions(analyzerOptions,
+                (exception, _, _) => failure = exception, concurrentAnalysis: true, logAnalyzerExecutionTime: false));
+            var found = analysis.GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
+            if (failure is not null)
+                return new Reply(CompileStatus.Unsupported, $"A code analyzer failed: {failure.Message}");
+            if (found.FirstOrDefault(Stops) is { } finding)
+                return new Reply(CompileStatus.Unsupported, $"A code analyzer reported an error: {finding}");
+        }
+
+        files = new Files(assembly.ToArray(), symbols.ToArray(), reference.ToArray(), documentation.ToArray());
+        return new Reply(CompileStatus.Emitted);
+    }
+
+    private static bool Stops(Diagnostic diagnostic) =>
+        !diagnostic.IsSuppressed && (diagnostic.Severity == DiagnosticSeverity.Error || diagnostic.IsWarningAsError);
+
+    /// <summary>
+    /// Finds the analyzers that can stop a build. The others only print warnings, which do not change an outcome.
+    /// </summary>
+    private static string? SelectAnalyzers(CSharpCommandLineArguments arguments, ConfigFiles config, string packs, string directory,
+        out ImmutableArray<DiagnosticAnalyzer> analyzers, out ISourceGenerator[] generators)
+    {
+        analyzers = [];
+        generators = [];
+        var warningsStop = arguments.CompilationOptions.GeneralDiagnosticOption == ReportDiagnostic.Error;
+        bool StopsBuild(ReportDiagnostic severity) => severity is ReportDiagnostic.Error or ReportDiagnostic.Default ||
+            (warningsStop && severity == ReportDiagnostic.Warn);
+
+        var raised = config.RaisedRules(arguments.SourceFiles.Select(file => file.Path), StopsBuild);
+        var options = arguments.CompilationOptions.SpecificDiagnosticOptions;
+        bool CanStop(DiagnosticDescriptor rule) => raised is null || raised.Contains(rule.Id) ||
+            (options.TryGetValue(rule.Id, out var severity) && StopsBuild(severity)) ||
+            (rule.IsEnabledByDefault && (rule.DefaultSeverity == DiagnosticSeverity.Error ||
+                (warningsStop && rule.DefaultSeverity == DiagnosticSeverity.Warning)));
+
+        var loader = new AnalyzerLoader();
+        var selected = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
+        var found = new List<ISourceGenerator>();
+        foreach (var path in arguments.AnalyzerReferences.Select(reference => Path.GetFullPath(reference.FilePath, directory)))
+        {
+            string? failure = null;
+            var reference = new AnalyzerFileReference(path, loader);
+            reference.AnalyzerLoadFailed += (_, error) =>
+            {
+                // The compiler also skips a library without analyzers.
+                if (error.ErrorCode != AnalyzerLoadFailureEventArgs.FailureErrorCode.NoAnalyzers)
+                    failure = error.Message;
+            };
+            var library = Path.GetFileName(path);
+            var added = reference.GetGenerators(LanguageNames.CSharp);
+            if (added.Length != 0 && !IsFramework(path, packs))
+                return $"The project uses the source generator {library}.";
+            found.AddRange(added);
+            selected.AddRange(reference.GetAnalyzers(LanguageNames.CSharp)
+                .Where(analyzer => analyzer is not DiagnosticSuppressor && analyzer.SupportedDiagnostics.Any(CanStop)));
+            if (failure is not null)
+                return $"The code analyzer {library} could not be loaded: {failure}";
+        }
+        analyzers = selected.ToImmutable();
+        generators = [.. found];
+        return null;
+    }
+
+    private HashSet<string> UsedLibraries(byte[] assembly)
+    {
+        using var image = new PEReader(new MemoryStream(assembly));
+        var metadata = image.GetMetadataReader();
+        return metadata.AssemblyReferences
+            .Select(handle => metadata.GetString(metadata.GetAssemblyReference(handle).Name))
+            .Where(name => !frameworkAssemblies.Contains(name)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>True for files of the framework itself, which the SDK holds or gets as a package.</summary>
+    private static bool IsFramework(string path, string packs) =>
+        path.StartsWith(packs + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+        path.Split('/', '\\').Any(part => part.ToLowerInvariant() is "microsoft.netcore.app.ref" or "microsoft.aspnetcore.app.ref");
+
+    private static string SymbolsPath(CSharpCommandLineArguments arguments) => arguments.PdbPath ??
+        Path.Combine(arguments.OutputDirectory, Path.ChangeExtension(arguments.OutputFileName!, ".pdb"));
+
+    private static SourceText Read(CSharpCommandLineArguments arguments, string path)
+    {
+        using var stream = File.OpenRead(path);
+        return SourceText.From(stream, arguments.Encoding, arguments.ChecksumAlgorithm);
+    }
+
+    private static SyntaxTree ReadTree(CSharpCommandLineArguments arguments, string path) =>
+        CSharpSyntaxTree.ParseText(Read(arguments, path), arguments.ParseOptions, path);
+}
