@@ -300,14 +300,16 @@ public sealed partial class MutationRunnerTests
         using var outside = OutsideTheTestBuild();
         using var fixture = new Fixture(write);
         fixture.Add("test/Usings.cs", "global using System.IO;");
-        var fresh = await fixture.RunNativeAsync();
+        var freshLog = new List<string>();
+        var fresh = await fixture.RunNativeAsync(log: freshLog.Add);
         var log = new List<string>();
         var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, log.Add, besideBuild: true);
 
         AssertLogged(log, $"Baseline tests beside the instrumented build not used. {Path.Combine("test", "Written.txt")} changed while they ran." +
             " Starting over with the tests on their own.");
         Assert.DoesNotContain(BesideBuild, log);
-        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        Assert.True(fresh.Mutants.Select(Identity).SequenceEqual(report.Mutants.Select(Identity)),
+            string.Join('\n', ["Fresh:", .. freshLog, "Beside the build:", .. log]));
         fixture.AssertInputsUnchanged();
     }
 
