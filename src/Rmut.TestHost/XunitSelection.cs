@@ -29,7 +29,8 @@ internal sealed class XunitSelection
     {
         try
         {
-            return ReadOptions(testAssembly) is { } options
+            // A test framework of the project's own decides for itself how it finds the tests of a class.
+            return !ProjectScan.UsesType(testAssembly, "Xunit", "TestFrameworkAttribute") && ReadOptions(testAssembly) is { } options
                 ? new XunitSelection(framework.LoadFromAssemblyName(new AssemblyName("xunit.execution.dotnet")),
                     framework.LoadFromAssemblyName(new AssemblyName("xunit.abstractions")), options)
                 : null;

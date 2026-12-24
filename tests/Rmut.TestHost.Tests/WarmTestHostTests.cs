@@ -28,7 +28,7 @@ public sealed class XunitSelectionTests
     {
         await using var host = CreateHost();
         var all = await RunAsync(host, "none");
-        Assert.Equal((WarmOutcome.Passed, 6), (all.Outcome, all.Passed));
+        Assert.Equal((WarmOutcome.Passed, 10), (all.Outcome, all.Passed));
 
         // Reading the data of the other class would end the process.
         var nested = all.Tests.Where(test => test.StartsWith("Outer+Nested.", StringComparison.Ordinal)).ToArray();
@@ -47,7 +47,7 @@ public sealed class XunitSelectionTests
 
         var result = await RunAsync(host, "holds", [.. all.Tests]);
 
-        Assert.Equal((WarmOutcome.Failed, 5, 1), (result.Outcome, result.Passed, result.Failed));
+        Assert.Equal((WarmOutcome.Failed, 9, 1), (result.Outcome, result.Passed, result.Failed));
         Assert.Equal("Outer+Nested.Holds", result.FailedTest);
         Assert.StartsWith("Outer+Nested.Holds: Assert.False() Failure", result.Detail);
     }
@@ -63,6 +63,44 @@ public sealed class XunitSelectionTests
 
         Assert.Equal((WarmOutcome.Passed, 2, 0), (result.Outcome, result.Passed, result.Failed));
         Assert.Equal(3, (await RunAsync(host, "none", tests)).Passed);
+    }
+
+    [Fact]
+    public async Task KeepsCollectionFixturesAndTheOrderOfTheProject()
+    {
+        await using var host = CreateHost();
+        var result = await RunAsync(host, "none", ["OrderedTests.A", "OrderedTests.B", "OrderedTests.C"]);
+
+        // Each test checks its own place in the project's order, through a fixture that the collection shares.
+        Assert.Equal((WarmOutcome.Passed, 3), (result.Outcome, result.Passed));
+    }
+
+    [Fact]
+    public async Task FailsATestThatNeedsAnotherClassInItsControl()
+    {
+        await using var host = CreateHost();
+        Assert.Equal(WarmOutcome.Passed, (await RunAsync(host, "none")).Outcome);
+
+        // Rmut runs the selected tests without a mutant first, and leaves out a test that fails there.
+        var result = await RunAsync(host, "none", ["NeighborTests.NeedsAnotherClass"]);
+
+        Assert.Equal((WarmOutcome.Failed, "NeighborTests.NeedsAnotherClass"), (result.Outcome, result.FailedTest));
+    }
+
+    [Fact]
+    public async Task LeavesAProjectWithItsOwnTestFrameworkToTheAdapter()
+    {
+        await using var host = CreateHost("XunitFrameworkTests");
+        Assert.Equal((WarmOutcome.Passed, 1), await CountAsync("none"));
+
+        // The adapter reads the data of every class, which ends the process with this mutant.
+        Assert.Equal((WarmOutcome.Crashed, 0), await CountAsync("listed"));
+
+        async Task<(WarmOutcome, int)> CountAsync(string mutant)
+        {
+            var result = await RunAsync(host, mutant, ["Tests.Holds"]);
+            return (result.Outcome, result.Passed);
+        }
     }
 
     [Fact]
@@ -97,9 +135,9 @@ public sealed class XunitSelectionTests
         }
     }
 
-    private static WarmTestHost CreateHost()
+    private static WarmTestHost CreateHost(string fixture = "XunitSelectionTests")
     {
-        var assembly = WarmTestHostTests.FixtureAssembly("XunitSelectionTests");
+        var assembly = WarmTestHostTests.FixtureAssembly(fixture);
         return new(_ => WorkspaceCopy.Create(Path.GetDirectoryName(assembly)!, assembly), TimeSpan.FromMinutes(1));
     }
 

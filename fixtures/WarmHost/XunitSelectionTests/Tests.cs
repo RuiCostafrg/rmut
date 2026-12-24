@@ -1,4 +1,6 @@
 using Xunit;
+using Xunit.Abstractions;
+using Xunit.Sdk;
 
 internal static class Mutant
 {
@@ -21,8 +23,39 @@ public class Outer
     }
 }
 
+public class NeighborTests
+{
+    // This test needs static state that only the data of another class sets.
+    [Fact]
+    public void NeedsAnotherClass() => Assert.True(ListedTests.Listed);
+}
+
+[CollectionDefinition("Together")]
+public class Together : ICollectionFixture<Counter>;
+
+public sealed class Counter
+{
+    public int Value;
+}
+
+public sealed class LastNameFirst : ITestCaseOrderer
+{
+    public IEnumerable<T> OrderTestCases<T>(IEnumerable<T> cases) where T : ITestCase =>
+        cases.OrderByDescending(test => test.TestMethod.Method.Name, StringComparer.Ordinal);
+}
+
+[Collection("Together"), TestCaseOrderer("LastNameFirst", "XunitSelectionTests")]
+public class OrderedTests(Counter counter)
+{
+    [Fact] public void A() => Assert.Equal(3, ++counter.Value);
+    [Fact] public void B() => Assert.Equal(2, ++counter.Value);
+    [Fact] public void C() => Assert.Equal(1, ++counter.Value);
+}
+
 public class ListedTests
 {
+    public static bool Listed { get; private set; }
+
     // Only a run that lists the tests of this class reads its data.
     public static IEnumerable<object[]> Values
     {
@@ -30,6 +63,7 @@ public class ListedTests
         {
             if (Mutant.Is("listed"))
                 Environment.Exit(3);
+            Listed = true;
             return [[1]];
         }
     }
