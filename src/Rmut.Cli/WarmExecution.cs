@@ -7,8 +7,8 @@ namespace Rmut.Cli;
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
-/// tests of their classes, because neighboring mutants often fail the same tests. Before the first kill, the test classes
-/// named after the mutated file take their place. That order only saves time: when none of them fails, the full suite decides.
+/// tests of their classes, because neighboring mutants often fail the same tests. Before the first kill, a test
+/// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
@@ -60,12 +60,8 @@ internal sealed class WarmExecution : IAsyncDisposable
             var control = await execution.host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
             execution.usable = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
             execution.testsByClass = control.Tests.ToLookup(ClassOf, StringComparer.Ordinal);
-            if (Path.GetFileNameWithoutExtension(mutatedFile) is { Length: > 0 } name)
-                execution.guess = [.. execution.testsByClass
-                    .Where(tests => tests.Key[(tests.Key.LastIndexOfAny(['.', '+']) + 1)..].StartsWith(name, StringComparison.Ordinal))
-                    .SelectMany(tests => tests)];
-            if (execution.guess.Length > MaximumFirst)
-                execution.guess = [];
+            if (execution.usable)
+                execution.ChooseGuess(Path.GetFileNameWithoutExtension(mutatedFile));
             if (!execution.usable)
                 log?.Invoke($"Warm execution unavailable. The control ended as {control.Outcome} with {control.Passed} of " +
                     $"{expectedTests} tests passed. {control.Detail}".TrimEnd());
@@ -81,6 +77,17 @@ internal sealed class WarmExecution : IAsyncDisposable
         }
 
         return execution.usable ? execution : null;
+    }
+
+    private void ChooseGuess(string? file)
+    {
+        string[] names = [$"{file}Tests", $"{file}Test", $"{file}Specs", $"{file}Spec"];
+        var classes = testsByClass.Where(tests => names.Contains(tests.Key[(tests.Key.LastIndexOfAny(['.', '+']) + 1)..])).ToArray();
+        var tests = classes.SelectMany(tests => tests).ToArray();
+        if (file is null || tests.Length is 0 or > MaximumFirst)
+            return;
+        guess = tests;
+        log?.Invoke($"Warm first guess: {string.Join(", ", classes.Select(tests => tests.Key))}, named after {file}.");
     }
 
     public async Task<RunResult?> EvaluateAsync(string id, CancellationToken cancellation)
@@ -169,7 +176,10 @@ internal sealed class WarmExecution : IAsyncDisposable
         // The test that joined last is the one that the others passed without.
         var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : recent.FirstOrDefault();
         if (name is null)
+        {
+            log?.Invoke($"Warm first guess dropped. The control with these tests ended as {control.Outcome}.");
             return null;
+        }
         rejected.Add(name);
         killers.Remove(name);
         log?.Invoke($"Warm first tests leave out {name}. The control with these tests ended as {control.Outcome}.");
