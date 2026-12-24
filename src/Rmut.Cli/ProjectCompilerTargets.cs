@@ -10,17 +10,26 @@ namespace Rmut.Cli;
 /// </summary>
 internal sealed class ProjectCompilerTargets : IDisposable
 {
-    // Starting the server again costs about a second, which only a large project is worth.
-    private const int LargeProject = 100;
+    // A restart costs about 0.7 s for every project size, and the memory it frees grows with the project: about 40 MiB
+    // for 50 files of 5 KB, 100 MiB for 150 files and 250 MiB for 400 files. There is no natural limit in between.
+    // This one restarts only when that frees more than about 100 MiB.
+    private const int LargeProject = 150;
 
     private readonly DirectoryInfo directory = Directory.CreateTempSubdirectory("rmut-compiler-");
 
     private string Record => Path.Combine(directory.FullName, "stopped.txt");
 
-    public ProjectCompilerTargets(CompilerServer server, bool stopAfterLargeProjects)
+    private string TestTargetRecord => Path.Combine(directory.FullName, "test-target.txt");
+
+    public ProjectCompilerTargets(CompilerServer server, bool stopAfterLargeProjects, string testProject)
     {
         const string property = "RmutSourceCount";
+        // MSBuild would read these characters as something else than a part of the path.
+        var recordTestTarget = testProject.IndexOfAny([';', '\'', '$', '%', '@']) < 0;
         new XElement("Project", server.Targets(),
+            !recordTestTarget ? null : new XElement("Target", new XAttribute("Name", "RmutRecordTestTarget"), new XAttribute("AfterTargets", "CoreCompile"),
+                new XAttribute("Condition", $"'$(MSBuildProjectFullPath)' == '{testProject}'"),
+                new XElement("WriteLinesToFile", new XAttribute("File", TestTargetRecord), new XAttribute("Lines", "$(TargetPath)"))),
             !stopAfterLargeProjects ? null : new XElement("Target", new XAttribute("Name", "RmutRestartCompiler"), new XAttribute("AfterTargets", "CoreCompile"),
                 new XElement("PropertyGroup", new XElement(property, "@(Compile->Count())")),
                 new XElement("Exec", new XAttribute("Command", server.ShutdownCommand),
@@ -39,6 +48,9 @@ internal sealed class ProjectCompilerTargets : IDisposable
 
     /// <summary>The projects after which the server was stopped.</summary>
     public string[] Projects => File.Exists(Record) ? File.ReadAllLines(Record) : [];
+
+    /// <summary>The test assembly, or null when the build did not name exactly one.</summary>
+    public string? TestTarget => File.Exists(TestTargetRecord) && File.ReadAllLines(TestTargetRecord) is [var target] ? target : null;
 
     public void Dispose() => directory.Delete(recursive: true);
 }

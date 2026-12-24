@@ -345,9 +345,8 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         AssertLogged(log, "Switched compiler replay used.");
-        // The replay supports only Linux. Elsewhere this is a normal build, which uses the default compiler server.
-        if (OperatingSystem.IsLinux())
-            servers.AssertOnlyPrivate();
+        // The replay supports only Linux. Elsewhere Rmut may give up before it needs a server.
+        servers.AssertOnlyPrivate(required: OperatingSystem.IsLinux());
         fixture.AssertInputsUnchanged();
     }
 
@@ -452,10 +451,11 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(warm.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
-        // One baseline run by VSTest, then the warm control and one warm run for each switched mutant.
+        // One baseline run by VSTest. The rest is warm: the control, the killed mutant, the control of the test that killed it,
+        // the survivor with that test and then with the full suite, and the final control.
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
-        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 6), hosts[1..]);
         // The mutant in a constant cannot be switched. It fails to build in its own fresh copy.
         Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed], warm.Mutants.Select(mutant => mutant.Outcome));
         Assert.Equal(warm.Mutants.Take(2).Select(mutant => $"Warm execution {mutant.Id}"),
@@ -497,7 +497,7 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(fresh.Mutants.Select(Identity), split.Mutants.Select(Identity));
         var hosts = File.ReadAllLines(record);
         Assert.NotEqual(WarmHost, hosts[0]);
-        Assert.Equal(Enumerable.Repeat(WarmHost, 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost, 6), hosts[1..]);
         fixture.AssertInputsUnchanged();
     }
 
@@ -603,7 +603,7 @@ public sealed partial class MutationRunnerTests
         var setting = direct ? minimum.ToString("X") : "";
         var hosts = File.ReadAllLines(record);
         Assert.True(hosts[0].EndsWith("|" + setting, StringComparison.Ordinal), hosts[0] + '\n' + string.Join('\n', log));
-        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 3), hosts[1..]);
+        Assert.Equal(Enumerable.Repeat(WarmHost + "|", 6), hosts[1..]);
         Assert.Contains(direct ? $"Baseline thread pool minimum: {minimum}" : "Baseline thread pool minimum unchanged.", log);
         // No process inherits the setting, and only one command line passes it on to a test process.
         Assert.All(processes, line => Assert.StartsWith("|", line));
@@ -980,12 +980,12 @@ public sealed partial class MutationRunnerTests
 
         public CompilerServerLog() => variable = new("RoslynCommandLineLogFile", logs.Directory.FullName);
 
-        public void AssertOnlyPrivate()
+        public void AssertOnlyPrivate(bool required = true)
         {
             var pipes = logs.Directory.EnumerateFiles().SelectMany(file => File.ReadLines(file.FullName))
                 .Where(line => line.Contains("open named pipe '", StringComparison.Ordinal))
                 .Select(line => line.Split('\'')[1]).Distinct().ToArray();
-            Assert.NotEmpty(pipes);
+            Assert.True(!required || pipes.Length != 0);
             Assert.All(pipes, pipe => Assert.StartsWith("rmut-", pipe));
         }
 

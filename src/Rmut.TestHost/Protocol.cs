@@ -27,6 +27,9 @@ public sealed record WarmResult(
     /// The fully qualified name of each test that ran, once per name. Tests that differ only in their data can share a name.
     /// </summary>
     public IReadOnlyList<string> Tests { get; init; } = [];
+
+    /// <summary>The fully qualified name of the first test that failed, when the framework gave one.</summary>
+    public string? FailedTest { get; init; }
 }
 
 /// <param name="Tests">Run only the tests with these fully qualified names. Null runs every test.</param>

@@ -81,13 +81,14 @@ public sealed partial class MutationRunnerTests
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
         Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Contains("Test assembly known from the original build.", log);
         servers.AssertOnlyPrivate();
         fixture.AssertInputsUnchanged();
     }
 
     [Theory]
-    [InlineData(120, true)]
-    [InlineData(20, false)]
+    [InlineData(160, true)]
+    [InlineData(120, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
     {
         using var outside = OutsideTheTestBuild();
@@ -384,6 +385,64 @@ public sealed partial class MutationRunnerTests
         Assert.All(reused.Mutants, mutant => Assert.Contains($"Switched execution {mutant.Id}", log));
     }
 
+    [Fact]
+    public async Task StatementsLiteralsAndRemovedBodiesMatchFreshBuilds()
+    {
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", """
+            public class Validator
+            {
+                private readonly System.Func<string, string> clean;
+                public readonly System.Collections.Generic.List<string> Notes = new();
+                public Validator(string kept)
+                {
+                    clean = x => x;
+                }
+                public string Name => "Validator";
+                public bool IsValid(string value)
+                {
+                    if (value == null)
+                    {
+                        return true;
+                    }
+                    var text = clean(value);
+                    if (text != null && !text.StartsWith(Name))
+                    {
+                        Notes.Add("bad");
+                        return false;
+                    }
+                    return true;
+                }
+                public string Describe()
+                {
+                    return Name;
+                }
+            }
+            public static class Calculator
+            {
+                public static int Tested()
+                {
+                    var validator = new Validator("!");
+                    return validator.IsValid("Validator") && !validator.IsValid("x") && validator.Notes.Contains("bad") ? 5 : 6;
+                }
+            }
+            """);
+        var log = new List<string>();
+        var fresh = await fixture.RunStrykerAsync(switched: false, _ => { });
+        var switched = await fixture.RunStrykerAsync(switched: true, log.Add);
+
+        Assert.Equal(fresh.Mutants.Select(Identity), switched.Mutants.Select(Identity));
+        string[] shared = [.. log.Where(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)).Select(line => line[19..])];
+        var validator = switched.Mutants.Where(mutant => mutant.Line < 32).ToArray();
+        // These blocks contain a mutant that ran.
+        Assert.Equal(3, validator.Count(mutant => mutant.Outcome == Outcome.Ignored));
+        // Every other mutant in the class ran in the shared build.
+        Assert.Equal(validator.Where(mutant => mutant.Outcome != Outcome.Ignored).Select(mutant => mutant.Id).Order(),
+            shared.Intersect(validator.Select(mutant => mutant.Id)).Order());
+        // Nothing calls Describe or passes null.
+        Assert.Equal(["true", "{}"], validator.Where(mutant => mutant.Outcome == Outcome.Survived)
+            .Select(mutant => mutant.Replacement == "{}" ? "{}" : mutant.Original).Order(StringComparer.Ordinal));
+    }
+
     private sealed class Variables : IDisposable
     {
         private readonly (string Name, string? Value)[] previous;
@@ -407,6 +466,10 @@ public sealed partial class MutationRunnerTests
         public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log, bool warm = false) =>
             NativeRunner.RunAsync(options with { Switched = true, ReuseProjectBuild = true, WarmTestHost = warm,
                 UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers },
+                TimeSpan.FromMinutes(2), log, default);
+
+        public Task<RunReport> RunStrykerAsync(bool switched, Action<string> log) =>
+            NativeRunner.RunAsync(options with { Switched = switched, StrykerDiscovery = true, ReuseProjectBuild = switched },
                 TimeSpan.FromMinutes(2), log, default);
 
         public Task<RunReport> RunSeededAsync(DirectoryInfo storage, bool complete, Action<string> log)

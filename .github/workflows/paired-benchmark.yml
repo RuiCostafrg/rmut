@@ -40,7 +40,6 @@ jobs:
       matrix:
         include:
           - { scenario: clean, version: b }
-          - { scenario: edit, version: c }
     env:
       SCENARIO: ${{ matrix.scenario }}
       FIRST_BUILD: ${{ matrix.version }}
@@ -113,20 +112,3 @@ jobs:
             !${{ runner.temp }}/nodatime-evidence/**/work/**
             !${{ runner.temp }}/nodatime-evidence/**/build-artifacts/**
 
-  windows-server:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.404
-      - name: Which compiler server does the build contact on Windows?
-        shell: bash
-        run: |
-          file=tests/Rmut.Cli.Tests/MutationRunnerTests.cs
-          sed -i '/Elsewhere this is a normal/,+1 s/^\( *\)if (OperatingSystem.IsLinux())$/\1if (true)/; s/Assert.NotEmpty(pipes);/Assert.Fail(string.Join("\\n", logs.Directory.EnumerateFiles().SelectMany(file => File.ReadLines(file.FullName)).Where(line => line.Contains("named pipe") || line.Contains("Compilation request") || line.Contains("to create process") || line.Contains("CompilerServer:"))));/' $file
-          git diff
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --filter "FullyQualifiedName~TranslatedResourcesDoNot"
