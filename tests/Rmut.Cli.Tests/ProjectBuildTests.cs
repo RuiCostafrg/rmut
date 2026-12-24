@@ -66,6 +66,26 @@ public sealed partial class MutationRunnerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TranslatedResourcesUseNoOtherCompilerServer(bool skipAnalyzers)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var servers = new CompilerServerLog();
+        using var fixture = new Fixture(TranslationExists + "Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("test/Messages.fr.resx", Translation);
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers, compilerServer: true, log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        servers.AssertOnlyPrivate(expected: true);
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Theory]
     [InlineData(120, true)]
     [InlineData(20, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)

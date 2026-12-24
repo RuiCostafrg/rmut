@@ -420,14 +420,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
         }
 
+        // Our build targets would replace any that the workspace adds through the same hook.
+        var taken = compilerServer.HasSdkCommonTargetsHook() ? "The SDK adds its own build targets."
+            : skipAnalyzers ? null : OriginalBuildGuard.CheckInputs(baselineWorkspace.Root);
+        if (taken is not null)
+        {
+            compilerServer = null;
+            log?.Invoke($"Private project compiler unavailable. {taken}");
+            return await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers);
+        }
+
         RunResult build;
         bool stopped;
-        // The SDK hook that this uses may already be taken. The build without analyzers runs on one node.
-        using var restart = skipAnalyzers && !compilerServer.HasSdkCommonTargetsHook() ? new CompilerRestart(compilerServer) : null;
+        // The build without analyzers runs on one node.
+        using var targets = new ProjectCompilerTargets(compilerServer, stopAfterLargeProjects: skipAnalyzers);
         try
         {
-            build = await BuildRecordingInputsAsync(privateProject, cancellation, compilerServer, skipAnalyzers, restart);
-            foreach (var large in restart?.Projects ?? [])
+            build = await BuildRecordingInputsAsync(privateProject, cancellation, compilerServer, skipAnalyzers, targets);
+            foreach (var large in targets.Projects)
                 log?.Invoke($"Private compiler restarted after {large}.");
         }
         finally
@@ -438,11 +448,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
         if (build.Outcome == Outcome.Passed)
             log?.Invoke("MSBuild private baseline compiler stopped before tests.");
-        if (build.Outcome == Outcome.Passed || skipAnalyzers)
+        // The caller checks the packages of the build without analyzers.
+        if (skipAnalyzers)
+            return build;
+        var problem = build.Outcome == Outcome.Passed
+            ? OriginalBuildGuard.CheckPackages(baselineWorkspace.Root, privateProject) : "The build failed.";
+        if (problem is null)
             return build;
 
         // A failed build may leave partially produced assets and intermediates.
-        log?.Invoke("Private project compiler build failed. Retrying with the normal compiler.");
+        log?.Invoke($"Private project compiler not used. {problem} Building again with the normal compiler.");
         RestoreCleanBaseline(cancellation);
         return await BuildRecordingInputsAsync(privateProject, cancellation);
     }
@@ -467,10 +482,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     /// <summary>Builds the original projects and records how the production project was compiled.</summary>
     private async Task<RunResult> BuildRecordingInputsAsync(string privateProject, CancellationToken cancellation,
-        CompilerServer? server = null, bool skipAnalyzers = false, CompilerRestart? restart = null)
+        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null)
     {
         string[] options = [.. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
-            .. restart is null ? Array.Empty<string>() : [restart.BuildArgument]];
+            .. targets is null ? Array.Empty<string>() : [targets.BuildArgument]];
         // An earlier build in this run may have left its own record.
         File.Delete(compilerInputs + ".result");
         await File.WriteAllTextAsync(compilerInputs, baselineWorkspace.Map(InputPath(project)), cancellation);
