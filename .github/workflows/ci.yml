@@ -144,7 +144,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         env:
-          # The direct baseline accepts only this SDK. A separate directory keeps newer preinstalled ones out.
+          # The direct baseline accepts only audited 10.0.4xx SDKs. A separate directory keeps newer bands out.
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet
         with:
           dotnet-version: 10.0.404

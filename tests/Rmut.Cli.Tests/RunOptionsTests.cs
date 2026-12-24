@@ -46,6 +46,14 @@ public sealed class RunOptionsTests
         Assert.True(options.ExtraBaselineThread);
     }
 
+    [Fact]
+    public void ReadsFileAndFrameworkSelection()
+    {
+        Assert.True(RunOptions.TryParse((Required + " --mutate-file src/A.cs --test-framework net10.0").Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, MutateFile: "src/A.cs", TestFramework: "net10.0"), options);
+        Assert.True(RunOptions.TryParse((Replay + " --mutate-file src/A.cs").Split(' '), out _));
+    }
+
     [Theory]
     [InlineData(Required + " --switched-test-host warm")]
     [InlineData(Replay + " --switched-test-host other")]
@@ -72,6 +80,9 @@ public sealed class RunOptionsTests
     [InlineData(Required + " --switched-restore separate")]
     [InlineData(Required + " --switched-replay-process standalone")]
     [InlineData(Replay + " --switched-restore other")]
+    [InlineData(Replay + " --test-framework net10.0")]
+    [InlineData(Required + " --outcome-cache c --cache-inputs i --test-framework net10.0")]
+    [InlineData(Required + " --test-framework net10.0;Configuration=Release")]
     [InlineData(Replay + " --switched-replay-process other")]
     public void RejectsUnknownIncompleteAndConflictingArguments(string arguments) =>
         Assert.False(RunOptions.TryParse(arguments.Split(' ', StringSplitOptions.RemoveEmptyEntries), out _));
