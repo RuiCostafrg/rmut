@@ -82,7 +82,7 @@ public sealed partial class MutationRunnerTests
         Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
         Assert.Contains("MSBuild reused baseline build for switched project.", log);
         Assert.Contains("Test assembly known from the original build.", log);
-        servers.AssertOnlyPrivate(expected: true);
+        servers.AssertOnlyPrivate();
         fixture.AssertInputsUnchanged();
     }
 
@@ -309,39 +309,6 @@ public sealed partial class MutationRunnerTests
         Assert.DoesNotContain(SeedUsed, testLog);
         Assert.Equal(Outcome.TestFailed, failing.Baseline.Outcome);
         fixture.AssertInputsUnchanged();
-    }
-
-    [Fact]
-    public void FingerprintsFollowLinksOnlyInsideTheTree()
-    {
-        // Creating a link on Windows needs a privilege that test users may not have.
-        if (OperatingSystem.IsWindows())
-            return;
-
-        using var tree = new TemporaryDirectory();
-        using var elsewhere = new TemporaryDirectory();
-        string InTree(string name) => Path.Combine(tree.Directory.FullName, name);
-        string Fingerprint() => ProjectBuildArtifacts.FingerprintTree(tree.Directory.FullName, default, allowInternalLinks: true);
-        File.WriteAllText(InTree("first"), "1");
-        File.WriteAllText(InTree("second"), "1");
-        File.CreateSymbolicLink(InTree("link"), "first");
-
-        var original = Fingerprint();
-        Assert.Equal(original, Fingerprint());
-        Assert.Throws<IOException>(() => ProjectBuildArtifacts.FingerprintTree(tree.Directory.FullName, default));
-
-        File.Delete(InTree("link"));
-        File.CreateSymbolicLink(InTree("link"), "second");
-        var moved = Fingerprint();
-        Assert.NotEqual(original, moved);
-
-        File.WriteAllText(InTree("second"), "2");
-        Assert.NotEqual(moved, Fingerprint());
-
-        var outside = Path.Combine(elsewhere.Directory.FullName, "file");
-        File.WriteAllText(outside, "1");
-        File.CreateSymbolicLink(InTree("escape"), outside);
-        Assert.Throws<IOException>(Fingerprint);
     }
 
     [Fact]

@@ -345,8 +345,9 @@ public sealed partial class MutationRunnerTests
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         AssertLogged(log, "Switched compiler replay used.");
-        // The replay supports only Linux, and elsewhere nothing uses a compiler server.
-        servers.AssertOnlyPrivate(expected: OperatingSystem.IsLinux());
+        // The replay supports only Linux. Elsewhere this is a normal build, which uses the default compiler server.
+        if (OperatingSystem.IsLinux())
+            servers.AssertOnlyPrivate();
         fixture.AssertInputsUnchanged();
     }
 
@@ -980,12 +981,12 @@ public sealed partial class MutationRunnerTests
 
         public CompilerServerLog() => variable = new("RoslynCommandLineLogFile", logs.Directory.FullName);
 
-        public void AssertOnlyPrivate(bool expected)
+        public void AssertOnlyPrivate()
         {
             var pipes = logs.Directory.EnumerateFiles().SelectMany(file => File.ReadLines(file.FullName))
                 .Where(line => line.Contains("open named pipe '", StringComparison.Ordinal))
                 .Select(line => line.Split('\'')[1]).Distinct().ToArray();
-            Assert.Equal(expected, pipes.Length != 0);
+            Assert.NotEmpty(pipes);
             Assert.All(pipes, pipe => Assert.StartsWith("rmut-", pipe));
         }
 
