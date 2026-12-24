@@ -181,7 +181,7 @@ public sealed partial class MutationRunnerTests
                 public static int Tested(int a, int b)
                 {
                     var sum = a + b;
-                    if (sum < 0)
+                    if (int.IsNegative(sum))
                         typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });
                     return sum;
                 }
