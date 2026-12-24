@@ -23,11 +23,10 @@ ok=[m for m in json.load(open(S/'mutants.json')) if m['outcome']!='buildFailed']
 groups=collections.defaultdict(list)
 for m in ok: groups[kind(m)].append(m)
 print('kinds',len(groups)); pick=[]; i=0
-while len(pick)<34:
-    for g in sorted(groups):
-        if i<len(groups[g]) and len(pick)<34: pick.append((g,groups[g][i*7%len(groups[g])] if i else groups[g][0]))
-    i+=1
-pick+=[(('REJECTED',''),m) for m in json.load(open(S/'mutants.json')) if m['outcome']=='buildFailed'][:2]
+# The first run covered the first 34 kinds in alphabetical order. This one takes the kinds it missed, then more of the common ones.
+late=[g for g in sorted(groups)[34:]]; print('late kinds',late)
+for g in late: pick+=[(g,m) for m in groups[g][::max(1,len(groups[g])//4)][:4]]
+pick+=[(('REJECTED',''),m) for m in json.load(open(S/'mutants.json')) if m['outcome']=='buildFailed'][2:]
 good=0; seen=set(); vis=collections.Counter()
 for g,m in pick:
     if m['id'] in seen: continue
