@@ -1,0 +1,115 @@
+using System.Text.RegularExpressions;
+using Xunit;
+
+namespace Rmut.Cli.Tests;
+
+public sealed partial class MutationRunnerTests
+{
+    private const string TwoMethods = """
+        public static class Calculator
+        {
+            public static int Sum(int a, int b, int c) => a + b + c;
+            public static int Difference(int a, int b) => a - b;
+            public static int Unused() => 2 + 2;
+        }
+        """;
+
+    private static Dictionary<string, string> Tests(string source) => new() { ["test/CalculatorTests.cs"] = "using Xunit;\n" + source };
+
+    private static void AssertWarm(List<string> log, int mutants) =>
+        Assert.True(log.Count(line => Regex.IsMatch(line, "^Warm execution [0-9A-Fa-f]{64}$")) == mutants, string.Join('\n', log));
+
+    [Fact]
+    public async Task FullSuiteDecidesWhenTheTestsThatRunFirstCannotReachTheMutant()
+    {
+        // The test that killed the mutants in Sum never calls Difference or Unused, so running it first is a wrong guess there.
+        using var fixture = new Fixture("", TwoMethods, Tests("""
+            public class SumTests { [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4)); }
+            public class DifferenceTests { [Fact] public void Subtracts() => Assert.Equal(1, Calculator.Difference(3, 2)); }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Killed, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        AssertWarm(log, 4);
+        // The second mutant in Sum was the only good guess.
+        Assert.Equal([$"Warm first tests killed {warm.Mutants[1].Id}."],
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+        Assert.Single(log, line => line.StartsWith("Warm final control: ", StringComparison.Ordinal));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task TestThatNeedsTheOthersNeverRunsFirst()
+    {
+        // By itself this test always fails, so its failure would say nothing about a mutant.
+        using var fixture = new Fixture("", TwoMethods, Tests("""
+            public static class Shared { public static volatile bool Ready; }
+            public class OtherTests { [Fact] public void Prepares() => Shared.Ready = true; }
+            public class SumTests
+            {
+                [Fact]
+                public void AddsAfterTheOther()
+                {
+                    Assert.True(System.Threading.SpinWait.SpinUntil(() => Shared.Ready, 5000));
+                    Assert.Equal(7, Calculator.Sum(1, 2, 4));
+                }
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Survived, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        AssertWarm(log, 4);
+        Assert.Equal(["Warm first tests leave out SumTests.AddsAfterTheOther. The control with these tests ended as Failed."],
+            log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task LeakedRuntimeStateStartsOverWithoutTheWarmHost()
+    {
+        // Only a mutant sets the switch. .NET keeps it, and the scan for unsafe calls cannot see it through reflection.
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int Tested(int a, int b)
+                {
+                    var sum = a + b;
+                    if (sum < 0)
+                        typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });
+                    return sum;
+                }
+                public static int Unused() => 2 + 2;
+            }
+            """, Tests("""
+            public class SumTests
+            {
+                [Fact] public void Adds() => Assert.Equal(5, Calculator.Tested(2, 3));
+                [Fact] public void StartsClean() => Assert.False(System.AppContext.TryGetSwitch("Calculator.Leak", out _));
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal(Outcome.Survived, fresh.Mutants[^1].Outcome);
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.True(log.Any(line => line.StartsWith("Warm final control failed. ", StringComparison.Ordinal)), string.Join('\n', log));
+        Assert.Single(log, "Starting over without the warm test host.");
+        fixture.AssertInputsUnchanged();
+    }
+
+    private sealed partial class Fixture
+    {
+        public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with
+        {
+            Switched = true,
+            SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
+            WarmTestHost = true
+        }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
+    }
+}

@@ -110,12 +110,13 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         private int passed;
         private int failed;
         private string? failure;
+        private string? failedTest;
         private string? error;
         private string? warning;
 
         public bool EnableShutdownAfterTestRun { get; set; }
 
-        public WarmResult Result() => Summary() with { Tests = [.. tests] };
+        public WarmResult Result() => Summary() with { Tests = [.. tests], FailedTest = failedTest };
 
         private WarmResult Summary() => (error, failed, passed) switch
         {
@@ -139,6 +140,7 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
                 else if (result.Outcome == TestOutcome.Failed)
                 {
                     failed++;
+                    failedTest ??= result.TestCase.FullyQualifiedName;
                     failure ??= $"{result.TestCase.FullyQualifiedName}: {result.ErrorMessage}";
                 }
                 else if (result.Outcome != TestOutcome.Skipped)
@@ -218,33 +220,36 @@ internal sealed class NUnitRunner(Assembly framework, string testAssembly) : ITe
         var message = type.GetProperty("Message")!.GetValue(result) as string;
         var tests = new HashSet<string>();
         string? failure = null;
-        CollectTests(result, tests, ref failure);
+        string? failedTest = null;
+        CollectTests(result, tests, ref failure, ref failedTest);
         message = failure ?? message;
         // A test with a name of its own does not match its method. Build every test from now on.
         if (narrowed && run.Tests!.Except(tests).Any())
             canNarrow = false;
         return (status, failed, passed) switch
         {
-            ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message) { Tests = [.. tests] },
+            ("Failed", > 0, _) => new WarmResult(WarmOutcome.Failed, passed, failed, message) { Tests = [.. tests], FailedTest = failedTest },
             (not "Failed", 0, > 0) => new WarmResult(WarmOutcome.Passed, passed) { Tests = [.. tests] },
             _ => new WarmResult(WarmOutcome.Unknown, passed, failed, message ?? $"NUnit ended as {status}.")
         };
     }
 
-    private void CollectTests(object result, HashSet<string> tests, ref string? failure)
+    private void CollectTests(object result, HashSet<string> tests, ref string? failure, ref string? failedTest)
     {
         var type = Get("Interfaces.ITestResult");
         var children = ((IEnumerable)type.GetProperty("Children")!.GetValue(result)!).Cast<object>().ToArray();
         foreach (var child in children)
-            CollectTests(child, tests, ref failure);
+            CollectTests(child, tests, ref failure, ref failedTest);
         var testType = Get("Interfaces.ITest");
         var test = type.GetProperty("Test")!.GetValue(result)!;
         if ((bool)testType.GetProperty("IsSuite")!.GetValue(test)! || Status(result) is "Skipped" or "Inconclusive")
             return;
         var name = (string)testType.GetProperty("FullName")!.GetValue(test)!;
         tests.Add(name);
-        if (Status(result) == "Failed")
-            failure ??= $"{name}: {type.GetProperty("Message")!.GetValue(result)}";
+        if (Status(result) != "Failed")
+            return;
+        failedTest ??= name;
+        failure ??= $"{name}: {type.GetProperty("Message")!.GetValue(result)}";
     }
 
     private string Status(object result)
