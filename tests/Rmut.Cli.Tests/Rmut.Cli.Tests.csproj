@@ -13,5 +13,7 @@
     <PackageReference Include="xunit.runner.visualstudio" Version="4.0.2" PrivateAssets="all" />
     <ProjectReference Include="../../src/Rmut.Cli/Rmut.Cli.csproj" />
     <ProjectReference Include="../../src/Rmut.Engine/Rmut.Engine.csproj" />
+    <!-- Build this fixture without loading it here. -->
+    <ProjectReference Include="../../fixtures/WarmHost/XunitStopTests/XunitStopTests.csproj" ReferenceOutputAssembly="false" />
   </ItemGroup>
 </Project>
