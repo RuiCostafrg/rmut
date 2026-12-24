@@ -1,0 +1,138 @@
+using System.IO.Compression;
+using System.Text.RegularExpressions;
+
+namespace Rmut.Cli;
+
+/// <summary>
+/// Decides whether replacing the compiler's output gives the same files as a complete build. Every build step has to be
+/// known, because an unknown one could change the assembly afterwards or use it for something else.
+/// </summary>
+internal static partial class InMemoryBuildGuard
+{
+    // The steps of an ordinary library and test project. None of them reads the content of the production assembly,
+    // except the ones that copy it, and those copies are found by their content.
+    private static readonly HashSet<string> KnownTasks = new(StringComparer.Ordinal)
+    {
+        "AllowEmptyTelemetry", "ApplyImplicitVersions", "AssignCulture", "AssignProjectConfiguration", "AssignTargetPath",
+        "CallTarget", "CheckForDuplicateFrameworkReferences", "CheckForDuplicateItems", "CheckForDuplicateNuGetItemsTask",
+        "CheckForImplicitPackageReferenceOverrides", "CheckForUnsupportedWinMDReferences",
+        "CheckIfPackageReferenceShouldBeFrameworkReference", "CombineTargetFrameworkInfoProperties", "CombineXmlElements",
+        "ConvertToAbsolutePath", "Copy", "CopyRefAssembly", "CreateAppHost", "Csc", "Delete",
+        "FindAppConfigFile", "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
+        "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask", "GetFrameworkPath",
+        "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask", "GetProjectReferencesFromAssetsFileTask",
+        "GetProjectTargetFrameworksTask", "GetReferenceNearestTargetFrameworkTask", "GetRestoreDotnetCliToolsTask",
+        "GetRestoreFrameworkReferencesTask", "GetRestoreNuGetAuditSuppressionsTask", "GetRestorePackageDownloadsTask",
+        "GetRestorePackageReferencesTask", "GetRestoreProjectReferencesTask", "GetRestoreProjectStyleTask",
+        "GetRestorePrunePackageReferencesTask", "GetRestoreSettingsTask", "Hash", "JoinItems", "MakeDir", "Message",
+        "MSBuild", "NETSdkInformation", "NuGetMessageTask", "PackTask", "ProcessFrameworkReferences", "ReadLinesFromFile",
+        "RemoveDuplicates", "ResolveAppHosts", "ResolveAssemblyReference", "ResolveFrameworkReferences",
+        "ResolvePackageAssets", "ResolvePackageFileConflicts", "ResolveTargetingPackAssets", "RestoreTask",
+        "SetRidAgnosticValueForProjects", "ShowPreviewMessage", "Touch", "ValidateExecutableReferences",
+        "WarnForInvalidProjectsTask", "WriteCodeFragment", "WriteLinesToFile"
+    };
+
+    // Two packages of ordinary test projects bring steps of their own. They list files and never open an assembly.
+    private static readonly string[] KnownPackageFiles = ["coverlet.collector.targets", "Microsoft.CodeCoverage.targets"];
+    private static readonly string[] PackageTasks = ["MSBuild", "WriteLinesToFile"];
+
+    // A property can read any file while MSBuild loads the project, and no step shows that.
+    [GeneratedRegex(@"\[\s*(System\.IO\.(File|StreamReader)|MSBuild\s*\]\s*::\s*GetFileHash)", RegexOptions.IgnoreCase)]
+    private static partial Regex FileFunction();
+
+    [GeneratedRegex(@"\[\s*System\.IO\.File\s*\]\s*::\s*Exists\b", RegexOptions.IgnoreCase)]
+    private static partial Regex ExistenceCheck();
+
+    /// <summary>Returns the reason why this build keeps every mutant on the normal build, or null.</summary>
+    public static string? CheckSteps(BuildRecord record, string root)
+    {
+        if (record.Production.Length != 1)
+            return $"The build compiled the project {record.Production.Length} times. Several target frameworks are not supported.";
+        foreach (var step in record.Steps)
+        {
+            var file = Path.GetFullPath(step.File);
+            var known = Workspace.Contains(record.Sdk, file) ? KnownTasks.Contains(step.Task)
+                : !Workspace.Contains(root, file) && KnownPackageFiles.Contains(Path.GetFileName(file)) &&
+                  PackageTasks.Contains(step.Task);
+            if (!known)
+                return $"The build runs the step {step.Task} of {Path.GetFileName(file)}.";
+        }
+        foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(OriginalBuildGuard.IsBuildFile))
+        {
+            if (FileFunction().IsMatch(ExistenceCheck().Replace(File.ReadAllText(file), "")))
+                return $"{Path.GetFileName(file)} reads a file while MSBuild loads the project.";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Finds every file that holds exactly the given content. A file with the same name but other content means that a
+    /// step changed the compiler's output, and gives a reason instead.
+    /// </summary>
+    public static string? FindCopies(string root, string original, string? reference, out string[] copies)
+    {
+        var name = Path.GetFileName(original);
+        var content = File.ReadAllBytes(original);
+        var allowed = reference is null ? null : File.ReadAllBytes(reference);
+        var found = new List<string>();
+        copies = [];
+        foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories))
+        {
+            var same = file.Length == content.Length && File.ReadAllBytes(file.FullName).AsSpan().SequenceEqual(content);
+            if (same)
+                found.Add(file.FullName);
+            else if (file.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
+                (allowed is null || !File.ReadAllBytes(file.FullName).AsSpan().SequenceEqual(allowed)))
+                return $"{Path.GetRelativePath(root, file.FullName)} is not the file that the compiler wrote.";
+        }
+        copies = [.. found];
+        return null;
+    }
+
+    /// <summary>The NuGet packages that the build made from the original files.</summary>
+    public static string[] FindPackages(string root, params string[] originals)
+    {
+        var contents = originals.Select(File.ReadAllBytes).ToArray();
+        return [.. Directory.EnumerateFiles(root, "*.*nupkg", SearchOption.AllDirectories).Where(package =>
+        {
+            using var archive = ZipFile.OpenRead(package);
+            return archive.Entries.Any(entry => contents.Any(content => Holds(entry, content)));
+        })];
+    }
+
+    /// <summary>Puts the mutant's files into a package that holds the original ones.</summary>
+    public static void ReplaceInPackage(string package, IReadOnlyCollection<(byte[] Original, byte[] Mutant)> files)
+    {
+        using var archive = ZipFile.Open(package, ZipArchiveMode.Update);
+        foreach (var entry in archive.Entries.ToArray())
+        {
+            var mutant = files.FirstOrDefault(file => Holds(entry, file.Original)).Mutant;
+            if (mutant is null)
+                continue;
+            using var stream = entry.Open();
+            stream.SetLength(0);
+            stream.Write(mutant);
+        }
+    }
+
+    private static bool Holds(ZipArchiveEntry entry, byte[] content)
+    {
+        if (entry.Length != content.Length)
+            return false;
+        using var stream = entry.Open();
+        var actual = new byte[content.Length];
+        stream.ReadExactly(actual);
+        return actual.AsSpan().SequenceEqual(content);
+    }
+
+    /// <summary>True when a compile other than the project's own also reads this source file.</summary>
+    public static bool IsSharedSource(BuildRecord record, string source) => record.Others.Any(compile =>
+        compile.Arguments.Any(argument =>
+        {
+            // Such as /resource:path,name for an embedded copy.
+            var option = argument.StartsWith('/') && argument.IndexOf(':') is > 0 and var colon ? argument[(colon + 1)..] : argument;
+            return new[] { argument, option, option.Split(',')[0] }.Any(path =>
+                Path.GetFullPath(path.Trim('"'), Path.GetDirectoryName(compile.Project)!)
+                    .Equals(source, StringComparison.OrdinalIgnoreCase));
+        }));
+}

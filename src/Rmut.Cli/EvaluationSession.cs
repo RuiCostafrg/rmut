@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
+using Rmut.Compiler;
 
 namespace Rmut.Cli;
 
@@ -37,6 +38,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
+    private readonly bool buildMutantsInMemory;
+    private BuildRecord? buildRecord;
+    private string? productionReference;
+    private InMemoryBuild? inMemoryBuild;
+    private bool inMemoryBuildDecided;
     private string? productionOutput;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -124,6 +130,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             execution += ":original-without-analyzers";
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
+        buildMutantsInMemory = options.BuildMutantsInMemory;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null || options.ProjectArtifacts is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -299,7 +306,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (build.Outcome != Outcome.Passed)
             return build;
 
-        if (reuseProjectBuild)
+        if (reuseProjectBuild || buildMutantsInMemory)
         {
             try
             {
@@ -664,6 +671,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     [], null, false);
         }
         productionOutput = compiler?.Output;
+        productionReference = compiler?.Reference;
         if (result.Outcome == Outcome.Passed && cache is not null && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
@@ -730,9 +738,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery);
     }
 
-    public async Task<RunResult> EvaluateMutantAsync(int index, string mutatedSource, CancellationToken cancellation)
+    public async Task<RunResult> EvaluateMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
     {
         cancellation.ThrowIfCancellationRequested();
+        if (buildMutantsInMemory && await EvaluateInMemoryAsync(id, originals[index], mutatedSource, cancellation) is { } result)
+            return result;
         try
         {
             using var workspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
@@ -742,6 +752,64 @@ internal sealed class EvaluationSession : IAsyncDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
             return new RunResult(Outcome.RunnerError, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Compiles the mutant in memory and runs the tests in a copy of the original build. Returns null when a normal
+    /// build has to decide.
+    /// </summary>
+    private async Task<RunResult?> EvaluateInMemoryAsync(string id, string source, string mutatedSource, CancellationToken cancellation)
+    {
+        if (projectBuildSnapshot is not { } snapshot || (inMemoryBuildDecided && inMemoryBuild is null))
+            return null;
+        try
+        {
+            // The path stays the one of the original build, because compiled code can contain it.
+            baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
+            if (!inMemoryBuildDecided)
+            {
+                inMemoryBuildDecided = true;
+                var started = Stopwatch.GetTimestamp();
+                var refusal = "The original build did not record one compile of the production project.";
+                if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
+                    (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
+                        productionOutput ?? "", productionReference, timeout, cancellation);
+                log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
+                    $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            }
+            if (inMemoryBuild is not { } build)
+                return null;
+
+            var privateSource = baselineWorkspace.Map(source);
+            await File.WriteAllTextAsync(privateSource, mutatedSource, cancellation);
+            var reply = await build.BuildAsync(privateSource, baselineWorkspace, cancellation);
+            if (reply.Status == CompileStatus.Unsupported)
+            {
+                log?.Invoke($"In-memory build not used for {id}. {reply.Detail}");
+                return null;
+            }
+
+            var result = reply.Status == CompileStatus.Rejected ? new RunResult(Outcome.BuildFailed, reply.Detail)
+                : await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+            if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed)
+            {
+                log?.Invoke($"In-memory build {id}");
+                return result;
+            }
+            log?.Invoke($"In-memory build repeated for {id}. The tests ended as {result.Outcome}.");
+            return null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            log?.Invoke($"In-memory build stopped. {ex.Message}");
+            inMemoryBuildDecided = true;
+            if (inMemoryBuild is { } failed)
+            {
+                inMemoryBuild = null;
+                await failed.DisposeAsync();
+            }
+            return null;
         }
     }
 
@@ -1020,6 +1088,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var switched = switchedWorkspace;
         if (warm is not null)
             await warm.DisposeAsync();
+        if (inMemoryBuild is not null)
+            await inMemoryBuild.DisposeAsync();
         try
         {
             await CompleteCacheValidationAsync();
@@ -1036,22 +1106,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions, string? Output);
+    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions, string? Output, string? Reference);
 
     // Returns null when the baseline build did not record exactly one production compile.
     private async Task<ProductionCompile?> ReadCompilerInputsAsync(string project, CancellationToken cancellation)
     {
-        CompilerInputs[]? compilations;
+        buildRecord = null;
         try
         {
             using var stream = File.OpenRead(compilerInputs + ".result");
-            compilations = await JsonSerializer.DeserializeAsync<CompilerInputs[]>(stream, cancellationToken: cancellation);
+            buildRecord = await JsonSerializer.DeserializeAsync<BuildRecord>(stream, cancellationToken: cancellation);
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return null;
         }
-        if (compilations is not [{ Arguments.Length: > 0 } inputs])
+        if (buildRecord?.Production is not [{ Arguments.Length: > 0 } inputs])
             return null;
 
         var directory = Path.GetDirectoryName(project)!;
@@ -1065,7 +1135,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             .Order(StringComparer.Ordinal)
             .ToArray();
         var output = compiler.OutputFileName is { } file ? Path.Combine(compiler.OutputDirectory, file) : null;
-        return new ProductionCompile(sources, compiler.ParseOptions, output);
+        return new ProductionCompile(sources, compiler.ParseOptions, output, compiler.OutputRefFilePath);
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(

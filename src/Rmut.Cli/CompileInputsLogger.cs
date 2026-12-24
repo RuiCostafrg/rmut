@@ -3,7 +3,13 @@ using Microsoft.Build.Framework;
 
 namespace Rmut.Cli;
 
-internal sealed record CompilerInputs(string[] Arguments, string[] GeneratedSources);
+internal sealed record CompilerInputs(string Project, string[] Arguments, string[] GeneratedSources);
+
+/// <summary>A kind of task that ran, and the file that asks for it.</summary>
+internal sealed record BuildStep(string Task, string File);
+
+/// <param name="Sdk">The directory of the SDK that ran the build.</param>
+internal sealed record BuildRecord(string Sdk, CompilerInputs[] Production, CompilerInputs[] Others, BuildStep[] Steps);
 
 // Runs inside the SDK's MSBuild process during the baseline build.
 public sealed class CompileInputsLogger : ILogger
@@ -12,19 +18,20 @@ public sealed class CompileInputsLogger : ILogger
     public string? Parameters { get; set; }
 
     private readonly Dictionary<BuildEventContext, Capture> compilations = [];
+    private readonly HashSet<BuildStep> steps = [];
     private string request = "";
+    private string production = "";
 
     public void Initialize(IEventSource eventSource)
     {
         request = Parameters ?? throw new LoggerException("A compile input capture path is required.");
-        var project = File.ReadAllText(request);
+        production = File.ReadAllText(request);
         ((IEventSource3)eventSource).IncludeTaskInputs();
         eventSource.TaskStarted += (_, task) =>
         {
-            if (task.TaskName == "Csc" && task.BuildEventContext is { } context &&
-                string.Equals(task.ProjectFile, project,
-                    OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
-                compilations.Add(context, new Capture());
+            steps.Add(new BuildStep(task.TaskName, task.TaskFile));
+            if (task.TaskName == "Csc" && task.BuildEventContext is { } context)
+                compilations.Add(context, new Capture { Project = task.ProjectFile });
         };
         eventSource.MessageRaised += (_, message) =>
         {
@@ -44,12 +51,23 @@ public sealed class CompileInputsLogger : ILogger
     }
 
     // `dotnet build --framework` restores in a separate process, which loads this logger too.
-    // Keep the request intact for the build that follows.
-    public void Shutdown() => File.WriteAllText(request + ".result", JsonSerializer.Serialize(compilations.Values
-        .Select(capture => new CompilerInputs(capture.Arguments, capture.GeneratedSources))));
+    // Keep the request intact for the build that follows, and keep the steps of the restore.
+    public void Shutdown()
+    {
+        var result = request + ".result";
+        if (File.Exists(result) && JsonSerializer.Deserialize<BuildRecord>(File.ReadAllText(result)) is { } restore)
+            steps.UnionWith(restore.Steps);
+        var compiles = compilations.Values
+            .Select(capture => new CompilerInputs(capture.Project, capture.Arguments, capture.GeneratedSources))
+            .ToLookup(compile => string.Equals(compile.Project, production,
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal));
+        File.WriteAllText(result, JsonSerializer.Serialize(new BuildRecord(AppContext.BaseDirectory,
+            [.. compiles[true]], [.. compiles[false]], [.. steps])));
+    }
 
     private sealed class Capture
     {
+        public string Project { get; init; } = "";
         public string[] Arguments { get; set; } = [];
         public string[] GeneratedSources { get; set; } = [];
     }

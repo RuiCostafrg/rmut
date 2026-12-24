@@ -1,0 +1,243 @@
+using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Xunit;
+
+namespace Rmut.Cli.Tests;
+
+// Every comparison here is with a normal build of the same mutant.
+public sealed partial class MutationRunnerTests
+{
+    private const string Unavailable = "In-memory build unavailable. ";
+    private const string NotUsed = "In-memory build not used for ";
+
+    [Fact]
+    public async Task MutantsBuiltInMemoryMatchNormalBuilds()
+    {
+        using var outside = OutsideTheTestBuild();
+        // The compiler copies public constants and default values into the test assembly.
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Tested());
+            Assert.Equal(7, Calculator.Limit);
+            Assert.Equal(9, Calculator.Echo());
+            Assert.Equal(0, Calculator.Depth(3));
+            const uint positive = Calculator.Margin - 2;
+            Assert.Equal(6u, positive);
+            """, """
+            public static partial class Calculator
+            {
+                public static int Tested() => 3 + 2;
+                public static int Untested() => 3 + 2;
+                public const int Limit = 4 + 3;
+                public static int Echo(int value = 6 + 3) => value;
+                public const int Margin = 4 + 4;
+                public static int Depth(int value) => value is 0 ? 0 : Depth(value - 1);
+                private const int Invalid = 3 * 0;
+                public static bool Small(byte value) => value is < 2 + 100;
+                public static int Start = 3 + 3;
+                [System.Text.RegularExpressions.GeneratedRegex("a+")]
+                private static partial System.Text.RegularExpressions.Regex Pattern();
+            }
+            """);
+        fixture.Replace("prod/Calculator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS9335;CS8794;CS8518;CS8519;CS0652</WarningsAsErrors></PropertyGroup></Project>
+            """);
+        // This rule finds only the mutant that starts the field with zero.
+        fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1805.severity = error\n");
+        var log = new List<string>();
+
+        var normal = await fixture.RunNativeAsync();
+        var report = await fixture.RunInMemoryAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        string Reason(string original, int line) => Assert.Single(log, entry =>
+            entry.Contains(report.Mutants.Single(mutant => mutant.Line == line && mutant.Original == original).Id, StringComparison.Ordinal));
+        Assert.StartsWith("In-memory build ", Reason("3 + 2", 3), StringComparison.Ordinal);
+        Assert.StartsWith("In-memory build ", Reason("3 + 2", 4), StringComparison.Ordinal);
+        foreach (var (original, line) in new[] { ("4 + 3", 5), ("6 + 3", 6), ("4 + 4", 7) })
+            Assert.Contains("The mutant changes the reference assembly.", Reason(original, line), StringComparison.Ordinal);
+        Assert.Contains("In-memory build repeated for ", Reason("value - 1", 8), StringComparison.Ordinal);
+        Assert.Contains("CA1805", Reason("3 + 3", 11), StringComparison.Ordinal);
+        fixture.AssertInputsUnchanged();
+    }
+
+    public static TheoryData<string, string, string, string> UnsupportedProjects => new()
+    {
+        { "prod/note.txt", "text", "<ItemGroup><EmbeddedResource Include=\"note.txt\" /></ItemGroup>", "The compiler option /resource is not supported." },
+        { "prod/key.snk", "", "<PropertyGroup><SignAssembly>true</SignAssembly><AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile></PropertyGroup>",
+            "The compiler option /keyfile is not supported." },
+        { "generator/Generator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" /></ItemGroup></Project>
+            """, "<ItemGroup><ProjectReference Include=\"../generator/Generator.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" /></ItemGroup>",
+            "The project uses the source generator Generator.dll." },
+        { "prod/note.txt", "text", "<Target Name=\"Weave\" AfterTargets=\"CoreCompile\"><Touch Files=\"@(IntermediateAssembly)\" /></Target>",
+            "The build runs the step Touch of Calculator.csproj." },
+        // Nothing but its name shows that this file has to do with the project.
+        { "other/Other.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><AssemblyName>Calculator</AssemblyName></PropertyGroup></Project>",
+            "<ItemGroup><ProjectReference Include=\"../other/Other.csproj\" ReferenceOutputAssembly=\"false\" /></ItemGroup>",
+            "is not the file that the compiler wrote." }
+    };
+
+    [Theory]
+    [MemberData(nameof(UnsupportedProjects))]
+    public async Task UnsupportedProjectsKeepTheNormalBuild(string file, string content, string project, string reason)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Add(file, content);
+        fixture.Replace("prod/Calculator.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\">{project}</Project>");
+        if (file.EndsWith(".snk", StringComparison.Ordinal))
+        {
+            using var key = new RSACryptoServiceProvider(1024);
+            fixture.WriteBytes(file, key.ExportCspBlob(includePrivateParameters: true));
+        }
+        if (file.StartsWith("generator/", StringComparison.Ordinal))
+            fixture.Add("generator/Generator.cs", """
+                using Microsoft.CodeAnalysis;
+                [Generator(LanguageNames.CSharp)]
+                public sealed class Generator : IIncrementalGenerator
+                {
+                    public void Initialize(IncrementalGeneratorInitializationContext context) { }
+                }
+                """);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.Equal(Outcome.Killed, Assert.Single(report.Mutants).Outcome);
+        Assert.EndsWith(reason, Assert.Single(log, line => line.StartsWith(Unavailable, StringComparison.Ordinal)), StringComparison.Ordinal);
+        Assert.DoesNotContain(log, line => line.StartsWith("In-memory build ready", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SourcesThatTheBuildUsesTwiceKeepTheNormalBuild()
+    {
+        using var outside = OutsideTheTestBuild();
+        // The mutant changes the file next to the tests too, and only that kills it.
+        using var fixture = new Fixture("Assert.Contains(\"3 + 2\", System.IO.File.ReadAllText(System.IO.Path.Combine(System.AppContext.BaseDirectory, \"copy.txt\")));",
+            "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("</ItemGroup>",
+            "<Content Include=\"../prod/Calculator.cs\" Link=\"copy.txt\" CopyToOutputDirectory=\"Always\" /></ItemGroup>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add);
+
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        Assert.Contains($"{NotUsed}{mutant.Id}. The build holds a copy of this file.", log);
+    }
+
+    [Fact]
+    public async Task ProjectsThatCannotBeReproducedAreRefused()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
+        using var workspace = await fixture.BuildAsync();
+        var record = JsonSerializer.Deserialize<BuildRecord>(await File.ReadAllTextAsync(Path.Combine(workspace.Root, "record.result")))!;
+        var compile = Assert.Single(record.Production);
+        var output = Path.Combine(workspace.Root, "prod", "obj", "Debug", "net10.0");
+        async Task<string?> StartAsync(BuildRecord changed)
+        {
+            using var original = new Workspace(workspace.Root, default, includeBuildOutputs: true);
+            var (build, refusal) = await InMemoryBuild.TryStartAsync(changed, original, workspace, Path.Combine(output, "Calculator.dll"),
+                Path.Combine(output, "refint", "Calculator.dll"), TimeSpan.FromMinutes(1), default);
+            if (build is not null)
+                await build.DisposeAsync();
+            return refusal;
+        }
+
+        Assert.Null(await StartAsync(record));
+        // A second target framework is a second compile of the project.
+        Assert.Contains("compiled the project 2 times", await StartAsync(record with { Production = [compile, compile] }), StringComparison.Ordinal);
+        Assert.Contains("step Exec", await StartAsync(record with { Steps = [.. record.Steps, record.Steps[0] with { Task = "Exec" }] }), StringComparison.Ordinal);
+        foreach (var (option, reason) in new[]
+        {
+            ("/target:exe", "not a library"), ("/deterministic-", "not deterministic"), ("/debug:embedded", "symbol file"),
+            ("/embed", "/embed"), ("/unknown:1", "/unknown"), ("/optimize+", "differs")
+        })
+            Assert.Contains(reason, await StartAsync(record with { Production = [compile with { Arguments = [.. compile.Arguments, option] }] }), StringComparison.Ordinal);
+
+        // The runtime ignores bytes after the end of an assembly, so a step could add them and every test would still pass.
+        foreach (var assembly in Directory.GetFiles(workspace.Root, "Calculator.dll", SearchOption.AllDirectories)
+            .Where(path => !path.Contains("ref", StringComparison.Ordinal)))
+            await File.AppendAllTextAsync(assembly, "changed");
+        Assert.Contains("assembly compiled in memory differs", await StartAsync(record), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("<Project><PropertyGroup><A>$([System.IO.File]::Exists('a.txt'))</A></PropertyGroup></Project>", true)]
+    [InlineData("<Project><PropertyGroup><A>$([System.IO.File]::ReadAllText('prod/Calculator.cs'))</A></PropertyGroup></Project>", false)]
+    [InlineData("<Project><PropertyGroup><A>$([MSBuild]::GetFileHash('prod/Calculator.cs'))</A></PropertyGroup></Project>", false)]
+    public void ProjectsThatReadFilesWhileLoadingAreRefused(string content, bool accepted)
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        File.WriteAllText(Path.Combine(root, "Directory.Build.props"), content);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], []);
+
+        Assert.Equal(accepted, InMemoryBuildGuard.CheckSteps(record, root) is null);
+    }
+
+    [Theory]
+    [InlineData("../prod/Calculator.cs", true)]
+    [InlineData("/resource:../prod/Calculator.cs,Copy", true)]
+    [InlineData("/additionalfile:../prod/Calculator.cs", true)]
+    [InlineData("/reference:../prod/Calculator.dll", false)]
+    public void SourcesOfAnotherCompileAreFound(string argument, bool shared)
+    {
+        var root = Path.GetTempPath();
+        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], []);
+
+        Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
+    }
+
+    [Fact]
+    public void PackagesReceiveTheMutant()
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        byte[] original = [1, 2, 3, 4], mutant = [5, 6];
+        var assembly = Path.Combine(root, "a.dll");
+        File.WriteAllBytes(assembly, original);
+        var package = Path.Combine(root, "a.1.0.0.nupkg");
+        using (var archive = ZipFile.Open(package, ZipArchiveMode.Create))
+        {
+            foreach (var (name, content) in new[] { ("lib/a.dll", original), ("a.nuspec", "text"u8.ToArray()) })
+            {
+                using var stream = archive.CreateEntry(name).Open();
+                stream.Write(content);
+            }
+        }
+
+        Assert.Equal([package], InMemoryBuildGuard.FindPackages(root, assembly));
+        InMemoryBuildGuard.ReplaceInPackage(package, [(original, mutant)]);
+
+        using var changed = ZipFile.OpenRead(package);
+        Assert.Equal([2, 4], changed.Entries.Select(entry => entry.Length));
+        Assert.Empty(InMemoryBuildGuard.FindPackages(root, assembly));
+    }
+
+    private sealed partial class Fixture
+    {
+        public Task<RunReport> RunInMemoryAsync(Action<string> log) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true }, TimeSpan.FromMinutes(2), log, default);
+
+        public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);
+
+        /// <summary>Builds a copy of the projects, and records the build in the copy.</summary>
+        public async Task<Workspace> BuildAsync()
+        {
+            var workspace = new Workspace(root.FullName, default);
+            var request = Path.Combine(workspace.Root, "record");
+            await File.WriteAllTextAsync(request, workspace.Map(options.Project));
+            var build = await DotnetProcess.RunAsync(workspace.Root, TimeSpan.FromMinutes(2), default, "build", workspace.Map(options.TestProject),
+                "--disable-build-servers", "-property:ProvideCommandLineArgs=true", "-verbosity:diagnostic", "-consoleloggerparameters:Verbosity=minimal",
+                $"-logger:Rmut.Cli.{nameof(CompileInputsLogger)},{typeof(CompileInputsLogger).Assembly.Location};{request}");
+            Assert.True(build.ExitCode == 0, build.Diagnostics);
+            return workspace;
+        }
+    }
+}
