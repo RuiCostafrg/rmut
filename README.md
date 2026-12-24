@@ -44,8 +44,16 @@ unary, update and bitwise operators, plus conditional forcing, LINQ member
 substitutions and initializer removal. The default `--discovery binary` selects
 the binary operator inventory, including both Stryker relational alternatives
 for each of `<`, `<=`, `>` and `>=`. Runs on older versions with one
-alternative per comparison can report fewer mutants. New non-switchable edits run in
-fresh mode, including when switched execution is requested. See the
+alternative per comparison can report fewer mutants.
+
+Like Stryker.NET, this profile reports the removal of a block as `ignored` when a mutant inside that
+block was tested. An ignored mutant does not change the exit code. If a method must return a value, Rmut
+removes its body by returning `default`, so that the mutant compiles.
+
+Switched execution also covers these edits of the profile: a removed constructor body, a removed
+body that returns `default`, a removed call statement, string literals in such a call or in a
+`string` property, a returned `true` or `false`, and the negations in a supported condition. The other
+edits run in fresh mode, including when switched execution is requested. See the
 [SmartEnum comparison](benchmarks/STRYKER-5.1.0.md#smartenum-discovery) for
 the remaining inventory and outcome gaps.
 
@@ -70,7 +78,7 @@ instead of starting a process for each. Every mutant loads its own copy of your 
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
 timed out, Rmut runs that mutant in a new process and says so in the log. The tests that
-killed the last mutants run first. If none of them fails, the full suite decides, so this order only saves time. After the
+killed the last mutants run first, with the other tests of their classes. If none of them fails, the full suite decides, so this order only saves time. After the
 last mutant, Rmut runs the unchanged tests once more in that process. If they do not pass, it starts over without the warm host. State that .NET itself
 keeps, and files outside the workspace copy, can still pass from one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps).

@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace Rmut.Cli;
 
 internal sealed class ProjectBuildArtifacts(string directory, string manifest, string editedSource, string configuration,
-    FileStream lease) : IDisposable
+    FileStream lease, Action<string>? log) : IDisposable
 {
     private sealed record Manifest(bool Complete, string[] ExternalInputs);
     private sealed record Entry(string Inputs, string Outputs, string Source);
@@ -23,7 +23,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         $"rmut-build-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory)))}");
 
     public static ProjectBuildArtifacts? TryOpen(string directory, string root, string source,
-        string manifest, string configuration)
+        string manifest, string configuration, Action<string>? log)
     {
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (Workspace.Contains(root, directory) || Workspace.Contains(directory, root) ||
@@ -39,7 +39,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
             lease = File.Open(Path.Combine(directory, "rmut-build.lock"), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None);
             var artifacts = new ProjectBuildArtifacts(directory, Path.GetFullPath(manifest),
-                Path.GetRelativePath(root, source), configuration, lease);
+                Path.GetRelativePath(root, source), configuration, lease, log);
             if (Path.Exists(artifacts.BuildRoot))
                 return null;
             lease = null;
@@ -83,6 +83,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
         catch (Exception ex) when (Unavailable(ex))
         {
+            log?.Invoke($"Project build artifacts not used: {ex.Message}");
             return false;
         }
     }
@@ -136,6 +137,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
         catch (Exception ex) when (Unavailable(ex))
         {
+            log?.Invoke($"Project build artifacts not saved: {ex.Message}");
             return null;
         }
         finally
@@ -152,11 +154,13 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         var inputs = JsonSerializer.Deserialize<Manifest>(inputManifest, Protocol);
         if (inputs is not { Complete: true, ExternalInputs: not null } ||
             inputs.ExternalInputs.Any(string.IsNullOrWhiteSpace))
-            return null;
+            return Refuse("the input manifest is not complete");
 
         var sdk = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(testProject)!, timeout, cancellation);
-        if (sdk is null || sdk.FindSdkEnvironmentOverride() is not null)
-            return null;
+        if (sdk is null)
+            return Refuse("the SDK could not be resolved");
+        if (sdk.FindSdkEnvironmentOverride() is { } variable)
+            return Refuse($"the environment sets {variable}");
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -181,7 +185,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         if (Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { } driver)
         {
             if (!Path.IsPathFullyQualified(driver))
-                return null;
+                return Refuse("DOTNET_HOST_PATH is not a full path");
             dependencies.Add(driver);
         }
         foreach (var external in inputs.ExternalInputs)
@@ -198,25 +202,36 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
                     continue;
                 var relative = library.Value.GetProperty("path").GetString()!;
                 if (Path.IsPathRooted(relative))
-                    return null;
+                    return Refuse($"{library.Name} has no package folder");
                 var path = folders.Select(folder => Path.GetFullPath(relative, folder)).Where(Directory.Exists).Single();
                 if (!folders.Any(folder => Workspace.Contains(folder, path)))
-                    return null;
+                    return Refuse($"{library.Name} is outside the package folders");
                 dependencies.Add(path);
             }
             foundAssets = true;
         }
         if (!foundAssets)
-            return null;
+            return Refuse("the build has no project.assets.json");
         foreach (var path in dependencies)
         {
             Add(path);
-            Add(FingerprintTree(path, cancellation));
+            Add(FingerprintTree(path, cancellation, allowInternalLinks: true));
         }
         return Convert.ToHexString(hash.GetHashAndReset());
+
+        string? Refuse(string reason)
+        {
+            log?.Invoke($"Project build artifacts unavailable: {reason}.");
+            return null;
+        }
     }
 
-    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null)
+    /// <summary>
+    /// Hashes every file below the root. .NET 11 SDKs contain links between their own files. Such a link is recorded by
+    /// its target, whose content is hashed where it lies. A link that leaves the tree could change unnoticed.
+    /// </summary>
+    internal static string FingerprintTree(string root, CancellationToken cancellation, string? excludedFile = null,
+        bool allowInternalLinks = false)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
@@ -230,7 +245,15 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
                 return;
             var attributes = File.GetAttributes(path);
             if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException("Linked project artifact input.");
+            {
+                if (!allowInternalLinks || new FileInfo(path).LinkTarget is not { } target ||
+                    !Workspace.Contains(root, Path.GetFullPath(target, Path.GetDirectoryName(path)!)))
+                    throw new IOException($"{path} is a link.");
+                Add("link");
+                Add(relative);
+                Add(target);
+                return;
+            }
             var directory = (attributes & FileAttributes.Directory) != 0;
             Add(directory ? "directory" : "file");
             Add(relative);

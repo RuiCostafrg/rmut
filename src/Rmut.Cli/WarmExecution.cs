@@ -6,8 +6,8 @@ namespace Rmut.Cli;
 
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
-/// and the caller then starts a fresh process. The tests that killed the last mutants run first, because neighboring
-/// mutants often fail the same tests. That order only saves time: when none of them fails, the full suite decides.
+/// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
+/// tests of their classes, because neighboring mutants often fail the same tests. That order only saves time: when none of them fails, the full suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
@@ -15,9 +15,11 @@ internal sealed class WarmExecution : IAsyncDisposable
     private readonly string selector;
     private readonly Action<string>? log;
     // More tests would cost a surviving mutant more time.
-    private const int MaximumFirst = 10;
+    private const int MaximumKillers = 10;
+    private const int MaximumFirst = 50;
 
     private readonly int expectedTests;
+    private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
     // The most recent one comes first.
     private readonly List<string> killers = [];
     // A failure counts only when these same tests, run together, passed with every switch off.
@@ -54,6 +56,7 @@ internal sealed class WarmExecution : IAsyncDisposable
         {
             var control = await execution.host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
             execution.usable = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+            execution.testsByClass = control.Tests.ToLookup(ClassOf, StringComparer.Ordinal);
             if (!execution.usable)
                 log?.Invoke($"Warm execution unavailable. The control ended as {control.Outcome} with {control.Passed} of " +
                     $"{expectedTests} tests passed. {control.Detail}".TrimEnd());
@@ -135,22 +138,36 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// <summary>The tests to run first, or null. They must have passed together in the same kind of process.</summary>
     private async Task<IReadOnlyCollection<string>?> FirstTestsAsync(CancellationToken cancellation)
     {
-        var first = killers.Take(MaximumFirst).ToArray();
-        if (first.Length == 0 || confirmed.SetEquals(first))
-            return first.Length == 0 ? null : confirmed;
+        var recent = killers.Take(MaximumKillers).ToArray();
+        var first = recent.ToHashSet(StringComparer.Ordinal);
+        foreach (var owner in recent.Select(ClassOf).Distinct(StringComparer.Ordinal))
+        {
+            var neighbors = testsByClass[owner].Except(rejected).Except(first).ToArray();
+            if (first.Count + neighbors.Length <= MaximumFirst)
+                first.UnionWith(neighbors);
+        }
+        if (first.Count == 0 || confirmed.SetEquals(first))
+            return first.Count == 0 ? null : confirmed;
 
-        var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun(first), cancellation);
+        var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun([.. first]), cancellation);
         if (control.Retired is not null)
             ProcessEnded();
         if (control.Outcome == WarmOutcome.Passed)
-            return confirmed = first.ToHashSet(StringComparer.Ordinal);
+            return confirmed = first;
 
         // The test that joined last is the one that the others passed without.
-        var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : first[0];
+        var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : recent[0];
         rejected.Add(name);
         killers.Remove(name);
         log?.Invoke($"Warm first tests leave out {name}. The control with these tests ended as {control.Outcome}.");
         return null;
+    }
+
+    // The names of parameterized tests can end with their arguments.
+    private static string ClassOf(string test)
+    {
+        var method = test.Split('(')[0];
+        return method[..Math.Max(0, method.LastIndexOf('.'))];
     }
 
     /// <summary>
