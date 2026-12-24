@@ -36,7 +36,13 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             StandardOutputEncoding = Encoding.UTF8
         };
         // The symbol file names the runtime that ran the compiler, so this has to be the same one.
-        foreach (var argument in new[] { "exec", "--runtimeconfig", Path.Combine(compiler, "csc.runtimeconfig.json"), typeof(OpenRequest).Assembly.Location })
+        // Without a list of dependencies, .NET would load the older compiler that Rmut itself uses from the same directory.
+        var dependencies = Path.Combine(output.FullName, "dependencies.json");
+        File.WriteAllText(dependencies, """
+            { "runtimeTarget": { "name": ".NETCoreApp,Version=v10.0" }, "targets": { ".NETCoreApp,Version=v10.0": {} }, "libraries": {} }
+            """);
+        foreach (var argument in new[] { "exec", "--runtimeconfig", Path.Combine(compiler, "csc.runtimeconfig.json"),
+            "--depsfile", dependencies, typeof(OpenRequest).Assembly.Location })
             start.ArgumentList.Add(argument);
         // The compiler asks for the collector that keeps the most memory.
         start.Environment["DOTNET_gcServer"] = "0";
