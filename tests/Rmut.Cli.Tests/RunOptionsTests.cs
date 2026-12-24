@@ -67,6 +67,8 @@ public sealed class RunOptionsTests
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, Switched: true, MutateFile: "A.cs", TestFramework: "net10.0",
             WarmTestHost: true, ReuseProjectBuild: true, UseProjectCompilerServer: true, SkipOriginalAnalyzers: true,
             ProjectArtifacts: new("d", "i")), options);
+        Assert.True(RunOptions.TryParse((Reuse + " --switched-baseline-tests beside-build").Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, Switched: true, ReuseProjectBuild: true, BaselineBesideBuild: true), options);
     }
 
     [Theory]
@@ -76,6 +78,9 @@ public sealed class RunOptionsTests
     [InlineData(Reuse + " --switched-original-build other")]
     [InlineData(Required + " --execution switched --switched-project-compiler private-server")]
     [InlineData(Required + " --execution switched --switched-original-build without-analyzers")]
+    [InlineData(Required + " --execution switched --switched-baseline-tests beside-build")]
+    [InlineData(Reuse + " --switched-baseline-tests other")]
+    [InlineData(Reuse + " --switched-baseline-tests beside-build --project-build-artifacts d --mutate-file A.cs --cache-inputs i")]
     [InlineData(Reuse + " --project-build-artifacts d --cache-inputs i")]
     [InlineData(Reuse + " --project-build-artifacts d --mutate-file A.cs")]
     [InlineData(Required + " --switched-test-host warm")]

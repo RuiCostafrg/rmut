@@ -37,6 +37,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
+    // The baseline tests that run in a copy of the original build while the instrumented source is built.
+    private readonly CancellationTokenSource? besideBuild;
+    private Task<RunResult>? baselineTests;
+    private InstrumentedBuild? builtBesideTests;
+    private readonly Dictionary<string, byte[]> instrumentedSources = new(StringComparer.Ordinal);
     private string? productionOutput;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -122,6 +127,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         skipOriginalAnalyzers = options.SkipOriginalAnalyzers;
         if (skipOriginalAnalyzers)
             execution += ":original-without-analyzers";
+        if (options.BaselineBesideBuild)
+        {
+            besideBuild = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            execution += ":baseline-beside-build";
+        }
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
@@ -153,7 +163,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         var privateProject = baselineWorkspace.Map(InputPath(testProject));
         if (!replayCompiler || switchedTestAssembly is null)
-            return await EvaluateOriginalAsync(privateProject, cancellation);
+            return await EvaluateOriginalAsync(privateProject, cancellation, mayDefer: true);
 
         var server = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(privateProject)!, timeout, cancellation);
         if (server is null)
@@ -293,7 +303,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return reason is null;
     }
 
-    private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
+    private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation, bool mayDefer = false)
     {
         var build = await BuildOriginalAsync(privateProject, cancellation);
         if (build.Outcome != Outcome.Passed)
@@ -309,6 +319,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 log?.Invoke($"Baseline build snapshot unavailable: {ex.Message}");
             }
+        }
+        if (mayDefer && besideBuild is not null && projectBuildSnapshot is { SkippedLinks: false } copy)
+        {
+            baselineTests = TestAsync(Path.Combine(copy.Root, Path.GetRelativePath(baselineWorkspace.Root, privateProject)), besideBuild.Token);
+            return build;
         }
         using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
             ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
@@ -545,11 +560,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public bool RetryWithFreshExecution { get; private set; }
 
-    public bool BaselineDeferred => baselinePending || deferredBaseline is not null;
+    public bool BaselineDeferred => baselineTests is not null || baselinePending || deferredBaseline is not null;
 
     public async Task<RunResult?> ValidateDeferredBaselineAsync(CancellationToken cancellation)
     {
         await CompleteCacheValidationAsync();
+        if (baselineTests is not null)
+        {
+            deferredBaseline = await FinishBaselineTestsAsync(baselineTests, cancellation);
+            LogDeferredBaseline(deferredBaseline);
+        }
         if (!baselinePending)
             return deferredBaseline;
 
@@ -572,10 +592,60 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         baselinePending = false;
-        log?.Invoke($"Baseline: {deferredBaseline.Outcome}");
-        if (deferredBaseline.Details is { } details)
-            log?.Invoke(details);
+        LogDeferredBaseline(deferredBaseline);
         return deferredBaseline;
+    }
+
+    private void LogDeferredBaseline(RunResult result)
+    {
+        log?.Invoke($"Baseline: {result.Outcome}");
+        if (result.Details is { } details)
+            log?.Invoke(details);
+    }
+
+    /// <summary>
+    /// Accepts the tests that ran beside the instrumented build only if they passed and left the sources alone. Otherwise the
+    /// original projects are built again and tested on their own, which also discards the instrumented build.
+    /// </summary>
+    private async Task<RunResult> FinishBaselineTestsAsync(Task<RunResult> running, CancellationToken cancellation)
+    {
+        var result = await running;
+        baselineTests = null;
+        var reason = result.Outcome != Outcome.Passed ? $"They ended as {result.Outcome}."
+            : ChangedSource(cancellation) is { } changed ? $"{changed} changed while they ran." : null;
+        // The tests ran in the copy, so it no longer holds only what the build produced.
+        projectBuildSnapshot?.Dispose();
+        projectBuildSnapshot = null;
+        if (reason is null)
+        {
+            log?.Invoke("Baseline tests ran beside the instrumented build.");
+            return result;
+        }
+
+        log?.Invoke($"Baseline tests beside the instrumented build not used. {reason} Starting over with the tests on their own.");
+        builtBesideTests = null;
+        recordedTestTarget = null;
+        RestoreCleanBaseline(cancellation);
+        return await EvaluateOriginalAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+    }
+
+    /// <summary>Names a source file that the instrumented build could have read in a changed state.</summary>
+    private string? ChangedSource(CancellationToken cancellation)
+    {
+        var inputs = inputSnapshot?.Root ?? root;
+        var expected = Workspace.SourceFiles(inputs).ToHashSet(StringComparer.Ordinal);
+        var actual = Workspace.SourceFiles(baselineWorkspace.Root).ToHashSet(StringComparer.Ordinal);
+        if (expected.Except(actual).Concat(actual.Except(expected)).FirstOrDefault() is { } difference)
+            return difference;
+        foreach (var path in expected)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            var content = instrumentedSources.TryGetValue(path, out var instrumented)
+                ? instrumented : File.ReadAllBytes(Path.Combine(inputs, path));
+            if (!content.AsSpan().SequenceEqual(File.ReadAllBytes(Path.Combine(baselineWorkspace.Root, path))))
+                return path;
+        }
+        return null;
     }
 
     public bool TryReuse(string key, [NotNullWhen(true)] out RunResult? result)
@@ -830,6 +900,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
 
+        if (baselineTests is not null)
+            builtBesideTests = await BuildOnOriginalAsync(files, cancellation);
         if ((await ValidateDeferredBaselineAsync(cancellation)) is { Outcome: not Outcome.Passed })
             return false;
 
@@ -889,14 +961,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    /// <summary>
-    /// Lets MSBuild build the instrumented source on top of the original build. Returns the reason when the caller has to
-    /// build in a clean copy instead.
-    /// </summary>
-    private async Task<string?> TryReuseProjectBuildAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
+    /// <summary>What the instrumented build gave: the test assembly to run, or the reason why it cannot be used.</summary>
+    private sealed record InstrumentedBuild(string? TestTarget, string? Rejection = null)
     {
-        if (projectBuildSnapshot is not { SkippedLinks: false } snapshot)
-            return "The original build could not be copied completely.";
+        public static implicit operator InstrumentedBuild(string rejection) => new(null, rejection);
+    }
+
+    /// <summary>Lets MSBuild build the instrumented source on top of the original build, which no test has touched.</summary>
+    private async Task<InstrumentedBuild> BuildOnOriginalAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
+    {
         if (productionOutput is not { } output || !Workspace.Contains(baselineWorkspace.Root, output))
             return "The original build did not record one compile of the production project.";
 
@@ -906,9 +979,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (await QueryTestTargetAsync(privateProject, cancellation) is not { } testTarget)
                 return "The test assembly is unknown.";
 
-            baselineWorkspace.RestoreSnapshot(snapshot);
             foreach (var file in files)
-                await File.WriteAllTextAsync(baselineWorkspace.Map(InputPath(originals[file.Index])), file.Content, cancellation);
+            {
+                var path = baselineWorkspace.Map(InputPath(originals[file.Index]));
+                var content = Encoding.UTF8.GetBytes(file.Content);
+                instrumentedSources[Path.GetRelativePath(baselineWorkspace.Root, path)] = content;
+                await File.WriteAllBytesAsync(path, content, cancellation);
+            }
 
             var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, additionalArguments: ["--no-restore"]);
             if (build.Outcome != Outcome.Passed)
@@ -919,6 +996,31 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if ((await File.ReadAllBytesAsync(output, cancellation)).AsSpan().IndexOf(Encoding.Unicode.GetBytes(selector!)) < 0 ||
                 !await SameContentAsync(output, dependency, cancellation))
                 return "The tests do not use the instrumented assembly.";
+            return new InstrumentedBuild(testTarget);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            return ex.Message;
+        }
+    }
+
+    /// <summary>
+    /// Tests on the original build with the instrumented source on top. Returns the reason when the caller has to build in
+    /// a clean copy instead.
+    /// </summary>
+    private async Task<string?> TryReuseProjectBuildAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
+    {
+        try
+        {
+            if (builtBesideTests is not { } built)
+            {
+                if (projectBuildSnapshot is not { SkippedLinks: false } snapshot)
+                    return "The original build could not be copied completely.";
+                baselineWorkspace.RestoreSnapshot(snapshot);
+                built = await BuildOnOriginalAsync(files, cancellation);
+            }
+            if (built.TestTarget is not { } testTarget)
+                return built.Rejection;
 
             if (!await TryStartWarmAsync(baselineWorkspace, cancellation, testTarget))
             {
@@ -1020,6 +1122,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var switched = switchedWorkspace;
         if (warm is not null)
             await warm.DisposeAsync();
+        using var stopTests = besideBuild;
+        if (baselineTests is not null)
+        {
+            // The tests must end before their copy is deleted.
+            await stopTests!.CancelAsync();
+            await baselineTests.ContinueWith(_ => { }, TaskScheduler.Default);
+        }
         try
         {
             await CompleteCacheValidationAsync();

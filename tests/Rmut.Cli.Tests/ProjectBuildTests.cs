@@ -257,6 +257,61 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task BaselineTestsBesideTheBuildKeepOutcomes()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        var alone = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, _ => { }, warm: true);
+        var log = new List<string>();
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, log.Add, warm: true, besideBuild: true);
+
+        AssertLogged(log, BesideBuild);
+        AssertLogged(log, "MSBuild reused baseline build for switched project.");
+        Assert.Contains(report.Mutants, mutant => mutant.Outcome == Outcome.Killed);
+        Assert.Equal(alone.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        fixture.AssertInputsUnchanged();
+    }
+
+    private const string BesideBuild = "Baseline tests ran beside the instrumented build.";
+
+    [Fact]
+    public async Task FailingBaselineBesideTheBuildRunsAgainOnItsOwn()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(6, Calculator.Tested());");
+        var log = new List<string>();
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, log.Add, besideBuild: true);
+
+        Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
+        Assert.Empty(report.Mutants);
+        AssertLogged(log, "Baseline tests beside the instrumented build not used. They ended as TestFailed. Starting over with the tests on their own.");
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task TestsThatWriteSourcesDoNotRunBesideTheBuild()
+    {
+        // The compiled path leads to the workspace of the build, not to the copy in which the tests run.
+        const string write = """
+            File.WriteAllText(Path.Combine(Path.GetDirectoryName(SourcePath())!, "Written.txt"), "written");
+            static string SourcePath([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;
+            Assert.Equal(5, Calculator.Tested());
+            """;
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture(write);
+        fixture.Add("test/Usings.cs", "global using System.IO;");
+        var fresh = await fixture.RunNativeAsync();
+        var log = new List<string>();
+        var report = await fixture.RunReusedAsync(skipAnalyzers: true, compilerServer: true, log.Add, besideBuild: true);
+
+        AssertLogged(log, $"Baseline tests beside the instrumented build not used. {Path.Combine("test", "Written.txt")} changed while they ran." +
+            " Starting over with the tests on their own.");
+        Assert.DoesNotContain(BesideBuild, log);
+        Assert.Equal(fresh.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
     public async Task ChangedProductionReferenceBuildsInACleanCopy()
     {
         using var outside = OutsideTheTestBuild();
@@ -463,9 +518,10 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log, bool warm = false) =>
+        public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log, bool warm = false,
+            bool besideBuild = false) =>
             NativeRunner.RunAsync(options with { Switched = true, ReuseProjectBuild = true, WarmTestHost = warm,
-                UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers },
+                UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers, BaselineBesideBuild = besideBuild },
                 TimeSpan.FromMinutes(2), log, default);
 
         public Task<RunReport> RunStrykerAsync(bool switched, Action<string> log) =>

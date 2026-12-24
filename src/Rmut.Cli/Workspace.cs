@@ -119,6 +119,29 @@ internal sealed class Workspace : IDisposable
         }
     }
 
+    /// <summary>Lists the files, relative to the root, that a copy without build outputs contains.</summary>
+    public static IEnumerable<string> SourceFiles(string root)
+    {
+        var pending = new Stack<DirectoryInfo>([new DirectoryInfo(root)]);
+        while (pending.TryPop(out var directory))
+        {
+            foreach (var entry in directory.EnumerateFileSystemInfos())
+            {
+                if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
+                    continue;
+                if (entry is not DirectoryInfo child)
+                {
+                    if (entry.Name != ".git")
+                        yield return Path.GetRelativePath(root, entry.FullName);
+                }
+                else if (!ExcludedDirectories.Contains(child.Name))
+                {
+                    pending.Push(child);
+                }
+            }
+        }
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(Root))
