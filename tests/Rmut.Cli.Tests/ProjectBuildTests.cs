@@ -202,7 +202,8 @@ public sealed partial class MutationRunnerTests
     public void AnalyzersStayOnWhenAPackageSetsThem(string content, string testProject, bool accepted)
     {
         using var directory = new TemporaryDirectory();
-        var root = directory.Directory.FullName;
+        // A backslash in the JSON below would start an escape sequence.
+        var root = directory.Directory.FullName.Replace('\\', '/');
         Directory.CreateDirectory(Path.Combine(root, "packages/tool/1.0.0/build"));
         Directory.CreateDirectory(Path.Combine(root, "test/obj"));
         File.WriteAllText(Path.Combine(root, "packages/tool/1.0.0/build/tool.targets"), content);
