@@ -202,6 +202,17 @@ reproduced by a syntax-only nested-edit check. The crash classification and
 compile rollback differences described above also remain separate from discovery.
 SmartEnum stays comparison-only.
 
+Since Rmut reports the removal of a block as `ignored` when it tested a mutant
+inside that block, a [later hosted run](https://github.com/RuiCostafrg/rmut/actions/runs/51503549616)
+matched all 396 identities and all but 8 outcomes:
+
+- Four blocks do not compile in Stryker, and Rmut ignores them. Neither tool tests them.
+- Two operator edits do not compile in Stryker and survive in Rmut.
+- One removed `throw` survives in Stryker and does not compile in Rmut.
+- One edit crashes the test host. Stryker reports a timeout and Rmut a runner error.
+
+The rest of this section describes the runs before that change.
+
 The [first expanded hosted run](https://github.com/RuiCostafrg/rmut/actions/runs/46079222401)
 confirmed the inventory and matched 274 of the 372 shared outcomes. Of the 98
 differences, 93 are block edits Stryker ignored. The five other differences
