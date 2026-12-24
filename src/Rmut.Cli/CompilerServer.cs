@@ -7,6 +7,10 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     public string[] BuildArguments => ["-nodeReuse:false", "-p:UseSharedCompilation=true",
         $"-p:SharedCompilationId={pipe}"];
 
+    /// <summary>A command line that stops the server. The next compile starts a new one with the same name.</summary>
+    public string ShutdownCommand =>
+        $"\"{Path.Combine(InstallPath, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet")}\" exec \"{assembly}\" -pipename:{pipe} -shutdown";
+
     public static async Task<CompilerServer?> TryCreateAsync(string directory, TimeSpan timeout,
         CancellationToken cancellation)
     {
@@ -40,6 +44,9 @@ internal sealed class CompilerServer(string assembly) : IAsyncDisposable
     }
 
     private DirectoryInfo SdkDirectory => Directory.GetParent(assembly)!.Parent!.Parent!;
+
+    public string SdkPath => SdkDirectory.FullName;
+    public string InstallPath => SdkDirectory.Parent!.Parent!.FullName;
 
     public bool IsSdkDirectory(string path) => SameFullPath(path, SdkDirectory.FullName);
 

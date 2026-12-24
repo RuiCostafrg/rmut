@@ -12,12 +12,12 @@ internal sealed class Workspace : IDisposable
     public string SourceRoot { get; }
     public string Root { get; }
 
-    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false)
+    public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null)
     {
         SourceRoot = sourceRoot;
         // Restore omits project references when the path goes through a link, as the
         // default temporary directory does on macOS.
-        Root = RealPath(Directory.CreateTempSubdirectory("rmut-").FullName);
+        Root = RealPath((destination is null ? Directory.CreateTempSubdirectory("rmut-") : CreatePrivate(destination)).FullName);
         try
         {
             if (Contains(RealPath(SourceRoot), Root))
@@ -29,6 +29,14 @@ internal sealed class Workspace : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    private static DirectoryInfo CreatePrivate(string path)
+    {
+        if (Path.Exists(path))
+            throw new IOException("The private build workspace already exists.");
+        return OperatingSystem.IsWindows() ? Directory.CreateDirectory(path)
+            : Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
     }
 
     public void RestoreSnapshot(Workspace snapshot)
