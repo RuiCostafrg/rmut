@@ -3,6 +3,7 @@ mod discovery;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
+use std::ops::Range;
 use tree_sitter::Parser;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -12,6 +13,7 @@ enum Outcome {
     TestFailed,
     Killed,
     Survived,
+    Ignored,
     BuildFailed,
     TimedOut,
     RunnerError,
@@ -229,8 +231,19 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     if switched && sources.switched_workers == 2 {
         let ids: Vec<_> = candidates
             .iter()
-            .flat_map(|file| &file.mutations)
-            .filter(|mutant| mutant.can_switch())
+            .flat_map(|file| {
+                file.mutations.iter().filter(|mutant| {
+                    // A block with another mutant inside is probably ignored later.
+                    let block = mutant.range();
+                    mutant.can_switch()
+                        && !(mutant.removes_block()
+                            && file.mutations.iter().any(|inner| {
+                                inner.id != mutant.id
+                                    && block.start <= inner.range().start
+                                    && inner.range().end <= block.end
+                            }))
+                })
+            })
             .map(|mutant| mutant.id.clone())
             .collect();
         for batch in ids.chunks_exact(2) {
@@ -243,9 +256,31 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             parallel.extend(batch.iter().cloned().zip(results));
         }
     }
-    for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
+    for (index, (source, mut file)) in sources.paths.iter().zip(candidates).enumerate() {
+        // Inner blocks come before the blocks around them, and every other mutant before both.
+        file.mutations.sort_by_key(|mutant| {
+            let size = mutant.range().len();
+            if mutant.removes_block() {
+                size
+            } else {
+                0
+            }
+        });
+        let first = report.mutants.len();
+        let mut tested: Vec<(Range<usize>, String)> = Vec::new();
         for mutant in file.mutations {
-            let switched_result = if let Some(outcomes) = reused.as_mut() {
+            let range = mutant.range();
+            // Stryker.NET does not test the removal of a block when it tests a mutant inside it.
+            let inner = tested
+                .iter()
+                .filter(|_| mutant.removes_block())
+                .find(|(inner, _)| range.start <= inner.start && inner.end <= range.end);
+            let switched_result = if let Some((_, inner)) = inner {
+                Some(RunResult {
+                    outcome: Outcome::Ignored,
+                    details: Some(format!("A mutant inside this block was tested: {inner}")),
+                })
+            } else if let Some(outcomes) = reused.as_mut() {
                 host.send(Request::Log {
                     text: format!("Reused outcome {}", mutant.id),
                 })?;
@@ -277,11 +312,23 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 Outcome::TestFailed => Outcome::Killed,
                 outcome => outcome,
             };
+            if sources.stryker_discovery
+                && matches!(
+                    result.outcome,
+                    Outcome::Killed | Outcome::Survived | Outcome::TimedOut
+                )
+            {
+                tested.push((range, mutant.id.clone()));
+            }
             log_result(
                 host,
                 &format!(
                     "{} {}:{} {} → {}",
-                    mutant.id, source.path, mutant.line, mutant.original, mutant.replacement
+                    mutant.id,
+                    source.path,
+                    mutant.line,
+                    mutant.original,
+                    mutant.replacement.text()
                 ),
                 &result,
             )?;
@@ -290,11 +337,12 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 path: source.path.clone(),
                 line: mutant.line,
                 original: mutant.original.to_owned(),
-                replacement: mutant.replacement.into_owned(),
+                replacement: mutant.replacement.text().to_owned(),
                 offset: mutant.offset,
                 result,
             });
         }
+        report.mutants[first..].sort_by_key(|mutant| mutant.offset);
     }
     let killed = report
         .mutants
