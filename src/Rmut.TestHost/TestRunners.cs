@@ -59,6 +59,7 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
         }
         finally
         {
+            Profile.Mark("tests");
             (executor as IDisposable)?.Dispose();
         }
 
@@ -169,7 +170,16 @@ internal sealed class AdapterRunner(Type executorType) : ITestRunner
 
         private bool Stopped => stop is not null && failed > 0;
 
-        public void RecordStart(TestCase testCase) { }
+        public void RecordStart(TestCase testCase)
+        {
+            lock (gate)
+            {
+                if (!Profile.FirstTest)
+                    return;
+                Profile.FirstTest = false;
+                Profile.Mark("discover");
+            }
+        }
         public void RecordEnd(TestCase testCase, TestOutcome outcome) { }
         public void RecordAttachments(IList<AttachmentSet> attachmentSets) { }
         public int LaunchProcessWithDebuggerAttached(

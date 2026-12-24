@@ -4,6 +4,41 @@ using System.Runtime.CompilerServices;
 
 namespace Rmut.TestHost;
 
+internal static class Profile
+{
+    private static readonly System.Text.StringBuilder Line = new();
+    private static long last;
+    private static TimeSpan jit;
+    private static readonly object Gate = new();
+    public static bool FirstTest;
+    public static void Start(string name)
+    {
+        lock (Gate)
+        {
+            Line.Clear().Append(name);
+            last = System.Diagnostics.Stopwatch.GetTimestamp();
+            jit = System.Runtime.JitInfo.GetCompilationTime();
+            FirstTest = true;
+        }
+    }
+    public static void Mark(string name)
+    {
+        lock (Gate)
+        {
+            var now = System.Diagnostics.Stopwatch.GetTimestamp();
+            var compiled = System.Runtime.JitInfo.GetCompilationTime();
+            Line.Append(FormattableString.Invariant($" {name}={System.Diagnostics.Stopwatch.GetElapsedTime(last, now).TotalMilliseconds:F0}/{(compiled - jit).TotalMilliseconds:F0}"));
+            last = now;
+            jit = compiled;
+        }
+    }
+    public static void End()
+    {
+        lock (Gate)
+            File.AppendAllText("/tmp/rmut-host-profile.log", Line.Append('\n').ToString());
+    }
+}
+
 /// <summary>Runs one mutant after another inside the warm process.</summary>
 internal sealed class HostLoop
 {
@@ -31,11 +66,17 @@ internal sealed class HostLoop
         Console.SetOut(TextWriter.Null);
         Console.SetError(TextWriter.Null);
 
+        Profile.Start($"create sinceStart={(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds:F0}");
         var (loop, unsupported) = Create(testAssembly, root);
+        Profile.Mark("create");
+        Profile.End();
         await Protocol.WriteAsync(replies, new HostReady(unsupported));
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
+            Profile.Start(request.Environment.Count == 0 ? "control" : "mutant");
             var result = loop.Run(request.Environment, request.Run);
+            Profile.Mark($"tests={result.Passed}+{result.Failed} {result.Outcome} unload");
+            Profile.End();
             await Protocol.WriteAsync(replies, result);
             if (result.Retired is not null)
                 return;
@@ -65,6 +106,7 @@ internal sealed class HostLoop
             Environment.SetEnvironmentVariable(name, value);
 
         var (result, context, isolated, unsafeCode) = RunOnce(run);
+        Profile.Mark("finish");
         if (unsafeCode is not null)
             return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, unsafeCode, unsafeCode, Unsupported: true);
         var stray = framework.FindStray() ?? state.FindStray() ?? (isolated ? null : Path.GetFileNameWithoutExtension(testAssembly));
@@ -77,6 +119,7 @@ internal sealed class HostLoop
         // Restore first: a console writer or trace listener of the mutant would keep its context alive.
         var changed = state.Restore();
         runner.Forget();
+        Profile.Mark("restore");
 
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
