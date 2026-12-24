@@ -59,7 +59,7 @@ public sealed partial class MutationRunnerTests
             """);
         // Comparing a byte with a negative number is only a warning by default.
         fixture.Replace("prod/Calculator.csproj", """
-            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652</WarningsAsErrors></PropertyGroup></Project>
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652</WarningsAsErrors><PathMap>$(MSBuildProjectDirectory)=/_/</PathMap></PropertyGroup></Project>
             """);
         // This rule accepts "Count() >= 0" and rejects the mutant "Count() > 0".
         fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1827.severity = error\n");

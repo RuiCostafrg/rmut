@@ -46,13 +46,16 @@ internal sealed class ProjectCompiler
         this.analyzers = analyzers;
         this.generators = generators;
         trees = original.SyntaxTrees.ToDictionary(tree => tree.FilePath, StringComparer.Ordinal);
-        emitOptions = arguments.EmitOptions.WithPdbFilePath(SymbolsPath(arguments)).WithIncludePrivateMembers(false);
+        emitOptions = arguments.EmitOptions.WithPdbFilePath(MapPath(SymbolsPath(arguments), arguments.PathMap)).WithIncludePrivateMembers(false);
     }
 
     /// <summary>Returns the reason why the project keeps its normal build, or null.</summary>
     public static string? Open(OpenRequest request, out ProjectCompiler? compiler)
     {
         compiler = null;
+        var loaded = Path.GetDirectoryName(typeof(Compilation).Assembly.Location)!;
+        if (Path.GetRelativePath(request.Compiler, loaded) != ".")
+            return $"The compiler was loaded from {loaded} and not from the SDK.";
         foreach (var argument in request.Arguments.Where(argument => argument.StartsWith('/')))
         {
             var name = argument[1..].Split(':')[0].TrimEnd('+', '-');
@@ -161,6 +164,7 @@ internal sealed class ProjectCompiler
     private Reply Emit(Compilation compilation, out Files? files)
     {
         files = null;
+        EmbeddedText[] generated = [];
         if (generators is not null)
         {
             var result = generators.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var reported);
@@ -169,6 +173,8 @@ internal sealed class ProjectCompiler
                 generators = result;
             if (result.GetRunResult().Results.Any(generator => generator.Exception is not null) || reported.Any(Stops))
                 return new Reply(CompileStatus.Unsupported, "A source generator reported an error.");
+            // Generated files are not on disk, so the compiler puts their text into the symbol file.
+            generated = [.. result.GetRunResult().GeneratedTrees.Select(tree => EmbeddedText.FromSource(tree.FilePath, tree.GetText()))];
         }
 
         using var assembly = new MemoryStream();
@@ -178,7 +184,7 @@ internal sealed class ProjectCompiler
         using var version = compilation.CreateDefaultWin32Resources(versionResource: true, noManifest: true,
             manifestContents: null, iconInIcoFormat: null);
         var emitted = compilation.Emit(assembly, symbols, arguments.DocumentationPath is null ? null : documentation,
-            version, options: emitOptions, metadataPEStream: reference);
+            version, options: emitOptions, embeddedTexts: generated, metadataPEStream: reference);
         var errors = emitted.Diagnostics.Where(Stops).ToArray();
         if (!emitted.Success || errors.Length != 0)
         {
@@ -270,6 +276,25 @@ internal sealed class ProjectCompiler
 
     private static string SymbolsPath(CSharpCommandLineArguments arguments) => arguments.PdbPath ??
         Path.Combine(arguments.OutputDirectory, Path.ChangeExtension(arguments.OutputFileName!, ".pdb"));
+
+    /// <summary>Applies /pathmap to the path of the symbol file, which the assembly contains, as the compiler does.</summary>
+    private static string MapPath(string path, ImmutableArray<KeyValuePair<string, string>> map)
+    {
+        foreach (var (from, to) in map)
+        {
+            if (!path.StartsWith(from, StringComparison.Ordinal))
+                continue;
+            var mapped = to + path[from.Length..];
+            // The compiler keeps one kind of separator when the replacement shows which one it uses.
+            return (to.Contains('/'), to.Contains('\\')) switch
+            {
+                (true, false) => mapped.Replace('\\', '/'),
+                (false, true) => mapped.Replace('/', '\\'),
+                _ => mapped
+            };
+        }
+        return path;
+    }
 
     private static SourceText Read(CSharpCommandLineArguments arguments, string path)
     {
