@@ -48,6 +48,7 @@ internal sealed class HostLoop
         {
             var framework = new FrameworkContext(testAssembly);
             var (runner, unsupported) = TestRunners.Find(testAssembly, framework);
+            StoppedRun.Install();
             return runner is null
                 ? (null, unsupported)
                 : (new HostLoop(testAssembly, framework, runner, new ProcessState(root)), null);
@@ -64,6 +65,7 @@ internal sealed class HostLoop
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
+        StoppedRun.End();
         var (result, context, isolated, unsafeCode) = RunOnce(run);
         if (unsafeCode is not null)
             return new WarmResult(WarmOutcome.Unknown, result.Passed, result.Failed, unsafeCode, unsafeCode, Unsupported: true);
@@ -76,11 +78,16 @@ internal sealed class HostLoop
 
         // Restore first: a console writer or trace listener of the mutant would keep its context alive.
         var changed = state.Restore();
-        runner.Forget();
+        var unknown = runner.Forget();
 
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
-        var retired = changed ?? (Unloaded(context) ? null : "The mutant's code is still in use.");
+        var retired = changed ?? (Unloaded(context) ? null : "The mutant's code is still in use." +
+            (unknown.Count == 0 ? "" : $" This version of the test framework has no known form of: {string.Join(", ", unknown)}."));
+        // xUnit can report the end of a stopped run while tests of other classes still finish. They ended by now, because
+        // the code of the mutant is gone, but they may have changed the process after the first check.
+        if (retired is null && run.StopAtFirstFailure && result.Failed > 0)
+            retired = state.Restore();
         return result with { Retired = retired };
     }
 

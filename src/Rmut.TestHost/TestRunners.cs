@@ -16,7 +16,8 @@ internal interface ITestRunner
     /// Drops references to the last run that the framework keeps in its own static fields. These fields are private,
     /// so a framework version may lack them. The host then finds the run's code still in use and retires the process.
     /// </summary>
-    void Forget();
+    /// <returns>The names of the caches that this framework version lacks, or that have another form there.</returns>
+    IReadOnlyList<string> Forget();
 }
 
 internal static class TestRunners
@@ -64,7 +65,7 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
         }
 
         var executor = (ITestExecutor)Activator.CreateInstance(executorType)!;
-        var recorder = new Recorder(run.StopAtFirstFailure ? executor.Cancel : null);
+        var recorder = new Recorder(run.StopAtFirstFailure ? Stop : null);
         try
         {
             using (context.EnterContextualReflection())
@@ -76,15 +77,46 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
         }
 
         return recorder.Result();
+
+        void Stop()
+        {
+            StoppedRun.Begin();
+            executor.Cancel();
+        }
     }
 
-    public void Forget()
+    // xUnit remembers the types that it meets in assertions, in failures and as attributes of tests.
+    private static readonly (string Assembly, string Type)[] XunitTables =
+    [
+        ("xunit.assert", "Xunit.Sdk.AssertEqualityComparer"), ("xunit.assert", "Xunit.Sdk.AssertEqualityComparer`1"),
+        ("xunit.assert", "Xunit.Sdk.CollectionTrackerExtensions"), ("xunit.assert", "Xunit.Internal.AssertHelper"),
+        ("xunit.execution.dotnet", "Xunit.Sdk.ExceptionUtility"), ("xunit.execution.dotnet", "Xunit.Sdk.ReflectionAttributeInfo")
+    ];
+
+    public IReadOnlyList<string> Forget()
     {
-        foreach (var assembly in AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies)
+        var unknown = new List<string>();
+        var loaded = AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies.ToArray();
+        foreach (var assembly in loaded)
+        {
             FrameworkCaches.Clear(assembly.GetType("Xunit.Sdk.SerializationHelper"));
+            foreach (var (owner, name) in XunitTables.Where(table => table.Assembly == assembly.GetName().Name))
+            {
+                var type = assembly.GetType(name);
+                // Assertions on values of type object remember the types behind them.
+                if (type is { IsGenericTypeDefinition: true } && type.GetGenericArguments().Length == 1)
+                    type = type.MakeGenericType(typeof(object));
+                if (!FrameworkCaches.RemoveCollectible(type))
+                    unknown.Add($"{owner} {name}");
+            }
+            // This list of loaded assemblies only serves to find types of .NET.
+            if (assembly.GetName().Name == "xunit.assert" &&
+                !FrameworkCaches.RemoveCollectible(assembly.GetType("Xunit.Internal.AssertHelper"), "getAssemblies"))
+                unknown.Add("xunit.assert getAssemblies");
+        }
 
         // MSTest recreates its service object, which holds most of its caches, when the next run asks for it.
-        foreach (var assembly in AssemblyLoadContext.GetLoadContext(executorType.Assembly)!.Assemblies)
+        foreach (var assembly in loaded)
         {
             if (assembly.GetName().Name != "MSTestAdapter.PlatformServices")
                 continue;
@@ -93,6 +125,7 @@ internal sealed class AdapterRunner(Type executorType, XunitSelection? selection
                 .GetProperty("Instance", BindingFlags.Static | BindingFlags.NonPublic)?.SetValue(null, null);
             FrameworkCaches.Clear(assembly.GetType(name + "Execution.TestMethodInfo"));
         }
+        return unknown;
     }
 
     private sealed class RunContext(string directory, IReadOnlyList<string>? tests)
@@ -271,11 +304,12 @@ internal sealed class NUnitRunner(Assembly framework, string testAssembly) : ITe
         return state.GetType().GetProperty("Status")!.GetValue(state)!.ToString()!;
     }
 
-    public void Forget()
+    public IReadOnlyList<string> Forget()
     {
         // These are caches keyed by the project's types and methods.
         foreach (var name in new[] { "Builders.TestMetadataCache", "Builders.MethodInfoCache", "CSharpPatternBasedAwaitAdapter" })
             FrameworkCaches.Clear(framework.GetType($"NUnit.Framework.Internal.{name}"));
+        return [];
     }
 
     private Type Get(string name) => framework.GetType($"NUnit.Framework.{name}", throwOnError: true)!;

@@ -234,6 +234,8 @@ internal sealed class XunitSelection
                 failed++;
                 failedTest ??= name;
                 failure ??= $"{name}: {message}";
+                if (stopAtFirstFailure)
+                    StoppedRun.Begin();
                 return Continue;
             }
         }
