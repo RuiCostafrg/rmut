@@ -21,6 +21,129 @@ public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests")
         Assert.Equal(1, host.Starts);
     }
 }
+public sealed class XunitSelectionTests
+{
+    [Fact]
+    public async Task ReadsOnlyTheClassesOfTheSelectedTests()
+    {
+        await using var host = CreateHost();
+        var all = await RunAsync(host, "none");
+        Assert.Equal((WarmOutcome.Passed, 10), (all.Outcome, all.Passed));
+
+        // Reading the data of the other class would end the process.
+        var nested = all.Tests.Where(test => test.StartsWith("Outer+Nested.", StringComparison.Ordinal)).ToArray();
+        var result = await RunAsync(host, "listed", nested);
+
+        Assert.Equal((WarmOutcome.Passed, 4), (result.Outcome, result.Passed));
+        Assert.Equal(nested.Order(), result.Tests.Order());
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
+    public async Task NamesTheSelectedTestThatFailed()
+    {
+        await using var host = CreateHost();
+        var all = await RunAsync(host, "none");
+
+        var result = await RunAsync(host, "holds", [.. all.Tests]);
+
+        Assert.Equal((WarmOutcome.Failed, 9, 1), (result.Outcome, result.Passed, result.Failed));
+        Assert.Equal("Outer+Nested.Holds", result.FailedTest);
+        Assert.StartsWith("Outer+Nested.Holds: Assert.False() Failure", result.Detail);
+    }
+
+    [Fact]
+    public async Task TakesTheDataOfATheoryFromTheMutant()
+    {
+        await using var host = CreateHost();
+        string[] tests = [.. (await RunAsync(host, "none")).Tests.Where(test => test.StartsWith("Outer+Nested.IsSmall", StringComparison.Ordinal))];
+
+        // The test would fail with the value that this mutant removes, and that would be a false kill.
+        var result = await RunAsync(host, "removed", tests);
+
+        Assert.Equal((WarmOutcome.Passed, 2, 0), (result.Outcome, result.Passed, result.Failed));
+        Assert.Equal(3, (await RunAsync(host, "none", tests)).Passed);
+    }
+
+    [Fact]
+    public async Task KeepsCollectionFixturesAndTheOrderOfTheProject()
+    {
+        await using var host = CreateHost();
+        var result = await RunAsync(host, "none", ["OrderedTests.A", "OrderedTests.B", "OrderedTests.C"]);
+
+        // Each test checks its own place in the project's order, through a fixture that the collection shares.
+        Assert.Equal((WarmOutcome.Passed, 3), (result.Outcome, result.Passed));
+    }
+
+    [Fact]
+    public async Task FailsATestThatNeedsAnotherClassInItsControl()
+    {
+        await using var host = CreateHost();
+        Assert.Equal(WarmOutcome.Passed, (await RunAsync(host, "none")).Outcome);
+
+        // Rmut runs the selected tests without a mutant first, and leaves out a test that fails there.
+        var result = await RunAsync(host, "none", ["NeighborTests.NeedsAnotherClass"]);
+
+        Assert.Equal((WarmOutcome.Failed, "NeighborTests.NeedsAnotherClass"), (result.Outcome, result.FailedTest));
+    }
+
+    [Fact]
+    public async Task LeavesAProjectWithItsOwnTestFrameworkToTheAdapter()
+    {
+        await using var host = CreateHost("XunitFrameworkTests");
+        Assert.Equal((WarmOutcome.Passed, 1), await CountAsync("none"));
+
+        // The adapter reads the data of every class, which ends the process with this mutant.
+        Assert.Equal((WarmOutcome.Crashed, 0), await CountAsync("listed"));
+
+        async Task<(WarmOutcome, int)> CountAsync(string mutant)
+        {
+            var result = await RunAsync(host, mutant, ["Tests.Holds"]);
+            return (result.Outcome, result.Passed);
+        }
+    }
+
+    [Fact]
+    public async Task RefusesARunWhoseFixtureFails()
+    {
+        await using var host = CreateHost();
+        string[] tests = ["FixtureTests.HasAFixture"];
+
+        var result = await RunAsync(host, "dispose", tests);
+
+        Assert.Equal((WarmOutcome.Unknown, "The fixture failed."), (result.Outcome, result.Detail));
+        Assert.Equal(WarmOutcome.Passed, (await RunAsync(host, "none", tests)).Outcome);
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Theory]
+    [InlineData("""{ "parallelizeTestCollections": false, "maxParallelThreads": 2 }""", 2)]
+    [InlineData("""{ "diagnosticMessages": true }""", 0)]
+    [InlineData("""{ "stopOnFail": true }""", null)]
+    [InlineData("""{ "maxParallelThreads": "2x" }""", null)]
+    public void LeavesProjectsWithUnknownSettingsToTheAdapter(string settings, int? options)
+    {
+        var directory = Directory.CreateTempSubdirectory("rmut-settings-");
+        try
+        {
+            File.WriteAllText(Path.Combine(directory.FullName, "xunit.runner.json"), settings);
+            Assert.Equal(options, XunitSelection.ReadOptions(Path.Combine(directory.FullName, "Tests.dll"))?.Count);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private static WarmTestHost CreateHost(string fixture = "XunitSelectionTests")
+    {
+        var assembly = WarmTestHostTests.FixtureAssembly(fixture);
+        return new(_ => WorkspaceCopy.Create(Path.GetDirectoryName(assembly)!, assembly), TimeSpan.FromMinutes(1));
+    }
+
+    private static Task<WarmResult> RunAsync(WarmTestHost host, string mutant, string[]? tests = null) =>
+        host.RunAsync(new Dictionary<string, string> { ["RMUT"] = mutant }, new WarmRun(tests));
+}
 public sealed class MSTestWarmHostTests() : WarmTestHostTests("MSTestTests");
 
 public abstract class WarmTestHostTests(string fixture)
@@ -276,15 +399,14 @@ public abstract class WarmTestHostTests(string fixture)
     private WarmTestHostPool CreatePool(int workers) =>
         new(workers, _ => WorkspaceCopy.Create(Path.GetDirectoryName(TestAssembly)!, TestAssembly), TimeSpan.FromMinutes(1));
 
-    private string TestAssembly
+    private string TestAssembly => FixtureAssembly(fixture);
+
+    internal static string FixtureAssembly(string fixture)
     {
-        get
-        {
-            // This assembly runs from <repository>/tests/Rmut.TestHost.Tests/bin/<configuration>/net10.0.
-            var output = new DirectoryInfo(AppContext.BaseDirectory);
-            var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
-            return Path.Combine(repository, "fixtures", "WarmHost", fixture, "bin", output.Parent.Name, "net10.0", $"{fixture}.dll");
-        }
+        // This assembly runs from <repository>/tests/Rmut.TestHost.Tests/bin/<configuration>/net10.0.
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        return Path.Combine(repository, "fixtures", "WarmHost", fixture, "bin", output.Parent.Name, "net10.0", $"{fixture}.dll");
     }
 
     private static Dictionary<string, string> Select(string mutant) => new() { ["RMUT"] = mutant };
