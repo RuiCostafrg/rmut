@@ -116,6 +116,10 @@ They work with `--execution switched` and without `--switched-test-assembly`. Al
 - `--switched-original-build without-analyzers` builds the original projects without code analyzers and
   on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
   project with more than 150 source files, because it never gives memory back.
+- `--switched-baseline-tests beside-build` runs the baseline tests in a copy of the original build while MSBuild
+  builds the instrumented source. No mutant is tested before the baseline has passed. If it does not pass, or a
+  source file changed meanwhile, Rmut builds the original again and runs the tests on their own.
+  It cannot be combined with `--project-build-artifacts`.
 - `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
   `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing
   except that one source file changed. Use a directory outside the checkout.
@@ -128,6 +132,14 @@ Know this before you use `without-analyzers`:
   mutated project, Rmut reports its mutants as build failures.
 - Rmut keeps the normal build, and logs the reason, when a project, a package or the environment
   mentions `RunAnalyzers` or `RunAnalyzersDuringBuild`, or when it cannot follow an import.
+
+Know this before you use `beside-build`:
+
+- The tests share the processor and the memory with a build. A test that depends on timing can fail for that
+  reason, and Rmut then starts over, which takes longer than running the tests on their own from the start.
+- A test that follows a source path compiled into it reaches the workspace of the build, not its own copy. It
+  can then read instrumented source. Rmut notices when such a test leaves a source file changed, but not when it
+  only reads one, puts it back, or changes files in `bin` or `obj`.
 
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
