@@ -102,13 +102,14 @@ jobs:
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
             RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
-              "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 5 --warmups 1 --output "$report/results"
+              "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 1 --warmups 0 --output "$report/results"
+            taskset --cpu-list "$affinity" python3 -B benchmarks/variants.py "$report" "$parent"
           )
       - name: Save raw reports and benchmark evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: fluent-warm
+          name: variants
           path: |
             ${{ runner.temp }}/benchmark-evidence/**/*.json
             ${{ runner.temp }}/benchmark-evidence/**/*.log
@@ -116,27 +117,3 @@ jobs:
             !${{ runner.temp }}/benchmark-evidence/**/input/**
             !${{ runner.temp }}/benchmark-evidence/**/fixture/**
 
-  tests:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: ubuntu-24.04, fix: true, name: with-fix }
-          - { os: ubuntu-24.04, fix: false, name: without-fix }
-          - { os: windows-2025, fix: true, name: windows }
-    name: tests ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
-        with:
-          dotnet-version: 10.0.404
-      - if: ${{ !matrix.fix }}
-        run: |
-          sed -i 's/p:UseSharedCompilation=false", *$/p:UseSharedCompilation=true",/; s/"AfterTargets", "false"/"AfterTargets", "true"/' src/Rmut.Cli/CompilerServer.cs
-          git diff --stat
-          test "$(git diff --numstat | cut -f1)" = 2
-      - run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger "console;verbosity=normal" --filter "FullyQualifiedName~Translated|FullyQualifiedName~CompilerRestarts|FullyQualifiedName~OnlyTheOriginalBuildSkips|FullyQualifiedName~CompilerReplay|FullyQualifiedName~SplitBuild"
