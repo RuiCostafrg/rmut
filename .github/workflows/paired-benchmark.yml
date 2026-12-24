@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [warm]
+        part: [new, warm, sabotage]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -27,7 +27,7 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
       - name: New tests
         if: matrix.part == 'new'
-        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~FullSuiteDecides|FullyQualifiedName~NeverRunsFirst|FullyQualifiedName~LeakedRuntimeState|FullyQualifiedName~ConditionsAndGetters'
+        run: dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=normal' --filter 'FullyQualifiedName~KillsOfAProcess|FullyQualifiedName~FullSuiteDecides|FullyQualifiedName~NeverRunsFirst|FullyQualifiedName~LeakedRuntimeState|FullyQualifiedName~ConditionsAndGetters'
       - name: Warm host tests
         if: matrix.part == 'warm'
         run: |
@@ -44,13 +44,7 @@ jobs:
             grep -qE 'Failed: +[1-9]' "$1.log" || { echo "SABOTAGE CHECK DID NOT RUN $1"; tail -20 "$1.log"; bad=1; }
             echo "CHECKED $1"; grep -E 'Assert|Expected|Actual' "$1.log" | head -4; git checkout -- src
           }
-          # The selection decides survival by itself.
-          sed -i 's/result.Outcome is not (WarmOutcome.TimedOut or WarmOutcome.Crashed)/result.Outcome is WarmOutcome.Unknown/' $warm
-          check selection-decides FullSuiteDecides
-          # No control for the tests that run first.
-          sed -i 's/if (control.Outcome == WarmOutcome.Passed)$/if (control.Outcome != WarmOutcome.Unknown)/' $warm
-          check no-control NeverRunsFirst
-          # The final control is ignored.
-          sed -i 's/if (!await session.ConfirmWarmAsync(cancellation))/if (!await session.ConfirmWarmAsync(cancellation) \&\& timeout < TimeSpan.Zero)/' src/Rmut.Cli/NativeRunner.cs
-          check no-final-control LeakedRuntimeState
+          # Kills of a process that ended early are forgotten.
+          sed -i 's/while (lost.Count > 0)/while (lost.Count > 1000)/' $warm
+          check forget-lost-kills KillsOfAProcess
           exit $bad
