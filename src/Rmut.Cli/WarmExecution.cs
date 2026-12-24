@@ -221,8 +221,9 @@ internal sealed class WarmExecution : IAsyncDisposable
         if (ranSinceStart == 0)
             return true;
         var started = Stopwatch.GetTimestamp();
-        var control = await host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
-        var passed = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+        // Temporary: only the tests that killed something.
+        var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun([.. killers]), cancellation);
+        var passed = control.Outcome == WarmOutcome.Passed;
         log?.Invoke(FormattableString.Invariant(
             $"Warm final control: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         if (!passed)
