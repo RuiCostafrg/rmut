@@ -10,15 +10,15 @@ report, parent = map(Path, sys.argv[1:])
 [pair] = report.glob("results/pair-01/pair.json")
 sample = json.loads(pair.read_text())["rmut"]
 source = str(report / "results/pair-01/rmut/source")
-PGO = {"DOTNET_TieredPGO": "0"}
+PGO = "DOTNET_TieredPGO=0"
 KEEP = {"RMUT_LARGE": "150"}
 VARIANTS = {
     "base": {},
-    "pgo": PGO,
+    "pgo": {"RMUT_BUILD_ENV": PGO},
     "keep": KEEP,
-    "both": {**PGO, **KEEP},
-    "both-gen0": {**PGO, **KEEP, "DOTNET_GCgen0size": "0x4000000"},
-    "both-nonconcurrent": {**PGO, **KEEP, "DOTNET_gcConcurrent": "0"},
+    "both": {**KEEP, "RMUT_BUILD_ENV": PGO},
+    "both-gen0": {**KEEP, "RMUT_BUILD_ENV": PGO + ";DOTNET_GCgen0size=0x4000000"},
+    "both-nonconcurrent": {**KEEP, "RMUT_BUILD_ENV": PGO + ";DOTNET_gcConcurrent=0"},
 }
 env = dict(run.ENV)
 rows = []

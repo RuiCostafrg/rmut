@@ -101,8 +101,8 @@ jobs:
           sudo mkdir "$parent/harness"
           (
             sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$BASHPID" "$parent/harness"
-            RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py measure "$workload" \
-              "${common[@]}" "${production[@]}" --cgroup "$parent" --pairs 1 --warmups 0 --output "$report/results"
+            RMUT_PROFILE_PHASES=1 taskset --cpu-list "$affinity" python3 -B benchmarks/run.py compare "$workload" \
+              "${common[@]}" "${production[@]}" --cgroup "$parent" --output "$report/results"
             taskset --cpu-list "$affinity" python3 -B benchmarks/variants.py "$report" "$parent"
           )
       - name: Save raw reports and benchmark evidence
