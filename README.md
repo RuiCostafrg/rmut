@@ -78,9 +78,14 @@ instead of starting a process for each. Every mutant loads its own copy of your 
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
 timed out, Rmut runs that mutant in a new process and says so in the log. The tests that
-killed the last mutants run first, with the other tests of their classes. Before the first kill, and only when one file is mutated, the test class named after that file runs first: for `Calculator.cs` that is `CalculatorTests`, `CalculatorTest`, `CalculatorSpecs` or `CalculatorSpec`, with at most 50 tests. The log names the class. If none of them fails, the full suite decides, so this order only saves time. After the
-last mutant, Rmut runs the unchanged tests once more in that process. If they do not pass, it starts over without the warm host. State that .NET itself
-keeps, and files outside the workspace copy, can still pass from one mutant to the next. See
+killed the last mutants run first, with the other tests of their classes. For the first mutant,
+and only when one file is mutated, the test class named after that file runs first: for
+`Calculator.cs` that is `CalculatorTests`, `CalculatorTest`, `CalculatorSpecs` or
+`CalculatorSpec`, with at most 50 tests. The log names the class. If none of these tests fails,
+the full suite decides, so this order only saves time. After the last mutant, Rmut runs the
+unchanged tests once more in that process. If they do not pass, it starts over without the warm
+host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
+one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
 
 `--switched-build split` lowers peak memory. MSBuild and the compiler run one after the other

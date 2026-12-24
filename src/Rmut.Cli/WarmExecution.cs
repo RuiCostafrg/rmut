@@ -7,8 +7,9 @@ namespace Rmut.Cli;
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
-/// tests of their classes, because neighboring mutants often fail the same tests. Before the first kill, a test
-/// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full suite decides.
+/// tests of their classes, because neighboring mutants often fail the same tests. For the first mutant, a test
+/// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full
+/// suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
@@ -21,11 +22,12 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private readonly int expectedTests;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
-    // The tests to try before any test has killed a mutant.
+    // The tests to try for the first mutant, before any test has killed one.
     private string[] guess = [];
     // The most recent one comes first.
     private readonly List<string> killers = [];
-    // A failure counts only when these same tests, run together, passed with every switch off.
+    // A failure counts only when these same tests, run together, passed with every switch off in the same process. A
+    // test can need state that .NET keeps, which an earlier run left in one process and which the next process lacks.
     private HashSet<string> confirmed = new(StringComparer.Ordinal);
     private readonly HashSet<string> rejected = new(StringComparer.Ordinal);
     // A kill is clear when no other mutant ran in its process before. The others need a control of that process.
@@ -34,6 +36,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     private readonly List<string> lost = [];
     private int ranSinceStart;
     private bool usable;
+    private bool canRunFirst = true;
 
     private WarmExecution(Workspace template, string testAssembly, string selector, int expectedTests, TimeSpan timeout, Action<string>? log)
     {
@@ -148,6 +151,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     private void ProcessEnded()
     {
         ranSinceStart = 0;
+        confirmed = new(StringComparer.Ordinal);
         lost.AddRange(unconfirmed);
         unconfirmed.Clear();
     }
@@ -155,6 +159,8 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// <summary>The tests to run first, or null. They must have passed together in the same kind of process.</summary>
     private async Task<IReadOnlyCollection<string>?> FirstTestsAsync(CancellationToken cancellation)
     {
+        if (!canRunFirst)
+            return null;
         var recent = killers.Take(MaximumKillers).ToArray();
         var first = (recent.Length == 0 ? guess : recent).ToHashSet(StringComparer.Ordinal);
         foreach (var owner in recent.Select(ClassOf).Distinct(StringComparer.Ordinal))
@@ -167,10 +173,17 @@ internal sealed class WarmExecution : IAsyncDisposable
             return first.Count == 0 ? null : confirmed;
 
         var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun([.. first]), cancellation);
+        if (control.Retired is null && control.Outcome == WarmOutcome.Passed)
+            return confirmed = first;
         if (control.Retired is not null)
             ProcessEnded();
         if (control.Outcome == WarmOutcome.Passed)
-            return confirmed = first;
+        {
+            // Every process would end after its control, so none could run a mutant that the control covers.
+            canRunFirst = false;
+            log?.Invoke($"Warm first tests are off. Their control ended the process. {control.Retired}");
+            return null;
+        }
 
         guess = [];
         // The test that joined last is the one that the others passed without.
