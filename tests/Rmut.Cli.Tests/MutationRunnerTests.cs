@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Rmut.Cli.Tests;
 
-public sealed class MutationRunnerTests
+public sealed partial class MutationRunnerTests
 {
     private const string Source = """
         // A supplementary character 😀 and operators + && outside any expression.
@@ -331,6 +331,22 @@ public sealed class MutationRunnerTests
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Equal([Outcome.Killed, Outcome.Survived], report.Mutants.Select(mutant => mutant.Outcome));
         AssertLogged(log, "Switched compiler replay used.");
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task TranslatedResourcesDoNotStartACompilerServerThatNobodyStops()
+    {
+        using var servers = new CompilerServerLog();
+        using var fixture = new Fixture(TranslationExists + "Assert.Equal(5, Calculator.Tested());", ReplayableSource,
+            new Dictionary<string, string> { ["test/Messages.fr.resx"] = Translation }, replayable: true);
+        var log = new List<string>();
+        var report = await fixture.RunReplayAsync(log.Add, separateRestore: false, standalone: false, beforeBaseline: false);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        AssertLogged(log, "Switched compiler replay used.");
+        // The replay supports only Linux. Elsewhere Rmut may give up before it needs a server.
+        servers.AssertOnlyPrivate(required: OperatingSystem.IsLinux());
         fixture.AssertInputsUnchanged();
     }
 
@@ -781,7 +797,7 @@ public sealed class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
-    private sealed class Fixture : IDisposable
+    private sealed partial class Fixture : IDisposable
     {
         private readonly DirectoryInfo root = Directory.CreateTempSubdirectory("rmut-fixture-");
         private readonly RunOptions options;
@@ -939,6 +955,44 @@ public sealed class MutationRunnerTests
         }
 
         public void Dispose() => root.Delete(recursive: true);
+    }
+
+    // The SDK compiles a translation into an assembly of its own.
+    private const string TranslationExists =
+        "Assert.True(System.IO.File.Exists(System.IO.Path.Combine(System.AppContext.BaseDirectory, \"fr\", \"Calculator.Tests.resources.dll\"))); ";
+
+    private const string Translation = """
+        <root>
+          <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+          <resheader name="version"><value>2.0</value></resheader>
+          <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+          <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+          <data name="Hello"><value>Bonjour</value></data>
+        </root>
+        """;
+
+    /// <summary>Records which compiler servers the builds contact. A server that was already running counts too.</summary>
+    private sealed class CompilerServerLog : IDisposable
+    {
+        private readonly TemporaryDirectory logs = new();
+        private readonly EnvironmentVariable variable;
+
+        public CompilerServerLog() => variable = new("RoslynCommandLineLogFile", logs.Directory.FullName);
+
+        public void AssertOnlyPrivate(bool required = true)
+        {
+            var pipes = logs.Directory.EnumerateFiles().SelectMany(file => File.ReadLines(file.FullName))
+                .Where(line => line.Contains("open named pipe '", StringComparison.Ordinal))
+                .Select(line => line.Split('\'')[1]).Distinct().ToArray();
+            Assert.True(!required || pipes.Length != 0);
+            Assert.All(pipes, pipe => Assert.StartsWith("rmut-", pipe));
+        }
+
+        public void Dispose()
+        {
+            variable.Dispose();
+            logs.Dispose();
+        }
     }
 
     private sealed class EnvironmentVariable : IDisposable

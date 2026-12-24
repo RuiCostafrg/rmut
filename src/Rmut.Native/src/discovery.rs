@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::io;
 use std::ops::Range;
+use std::rc::Rc;
 use tree_sitter::{Node, Parser};
 
 pub struct Mutation<'a> {
@@ -14,7 +15,7 @@ pub struct Mutation<'a> {
     pub offset: usize,
     start: usize,
     end: usize,
-    switch: Option<Range<usize>>,
+    switch: Option<Rc<Switch>>,
 }
 
 impl Mutation<'_> {
@@ -50,9 +51,121 @@ fn tokens_merge(left: u8, right: u8) -> bool {
     }
 }
 
+/// An expression whose mutations share one build. Every operator inside `range`
+/// belongs to it. Mutations share it, so that one with no switch stays small.
+struct Switch {
+    range: Range<usize>,
+    form: Form,
+}
+
+/// How to choose between the alternatives without changing the type of the expression
+/// or the conversion that C# applies to it.
+#[derive(Clone, Copy)]
+enum Form {
+    Value,
+    Condition,
+    /// The offset of `=>` and the end of the property that it belongs to.
+    Getter(usize, usize),
+}
+
+fn switch_for(node: Node<'_>, source: &str) -> Option<Switch> {
+    match node.kind() {
+        "method_declaration" => switch_method(node, source),
+        "property_declaration" => switch_getter(node, source),
+        "if_statement" => {
+            let condition = node.child_by_field_name("condition")?;
+            (is_single_line(condition, source) && is_simple_condition(condition)).then(|| Switch {
+                range: condition.byte_range(),
+                form: Form::Condition,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn is_single_line(node: Node<'_>, source: &str) -> bool {
+    let text = &source[node.byte_range()];
+    !(text.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
+        || text.contains("//")
+        || text.contains("/*"))
+}
+
+fn switch_getter(property: Node<'_>, source: &str) -> Option<Switch> {
+    let returns = property.child_by_field_name("type")?;
+    let mut cursor = property.walk();
+    let arrow = property
+        .children(&mut cursor)
+        .find(|child| child.kind() == "arrow_expression_clause")?;
+    let mut cursor = arrow.walk();
+    let node = arrow
+        .named_children(&mut cursor)
+        .find(|child| child.kind() == "binary_expression")?;
+    let compares = !matches!(node.child_by_field_name("operator")?.kind(), "&&" | "||");
+    (&source[returns.byte_range()] == "bool"
+        && compares
+        && is_single_line(node, source)
+        && is_simple_condition(node))
+    .then(|| Switch {
+        range: node.byte_range(),
+        form: Form::Getter(arrow.start_byte(), property.end_byte()),
+    })
+}
+
+/// Accept only names, literals and calls. An assignment, a pattern or an `out` argument
+/// could give a variable its value, and the statements after the condition may need it.
+fn is_simple_condition(node: Node<'_>) -> bool {
+    fn is_atom(node: Node<'_>) -> bool {
+        match node.kind() {
+            "identifier" | "string_literal" | "character_literal" | "integer_literal"
+            | "null_literal" => true,
+            "member_access_expression" => {
+                node.child_by_field_name("expression")
+                    .is_some_and(|receiver| {
+                        receiver.kind() == "predefined_type" || is_atom(receiver)
+                    })
+                    && node
+                        .child_by_field_name("name")
+                        .is_some_and(|name| name.kind() == "identifier")
+            }
+            _ => false,
+        }
+    }
+
+    fn is_operand(node: Node<'_>) -> bool {
+        match node.kind() {
+            "prefix_unary_expression" => {
+                node.child(0).is_some_and(|token| token.kind() == "!")
+                    && node.named_child(0).is_some_and(is_operand)
+            }
+            "invocation_expression" => {
+                node.child_by_field_name("function").is_some_and(is_atom)
+                    && node.child_by_field_name("arguments").is_some_and(|list| {
+                        let mut cursor = list.walk();
+                        let simple = list.named_children(&mut cursor).all(|argument| {
+                            argument.kind() == "argument"
+                                && argument.child_count() == 1
+                                && argument.named_child(0).is_some_and(is_atom)
+                        });
+                        simple
+                    })
+            }
+            _ => is_atom(node),
+        }
+    }
+
+    let accepts = match node.child_by_field_name("operator").map(|op| op.kind()) {
+        Some("==" | "!=" | "<" | "<=" | ">" | ">=") => is_atom,
+        Some("&&" | "||") => is_operand,
+        _ => return false,
+    };
+    node.kind() == "binary_expression"
+        && ["left", "right"]
+            .into_iter()
+            .all(|side| node.child_by_field_name(side).is_some_and(accepts))
+}
+
 // Switch only complete expression-bodied methods with known primitive operands.
-// Every operator inside the returned range belongs to the switched expression.
-fn switch_range(method: Node<'_>, source: &str) -> Option<Range<usize>> {
+fn switch_method(method: Node<'_>, source: &str) -> Option<Switch> {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let returns = text(method.child_by_field_name("returns")?);
     if !matches!(returns, "int" | "bool") {
@@ -65,11 +178,7 @@ fn switch_range(method: Node<'_>, source: &str) -> Option<Range<usize>> {
     let node = arrow
         .named_children(&mut cursor)
         .find(|child| child.kind() == "binary_expression")?;
-    let expression = text(node);
-    if expression.contains(['\r', '\n', '\u{85}', '\u{2028}', '\u{2029}'])
-        || expression.contains("//")
-        || expression.contains("/*")
-    {
+    if !is_single_line(node, source) {
         return None;
     }
 
@@ -119,16 +228,21 @@ fn switch_range(method: Node<'_>, source: &str) -> Option<Range<usize>> {
         }),
         _ => false,
     };
-    eligible.then(|| node.byte_range())
+    eligible.then(|| Switch {
+        range: node.byte_range(),
+        form: Form::Value,
+    })
 }
 
 pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
-    let mut expressions = BTreeMap::<_, Vec<_>>::new();
+    let mut expressions = BTreeMap::<_, (_, Vec<_>)>::new();
     for mutant in mutations {
-        if let Some(range) = &mutant.switch {
+        if let Some(switch) = &mutant.switch {
+            let Switch { range, form } = switch.as_ref();
             expressions
                 .entry((range.start, range.end))
-                .or_default()
+                .or_insert((*form, Vec::new()))
+                .1
                 .push(mutant);
         }
     }
@@ -138,20 +252,43 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
 
     let mut result = String::new();
     let mut cursor = 0;
-    for ((start, end), mutants) in expressions {
-        result.push_str(&source[cursor..start]);
-        result.push('(');
-        for mutant in mutants {
+    for ((start, end), (form, mutants)) in expressions {
+        let original = &source[start..end];
+        let alternatives = mutants.iter().map(|mutant| {
+            let selected = format!(
+                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\"",
+                mutant.id
+            );
             let left = &source[start..mutant.start];
             let right = &source[mutant.end..end];
-            let replacement = mutant.replacement.as_ref();
-            write!(result,
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\" ? ({left} {replacement} {right}) : ",
-                mutant.id).expect("writing to String cannot fail");
+            (selected, format!("{left} {} {right}", mutant.replacement))
+        });
+        if let Form::Getter(arrow, property_end) = form {
+            // Each `return` converts its own alternative to the type of the property.
+            result.push_str(&source[cursor..arrow]);
+            result.push_str("{ get { ");
+            for (selected, alternative) in alternatives {
+                write!(result, "if ({selected}) return {alternative}; ")
+                    .expect("writing to String cannot fail");
+            }
+            result.push_str("return");
+            result.push_str(&source[arrow + "=>".len()..property_end]);
+            result.push_str(" } }");
+            cursor = property_end;
+            continue;
         }
+        // A condition can have any type with a truth operator, so test each alternative by itself.
+        let test = match form {
+            Form::Condition => " ? true : false",
+            _ => "",
+        };
+        result.push_str(&source[cursor..start]);
         result.push('(');
-        result.push_str(&source[start..end]);
-        result.push_str("))");
+        for (selected, alternative) in alternatives {
+            write!(result, "{selected} ? (({alternative}){test}) : ")
+                .expect("writing to String cannot fail");
+        }
+        write!(result, "(({original}){test}))").expect("writing to String cannot fail");
         cursor = end;
     }
     result.push_str(&source[cursor..]);
@@ -242,7 +379,7 @@ pub fn discover<'a>(
     let mut can_instrument = switched;
     let mut excluded_end = 0;
     let mut misread = None;
-    // The walk reaches a method before the expressions inside it.
+    // The walk reaches a member or a statement before the expressions inside it.
     let mut switchable = None;
     'walk: loop {
         let node = cursor.node();
@@ -272,8 +409,13 @@ pub fn discover<'a>(
             excluded_end = node.end_byte();
         }
         let included = node.start_byte() >= excluded_end;
-        if switched && node.kind() == "method_declaration" {
-            switchable = switch_range(node, source);
+        if switched
+            && matches!(
+                node.kind(),
+                "method_declaration" | "property_declaration" | "if_statement"
+            )
+        {
+            switchable = switch_for(node, source).map(Rc::new);
         }
         if included && node.kind() == "binary_expression" {
             if let Some(operator) = node
@@ -300,7 +442,7 @@ pub fn discover<'a>(
                     let operator = operator.byte_range();
                     let switch = switchable
                         .clone()
-                        .filter(|range: &Range<usize>| range.contains(&operator.start));
+                        .filter(|switch: &Rc<Switch>| switch.range.contains(&operator.start));
                     for &replacement in alternatives {
                         edits.push(Edit {
                             range: operator.clone(),
@@ -391,7 +533,7 @@ pub fn discover<'a>(
 struct Edit<'a> {
     range: Range<usize>,
     replacement: Cow<'a, str>,
-    switch: Option<Range<usize>>,
+    switch: Option<Rc<Switch>>,
 }
 
 fn skip_stryker_subtree(node: Node<'_>, source: &str) -> bool {
@@ -950,7 +1092,7 @@ mod tests {
     }
 
     #[test]
-    fn switches_only_whole_primitive_method_bodies() {
+    fn switches_only_whole_expressions_that_keep_their_meaning() {
         for (member, expected) in [
             ("int M(int a, int b) => a + b * 2;", vec!["a + b * 2"; 2]),
             ("int M(int a) => /* note */ a + 1;", vec!["a + 1"]),
@@ -964,6 +1106,29 @@ mod tests {
             ("int P => 1 + 2;", vec![""]),
             // A property after a switched method must not inherit its range.
             ("int M(int a) => a + 1; int P => 1 + 2;", vec!["a + 1", ""]),
+            ("bool P => i < w.Count;", vec!["i < w.Count"; 2]),
+            ("bool P => a && b;", vec![""]),
+            ("object P => a == b;", vec![""]),
+            ("void M() { if (t == \"\") N(); }", vec!["t == \"\""]),
+            ("void M() { if (s == null) N(); }", vec!["s == null"]),
+            ("void M() { if (a < b && c) N(); }", vec![""; 3]),
+            (
+                "void M() { if (char.IsControl(c) && !q) N(); }",
+                vec!["char.IsControl(c) && !q"],
+            ),
+            // These conditions give a variable its value.
+            ("void M() { if (T(out x) && b) N(); }", vec![""]),
+            ("void M() { if (T(out var x) && b) N(); }", vec![""]),
+            ("void M() { if (o is int x && b) N(); }", vec![""]),
+            ("void M() { if ((x = y) == z) N(); }", vec![""]),
+            ("void M() { if (a // note\n && b) N(); }", vec![""]),
+            ("void M() { if (b) N(a == c); }", vec![""]),
+            ("void M() { while (a < b) N(); }", vec![""; 2]),
+            // The condition of the inner statement ends the outer one.
+            (
+                "void M() { if (a < b) { if (N(a + b)) N(); } else if (c == d) N(); }",
+                vec!["a < b", "a < b", "", "c == d"],
+            ),
         ] {
             let source = format!("class C {{ {member} }}");
             let mut parser = Parser::new();
@@ -975,9 +1140,38 @@ mod tests {
                 .mutations;
             let switched: Vec<_> = mutations
                 .iter()
-                .map(|mutation| mutation.switch.clone().map_or("", |range| &source[range]))
+                .map(|mutation| {
+                    mutation
+                        .switch
+                        .clone()
+                        .map_or("", |switch| &source[switch.range.clone()])
+                })
                 .collect();
             assert_eq!(switched, expected, "{member}");
         }
+    }
+
+    #[test]
+    fn keeps_the_conversions_of_getters_and_conditions() {
+        let source = "class C {\n    bool P => // note\n        i < n;\n    void M() { if (a && !b) N(); }\n}\n";
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let found = discover(&mut parser, "C.cs", source, source, false, true).unwrap();
+        let mut switched = instrument(source, &found.mutations, "S").unwrap();
+        for (index, mutation) in found.mutations.iter().enumerate() {
+            switched = switched.replace(
+                &format!(
+                    "global::System.Environment.GetEnvironmentVariable(\"S\") == \"{}\"",
+                    mutation.id
+                ),
+                &format!("s{index}"),
+            );
+        }
+        assert_eq!(
+            switched,
+            "class C {\n    bool P { get { if (s0) return i  >  n; if (s1) return i  <=  n; return // note\n        i < n; } }\n    void M() { if ((s2 ? ((a  ||  !b) ? true : false) : ((a && !b) ? true : false))) N(); }\n}\n"
+        );
     }
 }

@@ -15,14 +15,14 @@ internal sealed class CompilerReplay : IDisposable
     private readonly string projectContents;
     private readonly bool directBaseline;
 
-    private CompilerReplay(string project, string framework, string testProject, string testAssembly, bool captureAttribution, bool directBaseline, bool split)
+    private CompilerReplay(string project, string framework, string testProject, string testAssembly, CompilerServer server, bool captureAttribution, bool directBaseline, bool split)
     {
         this.project = project;
         this.framework = framework;
         this.testAssembly = testAssembly;
         this.testProject = testProject;
         this.directBaseline = directBaseline;
-        var target = new XElement("Project",
+        var target = new XElement("Project", server.Targets(),
             new XElement("Target", new XAttribute("Name", "RmutCaptureCompilerPlan"),
                 new XAttribute("AfterTargets", "CoreCompile"),
                 new XAttribute("Condition", "'$(MSBuildProjectFullPath)' == '$(RmutCaptureProject)'"),
@@ -153,7 +153,7 @@ internal sealed class CompilerReplay : IDisposable
             if (expectedTest != testAssembly)
                 return null;
             rejection = null;
-            return new CompilerReplay(project, framework, testProject, testAssembly, captureAttribution, directBaseline, split);
+            return new CompilerReplay(project, framework, testProject, testAssembly, server, captureAttribution, directBaseline, split);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or XmlException or ArgumentException)
         {

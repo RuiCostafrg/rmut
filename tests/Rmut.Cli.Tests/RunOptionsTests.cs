@@ -54,7 +54,30 @@ public sealed class RunOptionsTests
         Assert.True(RunOptions.TryParse((Replay + " --mutate-file src/A.cs").Split(' '), out _));
     }
 
+    private const string Reuse = Required + " --execution switched --switched-project-build reuse-baseline";
+
+    [Fact]
+    public void ReadsTheProjectBuildOptions()
+    {
+        Assert.True(RunOptions.TryParse(Reuse.Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, Switched: true, ReuseProjectBuild: true), options);
+        Assert.True(RunOptions.TryParse((Reuse + " --switched-test-host warm --switched-project-compiler private-server" +
+            " --switched-original-build without-analyzers --mutate-file A.cs --test-framework net10.0" +
+            " --cache-inputs i --project-build-artifacts d").Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, Switched: true, MutateFile: "A.cs", TestFramework: "net10.0",
+            WarmTestHost: true, ReuseProjectBuild: true, UseProjectCompilerServer: true, SkipOriginalAnalyzers: true,
+            ProjectArtifacts: new("d", "i")), options);
+    }
+
     [Theory]
+    [InlineData(Required + " --switched-project-build reuse-baseline")]
+    [InlineData(Replay + " --switched-project-build reuse-baseline")]
+    [InlineData(Reuse + " --switched-project-compiler other")]
+    [InlineData(Reuse + " --switched-original-build other")]
+    [InlineData(Required + " --execution switched --switched-project-compiler private-server")]
+    [InlineData(Required + " --execution switched --switched-original-build without-analyzers")]
+    [InlineData(Reuse + " --project-build-artifacts d --cache-inputs i")]
+    [InlineData(Reuse + " --project-build-artifacts d --mutate-file A.cs")]
     [InlineData(Required + " --switched-test-host warm")]
     [InlineData(Replay + " --switched-test-host other")]
     [InlineData(Replay + " --switched-test-host warm --switched-workers 2 --switched-tests-isolated true")]
