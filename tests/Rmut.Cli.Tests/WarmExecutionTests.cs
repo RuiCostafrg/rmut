@@ -65,9 +65,10 @@ public sealed partial class MutationRunnerTests
     public async Task ClassNamedAfterTheFileIsOnlyAGuess()
     {
         // The class with the matching name misses every mutant in Sum, so the other class has to kill them.
+        // CalculatorTestsForSum only starts with that name, so it is not chosen.
         using var fixture = new Fixture("", TwoMethods, Tests("""
             public class CalculatorTests { [Fact] public void Subtracts() => Assert.Equal(1, Calculator.Difference(3, 2)); }
-            public class SumTests { [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4)); }
+            public class CalculatorTestsForSum { [Fact] public void Adds() => Assert.Equal(7, Calculator.Sum(1, 2, 4)); }
             """));
         var log = new List<string>();
         var fresh = await fixture.RunNativeAsync();
@@ -75,6 +76,7 @@ public sealed partial class MutationRunnerTests
 
         Assert.Equal([Outcome.Killed, Outcome.Killed, Outcome.Killed, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
         Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        Assert.Contains("Warm first guess: CalculatorTests, named after Calculator.", log);
         Assert.Equal([$"Warm first tests killed {warm.Mutants[1].Id}."],
             log.Where(line => line.StartsWith("Warm first tests ", StringComparison.Ordinal)));
     }
