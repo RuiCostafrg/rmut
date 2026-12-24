@@ -24,6 +24,8 @@ internal sealed class ProjectCompiler
         "unsafe", "utf8output", "warn", "warnaserror"
     };
 
+    private const string FailedAnalyzer = "AD0001";
+
     private readonly CSharpCommandLineArguments arguments;
     private readonly CSharpCompilation original;
     private readonly Dictionary<string, SyntaxTree> trees;
@@ -232,6 +234,10 @@ internal sealed class ProjectCompiler
             (rule.IsEnabledByDefault && (rule.DefaultSeverity == DiagnosticSeverity.Error ||
                 (warningsStop && rule.DefaultSeverity == DiagnosticSeverity.Warning)));
 
+        // An analyzer that fails is a warning too, which any of them can cause.
+        var failuresStop = warningsStop || raised is null || raised.Contains(FailedAnalyzer) ||
+            (options.TryGetValue(FailedAnalyzer, out var failed) && StopsBuild(failed));
+
         var loader = new AnalyzerLoader();
         var selected = ImmutableArray.CreateBuilder<DiagnosticAnalyzer>();
         var found = new List<ISourceGenerator>();
@@ -251,7 +257,7 @@ internal sealed class ProjectCompiler
                 return $"The project uses the source generator {library}.";
             found.AddRange(added);
             selected.AddRange(reference.GetAnalyzers(LanguageNames.CSharp)
-                .Where(analyzer => analyzer is not DiagnosticSuppressor && analyzer.SupportedDiagnostics.Any(CanStop)));
+                .Where(analyzer => analyzer is not DiagnosticSuppressor && (failuresStop || analyzer.SupportedDiagnostics.Any(CanStop))));
             if (failure is not null)
                 return $"The code analyzer {library} could not be loaded: {failure}";
         }

@@ -142,30 +142,38 @@ fixed ports, absolute paths, and databases. Use one worker if isolation is uncer
 ### Building mutants in memory
 
 `--mutant-build in-memory` replaces most of the builds in fresh execution. It is off by default. Rmut builds the
-original projects as usual. A separate process then keeps the mutated project in memory, using the compiler of the SDK that
-built it, and compiles only the changed file of each mutant again. Rmut puts the new assembly and symbol file into a copy
-of the original build and runs the full suite there in a new process, as it does without the option.
+original projects as usual. A separate process then keeps the mutated project in memory, using the compiler of the SDK
+that built it, and compiles only the changed file of each mutant again. Rmut puts the new assembly and symbol file into a
+copy of the original build and runs the full suite there in a new process, as it does without the option.
 
-In every run, Rmut first compiles the unchanged project this way. The assembly, the symbol file, the reference assembly and the documentation file must
-be byte for byte the ones that MSBuild wrote. If they are not, every mutant gets a normal build. The same happens, and the log
-gives the reason, when the project:
+In every run, Rmut first compiles the unchanged project this way. The assembly, the symbol file, the reference assembly
+and the documentation file must be byte for byte the ones that MSBuild wrote. If they are not, every mutant gets a normal
+build. The same happens, and the log gives the reason, when the project:
 
 - is built for more than one target framework, or is not a library
 - uses signing, resources or any other compiler option that Rmut does not know
 - uses a source generator that is not part of .NET
-- has a build step that Rmut does not know, in any project of the build, such as one that runs a command or changes the assembly
+- has a build step that Rmut does not know, in any project of the build, such as one that runs a command or changes the
+  assembly, or defines a build step inside a project file
+- lets MSBuild treat a warning as an error without telling the compiler, such as with `MSBuildTreatWarningsAsErrors`, or
+  with `-warnaserror` in a `Directory.Build.rsp`. `WarningsAsErrors` and `TreatWarningsAsErrors` are fine.
+- selects another compiler with `CscToolPath` or `CscToolExe`
 - writes no reference assembly or no separate symbol file. .NET Standard projects write no reference assembly by default.
 
 A single mutant gets a normal build, and the log says why, when it:
 
-- changes the reference assembly. Public constants and default values of parameters are copied into the projects that use them.
+- changes the reference assembly. Public constants and default values of parameters are copied into the projects that use
+  them.
 - changes which libraries the assembly uses
 - triggers a warning that the project treats as an error, or an error from a code analyzer
 - is in a file that another compile uses too, or that the build copies
 - ends the test process, runs into the time limit or gives no clear result
 
 A mutant that does not compile is reported as a build failure without a normal build, but only for errors that no
-project setting can turn off. The option needs the .NET 10 SDK or later, and cannot be combined with switched execution or the outcome cache.
+project setting can turn off. Rmut searches the project's own files, but not the files of packages or MSBuild files
+installed for the user, for properties that read a file and for build steps defined inside them. It does not know what an
+extra MSBuild logger does either. The option needs the .NET 10 SDK or later, and cannot be combined with switched execution or the outcome
+cache.
 
 ## Verify a local package
 

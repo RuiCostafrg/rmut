@@ -57,9 +57,9 @@ public sealed partial class MutationRunnerTests
                 private static partial System.Text.RegularExpressions.Regex Pattern();
             }
             """);
-        // Comparing a byte with a negative number is only a warning by default.
+        // Comparing a byte with a negative number, or an analyzer that fails, is only a warning by default.
         fixture.Replace("prod/Calculator.csproj", """
-            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652</WarningsAsErrors><PathMap>$(MSBuildProjectDirectory)=/_/</PathMap></PropertyGroup></Project>
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><WarningsAsErrors>CS0652;AD0001</WarningsAsErrors><PathMap>$(MSBuildProjectDirectory)=/_/</PathMap></PropertyGroup></Project>
             """);
         // This rule accepts "Count() >= 0" and rejects the mutant "Count() > 0".
         fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1827.severity = error\n");
@@ -132,6 +132,27 @@ public sealed partial class MutationRunnerTests
         Assert.DoesNotContain(log, line => line.StartsWith("In-memory build ready", StringComparison.Ordinal));
     }
 
+    // MSBuild stops the build for this warning, and the compiler never hears of the setting.
+    [Theory]
+    [InlineData("<PropertyGroup><MSBuildTreatWarningsAsErrors>true</MSBuildTreatWarningsAsErrors></PropertyGroup>", "", "")]
+    [InlineData("", "Directory.Build.rsp", "-warnaserror:CS0652")]
+    public async Task WarningsThatOnlyMSBuildTreatsAsErrorsKeepTheNormalBuild(string project, string file, string content)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.True(Calculator.Small(102));",
+            "public static class Calculator { public static bool Small(byte value) => value == 2 + 100; }");
+        fixture.Replace("prod/Calculator.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\">{project}</Project>");
+        if (file.Length != 0)
+            fixture.Add(file, content);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        Assert.Equal([Outcome.Killed, Outcome.BuildFailed], report.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Contains("treats warnings as errors", Assert.Single(log, line => line.StartsWith(Unavailable, StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task SourcesThatTheBuildUsesTwiceKeepTheNormalBuild()
     {
@@ -173,6 +194,8 @@ public sealed partial class MutationRunnerTests
         // A second target framework is a second compile of the project.
         Assert.Contains("compiled the project 2 times", await StartAsync(record with { Production = [compile, compile] }), StringComparison.Ordinal);
         Assert.Contains("step Exec", await StartAsync(record with { Steps = [.. record.Steps, record.Steps[0] with { Task = "Exec" }] }), StringComparison.Ordinal);
+        Assert.Contains("step Copy", await StartAsync(record with { Steps = [.. record.Steps,
+            record.Steps.First(step => step.Task == "Copy") with { Assembly = Path.Combine(workspace.Root, "Copy.dll") }] }), StringComparison.Ordinal);
         foreach (var (option, reason) in new[]
         {
             ("/target:exe", "not a library"), ("/deterministic-", "not deterministic"), ("/debug:embedded", "symbol file"),
@@ -191,14 +214,41 @@ public sealed partial class MutationRunnerTests
     [InlineData("<Project><PropertyGroup><A>$([System.IO.File]::Exists('a.txt'))</A></PropertyGroup></Project>", true)]
     [InlineData("<Project><PropertyGroup><A>$([System.IO.File]::ReadAllText('prod/Calculator.cs'))</A></PropertyGroup></Project>", false)]
     [InlineData("<Project><PropertyGroup><A>$([MSBuild]::GetFileHash('prod/Calculator.cs'))</A></PropertyGroup></Project>", false)]
+    [InlineData("<Project><UsingTask TaskName=\"Copy\" TaskFactory=\"RoslynCodeTaskFactory\" AssemblyFile=\"a.dll\" /></Project>", false)]
     public void ProjectsThatReadFilesWhileLoadingAreRefused(string content, bool accepted)
     {
         using var directory = new TemporaryDirectory();
         var root = directory.Directory.FullName;
         File.WriteAllText(Path.Combine(root, "Directory.Build.props"), content);
-        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], []);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], [], []);
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSteps(record, root) is null);
+    }
+
+    [Theory]
+    [InlineData("WarningsAsErrors=CS0652;SYSLIB0011|MSBuildWarningsAsErrors=CS0652", "/warnaserror+:CS0652,SYSLIB0011", true)]
+    [InlineData("MSBuildWarningsAsErrors=CS0652;CS0168|WarningsAsErrors=CS0652", "/warnaserror+:CS0652", false)]
+    [InlineData("TreatWarningsAsErrors=true", "/warnaserror+", true)]
+    [InlineData("TreatWarningsAsErrors=false", "/warnaserror-", true)]
+    [InlineData("MSBuildTreatWarningsAsErrors=true", "/warnaserror-", false)]
+    [InlineData("TreatWarningsAsErrors=true|MSBuildWarningsNotAsErrors=CS0652", "/warnaserror+ /warnaserror-:CS0652", true)]
+    [InlineData("TreatWarningsAsErrors=true|MSBuildWarningsNotAsErrors=CS0168", "/warnaserror+ /warnaserror-:CS0652", false)]
+    [InlineData("CscToolPath=tools", "", false)]
+    [InlineData("Directory.Build.rsp=-nologo\n# -warnaserror", "", true)]
+    [InlineData("Directory.Build.rsp=-nologo -warnaserror", "", false)]
+    [InlineData("Directory.Build.rsp=/ERR:CS0652", "", false)]
+    [InlineData("Directory.Build.rsp=@more.rsp", "", false)]
+    public void WarningsThatOnlyMSBuildTreatsAsErrorsAreRefused(string settings, string arguments, bool accepted)
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        var values = settings.Split('|').Select(setting => setting.Split('=', 2)).ToDictionary(setting => setting[0], setting => setting[1]);
+        if (values.TryGetValue("Directory.Build.rsp", out var options))
+            File.WriteAllText(Path.Combine(root, "Directory.Build.rsp"), options);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", arguments.Split(' '), [])], [], [], [values]);
+
+        Assert.Equal(accepted, InMemoryBuildGuard.CheckSettings(record, root) is null);
+        Assert.NotNull(InMemoryBuildGuard.CheckSettings(record with { Settings = [] }, root));
     }
 
     [Theory]
@@ -209,7 +259,7 @@ public sealed partial class MutationRunnerTests
     public void SourcesOfAnotherCompileAreFound(string argument, bool shared)
     {
         var root = Path.GetTempPath();
-        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], []);
+        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], [], []);
 
         Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
     }

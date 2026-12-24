@@ -64,6 +64,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         {
             if (InMemoryBuildGuard.CheckSteps(record, workspace.Root) is { } step)
                 return (null, step);
+            if (InMemoryBuildGuard.CheckSettings(record, workspace.Root) is { } setting)
+                return (null, setting);
 
             string Original(string path) => original.Map(path);
             var symbols = Path.ChangeExtension(assembly, ".pdb");

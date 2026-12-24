@@ -13,23 +13,26 @@ internal static partial class InMemoryBuildGuard
     // except the ones that copy it, and those copies are found by their content.
     private static readonly HashSet<string> KnownTasks = new(StringComparer.Ordinal)
     {
-        "AllowEmptyTelemetry", "ApplyImplicitVersions", "AssignCulture", "AssignProjectConfiguration", "AssignTargetPath",
-        "CallTarget", "CheckForDuplicateFrameworkReferences", "CheckForDuplicateItems", "CheckForDuplicateNuGetItemsTask",
-        "CheckForImplicitPackageReferenceOverrides", "CheckForUnsupportedWinMDReferences",
-        "CheckIfPackageReferenceShouldBeFrameworkReference", "CombineTargetFrameworkInfoProperties", "CombineXmlElements",
-        "ConvertToAbsolutePath", "Copy", "CopyRefAssembly", "CreateAppHost", "CreateCSharpManifestResourceName", "Csc", "Delete",
-        "FindAppConfigFile", "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
-        "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask", "GetFrameworkPath",
-        "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask", "GetProjectReferencesFromAssetsFileTask",
-        "GetProjectTargetFrameworksTask", "GetReferenceNearestTargetFrameworkTask", "GetRestoreDotnetCliToolsTask",
-        "GetRestoreFrameworkReferencesTask", "GetRestoreNuGetAuditSuppressionsTask", "GetRestorePackageDownloadsTask",
-        "GetRestorePackageReferencesTask", "GetRestoreProjectReferencesTask", "GetRestoreProjectStyleTask",
-        "GetRestorePrunePackageReferencesTask", "GetRestoreSettingsTask", "Hash", "JoinItems", "MakeDir", "Message",
-        "Microsoft.CodeAnalysis.BuildTasks.MapSourceRoots", "MSBuild", "NETSdkInformation", "NuGetMessageTask", "PackTask", "ProcessFrameworkReferences", "ReadLinesFromFile",
-        "RemoveDuplicates", "ResolveAppHosts", "ResolveAssemblyReference", "ResolveFrameworkReferences", "ResolveKeySource",
-        "ResolvePackageAssets", "ResolvePackageFileConflicts", "ResolveTargetingPackAssets", "RestoreTask",
-        "SetRidAgnosticValueForProjects", "ShowPreviewMessage", "Touch", "ValidateExecutableReferences",
-        "WarnForInvalidProjectsTask", "WriteCodeFragment", "WriteLinesToFile"
+        "AllowEmptyTelemetry", "ApplyImplicitVersions", "AssignCulture", "AssignProjectConfiguration",
+        "AssignTargetPath", "CallTarget", "CheckForDuplicateFrameworkReferences", "CheckForDuplicateItems",
+        "CheckForDuplicateNuGetItemsTask", "CheckForImplicitPackageReferenceOverrides",
+        "CheckForUnsupportedWinMDReferences", "CheckIfPackageReferenceShouldBeFrameworkReference",
+        "CombineTargetFrameworkInfoProperties", "CombineXmlElements", "ConvertToAbsolutePath", "Copy",
+        "CopyRefAssembly", "CreateAppHost", "CreateCSharpManifestResourceName", "Csc", "Delete", "FindAppConfigFile",
+        "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
+        "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask",
+        "GetFrameworkPath", "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask",
+        "GetProjectReferencesFromAssetsFileTask", "GetProjectTargetFrameworksTask",
+        "GetReferenceNearestTargetFrameworkTask", "GetRestoreDotnetCliToolsTask", "GetRestoreFrameworkReferencesTask",
+        "GetRestoreNuGetAuditSuppressionsTask", "GetRestorePackageDownloadsTask", "GetRestorePackageReferencesTask",
+        "GetRestoreProjectReferencesTask", "GetRestoreProjectStyleTask", "GetRestorePrunePackageReferencesTask",
+        "GetRestoreSettingsTask", "Hash", "JoinItems", "MakeDir", "Message",
+        "Microsoft.CodeAnalysis.BuildTasks.MapSourceRoots", "MSBuild", "NETSdkInformation", "NuGetMessageTask",
+        "PackTask", "ProcessFrameworkReferences", "ReadLinesFromFile", "RemoveDuplicates", "ResolveAppHosts",
+        "ResolveAssemblyReference", "ResolveFrameworkReferences", "ResolveKeySource", "ResolvePackageAssets",
+        "ResolvePackageFileConflicts", "ResolveTargetingPackAssets", "RestoreTask", "SetRidAgnosticValueForProjects",
+        "ShowPreviewMessage", "Touch", "ValidateExecutableReferences", "WarnForInvalidProjectsTask",
+        "WriteCodeFragment", "WriteLinesToFile"
     };
 
     // These parts of the SDK look for the Git repository and the address of its server.
@@ -46,6 +49,71 @@ internal static partial class InMemoryBuildGuard
     [GeneratedRegex(@"\[\s*System\.IO\.File\s*\]\s*::\s*Exists\b", RegexOptions.IgnoreCase)]
     private static partial Regex ExistenceCheck();
 
+    // A task that is written inside a project file can replace a known one, and the build then shows the known name.
+    [GeneratedRegex(@"\bTaskFactory\s*=", RegexOptions.IgnoreCase)]
+    private static partial Regex InlineTask();
+
+    // MSBuild reads its options from these files. Another response file can hold more of them.
+    private static readonly string[] ResponseFiles = ["Directory.Build.rsp", "MSBuild.rsp"];
+
+    [GeneratedRegex(@"^(?!\s*\#).*([-/](warnaserror|err)\b|@)", RegexOptions.IgnoreCase | RegexOptions.Multiline)]
+    private static partial Regex WarningSwitch();
+
+    /// <summary>
+    /// MSBuild can turn a warning of the compiler into an error afterwards. Returns a reason when it does so for a
+    /// warning that the compiler was not told to treat as an error, because compiling in memory would miss that.
+    /// </summary>
+    public static string? CheckSettings(BuildRecord record, string root)
+    {
+        if (record.Settings.Length == 0)
+            return "The settings of the project are unknown.";
+        HashSet<string> errors = new(StringComparer.OrdinalIgnoreCase), warnings = new(StringComparer.OrdinalIgnoreCase);
+        var all = false;
+        foreach (var argument in record.Production[0].Arguments)
+        {
+            if (argument.StartsWith("/warnaserror", StringComparison.OrdinalIgnoreCase))
+            {
+                var option = argument["/warnaserror".Length..].Split(':', 2);
+                if (option.Length == 1)
+                    all = option[0] != "-";
+                else
+                    (option[0] == "-" ? warnings : errors).UnionWith(Codes(option[1]));
+            }
+        }
+        errors.ExceptWith(warnings);
+
+        foreach (var settings in record.Settings)
+        {
+            string Value(string name) => settings.GetValueOrDefault(name, "").Trim();
+            if (Value("CscToolPath").Length != 0 || Value("CscToolExe").Length != 0)
+                return "The project selects its own compiler.";
+            var everyWarning = new[] { "MSBuildTreatWarningsAsErrors", "TreatWarningsAsErrors" }
+                .Any(name => !Value(name).Equals("false", StringComparison.OrdinalIgnoreCase) && Value(name).Length != 0);
+            if (everyWarning && (!all || !warnings.IsSubsetOf(Codes(Value("MSBuildWarningsNotAsErrors")))))
+                return "MSBuild treats warnings as errors that the compiler does not.";
+            if (Codes(Value("MSBuildWarningsAsErrors")).Concat(Codes(Value("WarningsAsErrors")))
+                    .FirstOrDefault(code => !errors.Contains(code) && (!all || warnings.Contains(code))) is { } missing)
+                return $"MSBuild treats warnings as errors that the compiler does not: {missing}.";
+        }
+
+        // This switch is not a setting of the project. MSBuild looks for the files in every directory above it and in its own.
+        var directories = new List<DirectoryInfo> { new(record.Sdk) };
+        for (var parent = Directory.GetParent(root); parent is not null; parent = parent.Parent)
+            directories.Add(parent);
+        var nested = new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 };
+        foreach (var file in directories.SelectMany(directory => directory.EnumerateFiles("*.rsp"))
+            .Concat(new DirectoryInfo(root).EnumerateFiles("*.rsp", nested)))
+        {
+            if (ResponseFiles.Contains(file.Name, StringComparer.OrdinalIgnoreCase) &&
+                WarningSwitch().IsMatch(File.ReadAllText(file.FullName)))
+                return $"{file.Name} treats warnings as errors, or reads another response file.";
+        }
+        return null;
+    }
+
+    private static string[] Codes(string list) =>
+        list.Split([';', ','], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
     /// <summary>Returns the reason why this build keeps every mutant on the normal build, or null.</summary>
     public static string? CheckSteps(BuildRecord record, string root)
     {
@@ -58,13 +126,19 @@ internal static partial class InMemoryBuildGuard
                     SourceControlTasks.Any(prefix => step.Task.StartsWith(prefix, StringComparison.Ordinal))
                 : !Workspace.Contains(root, file) && KnownPackageFiles.Contains(Path.GetFileName(file)) &&
                   PackageTasks.Contains(step.Task);
+            // UsingTask can put another assembly behind a known name. MSBuild gives no path for an assembly of its own.
+            known = known && (step.Assembly is null || !Path.IsPathFullyQualified(step.Assembly) ||
+                Workspace.Contains(record.Sdk, step.Assembly));
             if (!known)
                 return $"The build runs the step {step.Task} of {Path.GetFileName(file)}.";
         }
         foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(OriginalBuildGuard.IsBuildFile))
         {
-            if (FileFunction().IsMatch(ExistenceCheck().Replace(File.ReadAllText(file), "")))
+            var text = File.ReadAllText(file);
+            if (FileFunction().IsMatch(ExistenceCheck().Replace(text, "")))
                 return $"{Path.GetFileName(file)} reads a file while MSBuild loads the project.";
+            if (InlineTask().IsMatch(text))
+                return $"{Path.GetFileName(file)} contains a build step of its own.";
         }
         return null;
     }
