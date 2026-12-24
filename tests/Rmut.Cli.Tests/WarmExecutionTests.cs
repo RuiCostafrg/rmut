@@ -293,6 +293,48 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task OnlyATestWithoutAKillShowsTheLeakBehindAFalseKill()
+    {
+        // The first mutant leaks a switch. The original Stable gives 0 either way, but its mutant gives 0 only without the
+        // leak. The tests that killed something therefore pass in the final control, and only OtherTests shows the leak.
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int Tested(int a, int b) => Leak(Sum(a, b));
+                private static int Sum(int a, int b) => a + b;
+                public static int Stable() => Zero(System.AppContext.TryGetSwitch("Calculator.Leak", out _) ? 1 : 0);
+                private static int Zero(int leaked) => leaked - leaked;
+                private static int Leak(int sum)
+                {
+                    if (int.IsNegative(sum))
+                        typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });
+                    return sum;
+                }
+            }
+            """, Tests("""
+            public class CalculatorTests
+            {
+                [Fact] public void Adds() => Assert.Equal(5, Calculator.Tested(2, 3));
+                [Fact] public void IsStable() => Assert.Equal(0, Calculator.Stable());
+            }
+            public class OtherTests
+            {
+                [Fact] public void StartsClean() => Assert.False(System.AppContext.TryGetSwitch("Calculator.Leak", out _));
+            }
+            """));
+        var log = new List<string>();
+        var fresh = await fixture.RunNativeAsync();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add);
+
+        Assert.Equal([Outcome.Killed, Outcome.Survived], fresh.Mutants.Select(mutant => mutant.Outcome));
+        Assert.Equal(fresh.Mutants.Select(Identity), warm.Mutants.Select(Identity));
+        // The warm host did report the false kill before its final control failed.
+        Assert.True(log.Any(line => line == $"Warm first tests killed {fresh.Mutants[1].Id}."), string.Join('\n', log));
+        Assert.Single(log, "Starting over without the warm test host.");
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
