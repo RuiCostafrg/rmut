@@ -81,6 +81,7 @@ public sealed partial class MutationRunnerTests
         Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
         Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        Assert.Contains("Test assembly known from the original build.", log);
         servers.AssertOnlyPrivate(expected: true);
         fixture.AssertInputsUnchanged();
     }
