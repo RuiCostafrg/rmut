@@ -33,6 +33,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
     private string? recordedTestTarget;
+    private readonly bool keepServer = Environment.GetEnvironmentVariable("RMUT_KEEP_SERVER") is not null;
+    private ProjectCompilerTargets? keptTargets;
     private string? onlyMutatedFile;
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
@@ -451,7 +453,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         RunResult build;
         bool stopped;
         // The build without analyzers runs on one node.
-        using var targets = new ProjectCompilerTargets(compilerServer, stopAfterLargeProjects: skipAnalyzers, privateProject);
+        var targets = new ProjectCompilerTargets(compilerServer, stopAfterLargeProjects: skipAnalyzers, privateProject);
         try
         {
             build = await BuildRecordingInputsAsync(privateProject, cancellation, compilerServer, skipAnalyzers, targets);
@@ -460,10 +462,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         finally
         {
-            stopped = await TryStopCompilerAsync();
+            stopped = keepServer || await TryStopCompilerAsync();
         }
         if (!stopped)
             return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
+        if (keepServer)
+            keptTargets = targets;
         if (build.Outcome == Outcome.Passed)
             log?.Invoke("MSBuild private baseline compiler stopped before tests.");
         recordedTestTarget = build.Outcome == Outcome.Passed ? targets.TestTarget : null;
@@ -987,7 +991,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 await File.WriteAllBytesAsync(path, content, cancellation);
             }
 
-            var build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, additionalArguments: ["--no-restore"]);
+            RunResult build;
+            if (keptTargets is not null && compilerServer is not null)
+            {
+                build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, server: compilerServer,
+                    additionalArguments: ["--no-restore", "-maxcpucount:1", keptTargets.BuildArgument]);
+                log?.Invoke("Instrumented build used the kept compiler.");
+                if (!await TryStopCompilerAsync())
+                    return "The private compiler did not stop.";
+            }
+            else
+                build = await BuildAsync(privateProject, cancellation, rejectFrameworkTypeConflicts: true, additionalArguments: ["--no-restore"]);
             if (build.Outcome != Outcome.Passed)
                 return $"The instrumented build failed. {build.Details}";
             var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(output));
