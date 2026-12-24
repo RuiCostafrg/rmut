@@ -13,5 +13,27 @@ public class Tests
         await Task.Yield();
         Subject.Unasserted(2, 3);
         Subject.Touch();
+        // xUnit remembers the types that these assertions meet.
+        switch (Environment.GetEnvironmentVariable("RMUT"))
+        {
+            case "equal":
+                Assert.Equal(new Value(1), new Value(1));
+                break;
+            case "equal-object":
+                Assert.Equal<object>(new Value(1), new Value(1));
+                break;
+            case "equal-list":
+                Assert.Equal([new Value(1)], new List<Value> { new(1) });
+                break;
+            case "equivalent":
+                Assert.Equivalent(new Value(1), new Value(1));
+                break;
+            case "own-exception":
+                throw new ValueException();
+        }
     }
+
+    private sealed record Value(int Number);
+
+    private sealed class ValueException : Exception;
 }

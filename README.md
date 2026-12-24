@@ -82,7 +82,10 @@ killed the last mutants run first, with the other tests of their classes. For th
 and only when one file is mutated, the test class named after that file runs first: for
 `Calculator.cs` that is `CalculatorTests`, `CalculatorTest`, `CalculatorSpecs` or
 `CalculatorSpec`, with at most 50 tests. The log names the class. If none of these tests fails,
-the full suite decides, so this order only saves time. After the last mutant, Rmut runs the
+the full suite decides, so this order only saves time. With xUnit v2, Rmut looks for these first
+tests only in their own classes, because listing every test takes longer than running a few. They
+must first pass that way without a mutant. A project with its own xUnit test framework, or with
+an `xunit.runner.json` setting that Rmut does not know, lists every test. After the last mutant, Rmut runs the
 unchanged tests once more in that process. If they do not pass, it starts over without the warm
 host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
 one mutant to the next. See
