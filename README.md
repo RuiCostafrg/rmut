@@ -77,7 +77,9 @@ Three more options make runs with `--switched-test-assembly` faster. All are off
 instead of starting a process for each. Every mutant loads its own copy of your assemblies, so
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
-timed out, Rmut runs that mutant in a new process and says so in the log. State that .NET itself
+timed out, Rmut runs that mutant in a new process and says so in the log. The tests that
+killed the last mutants run first. If none of them fails, the full suite decides, so this order only saves time. After the
+last mutant, Rmut runs the unchanged tests once more in that process. If they do not pass, it starts over without the warm host. State that .NET itself
 keeps, and files outside the workspace copy, can still pass from one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
 

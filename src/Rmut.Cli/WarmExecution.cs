@@ -1,21 +1,38 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using Rmut.TestHost;
 
 namespace Rmut.Cli;
 
 /// <summary>
 /// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
-/// and the caller then starts a fresh process.
+/// and the caller then starts a fresh process. The tests that killed the last mutants run first, because neighboring
+/// mutants often fail the same tests. That order only saves time: when none of them fails, the full suite decides.
 /// </summary>
 internal sealed class WarmExecution : IAsyncDisposable
 {
     private readonly WarmTestHost host;
     private readonly string selector;
     private readonly Action<string>? log;
+    // More tests would cost a surviving mutant more time.
+    private const int MaximumFirst = 10;
+
+    private readonly int expectedTests;
+    // The most recent one comes first.
+    private readonly List<string> killers = [];
+    // A failure counts only when these same tests, run together, passed with every switch off.
+    private HashSet<string> confirmed = new(StringComparer.Ordinal);
+    private readonly HashSet<string> rejected = new(StringComparer.Ordinal);
+    // A kill is clear when no other mutant ran in its process before. The others need a control of that process.
+    private readonly List<string> unconfirmed = [];
+    // Their process ended before its control.
+    private readonly List<string> lost = [];
+    private int ranSinceStart;
     private bool usable;
 
-    private WarmExecution(Workspace template, string testAssembly, string selector, TimeSpan timeout, Action<string>? log)
+    private WarmExecution(Workspace template, string testAssembly, string selector, int expectedTests, TimeSpan timeout, Action<string>? log)
     {
+        this.expectedTests = expectedTests;
         this.selector = selector;
         this.log = log;
         host = new WarmTestHost(cancellation =>
@@ -32,7 +49,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, string selector,
         int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation)
     {
-        var execution = new WarmExecution(template, testAssembly, selector, timeout, log);
+        var execution = new WarmExecution(template, testAssembly, selector, expectedTests, timeout, log);
         try
         {
             var control = await execution.host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
@@ -56,10 +73,19 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     public async Task<RunResult?> EvaluateAsync(string id, CancellationToken cancellation)
     {
-        var result = await host.RunAsync(new Dictionary<string, string> { [selector] = id },
-            new WarmRun(StopAtFirstFailure: true), cancellation);
-        if (result.Retired is { } reason)
-            log?.Invoke($"Warm process retired after {id}. {reason}");
+        WarmResult? result = null;
+        bool unclear = false;
+        if (await FirstTestsAsync(cancellation) is { } first)
+        {
+            (result, unclear) = await RunAsync(id, new WarmRun([.. first], StopAtFirstFailure: true), cancellation);
+            if (result.Outcome == WarmOutcome.Failed && result.FailedTest is { } failed && first.Contains(failed))
+                log?.Invoke($"Warm first tests killed {id}.");
+            else if (result.Outcome is not (WarmOutcome.TimedOut or WarmOutcome.Crashed))
+                result = null;
+        }
+        if (result is null)
+            (result, unclear) = await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
+
         switch (result.Outcome)
         {
             case WarmOutcome.Passed:
@@ -67,11 +93,101 @@ internal sealed class WarmExecution : IAsyncDisposable
                 return new RunResult(Outcome.Passed);
             case WarmOutcome.Failed:
                 log?.Invoke($"Warm execution {id}");
+                RecordKill(id, result, unclear);
+                if (result.FailedTest is { } killer && !rejected.Contains(killer))
+                {
+                    killers.Remove(killer);
+                    killers.Insert(0, killer);
+                }
                 return new RunResult(Outcome.TestFailed, result.Detail);
             default:
                 log?.Invoke($"Warm execution refused {id}. {result.Outcome}: {result.Detail}".TrimEnd());
                 return null;
         }
+    }
+
+    private async Task<(WarmResult Result, bool Unclear)> RunAsync(string id, WarmRun run, CancellationToken cancellation)
+    {
+        var unclear = ranSinceStart > 0;
+        var result = await host.RunAsync(new Dictionary<string, string> { [selector] = id }, run, cancellation);
+        ranSinceStart++;
+        if (result.Retired is { } reason)
+        {
+            log?.Invoke($"Warm process retired after {id}. {reason}");
+            ProcessEnded();
+        }
+        return (result, unclear);
+    }
+
+    private void RecordKill(string id, WarmResult result, bool unclear)
+    {
+        if (unclear)
+            (result.Retired is null ? unconfirmed : lost).Add(id);
+    }
+
+    private void ProcessEnded()
+    {
+        ranSinceStart = 0;
+        lost.AddRange(unconfirmed);
+        unconfirmed.Clear();
+    }
+
+    /// <summary>The tests to run first, or null. They must have passed together in the same kind of process.</summary>
+    private async Task<IReadOnlyCollection<string>?> FirstTestsAsync(CancellationToken cancellation)
+    {
+        var first = killers.Take(MaximumFirst).ToArray();
+        if (first.Length == 0 || confirmed.SetEquals(first))
+            return first.Length == 0 ? null : confirmed;
+
+        var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun(first), cancellation);
+        if (control.Retired is not null)
+            ProcessEnded();
+        if (control.Outcome == WarmOutcome.Passed)
+            return confirmed = first.ToHashSet(StringComparer.Ordinal);
+
+        // The test that joined last is the one that the others passed without.
+        var name = control.FailedTest is { } failed && first.Contains(failed) ? failed : first[0];
+        rejected.Add(name);
+        killers.Remove(name);
+        log?.Invoke($"Warm first tests leave out {name}. The control with these tests ended as {control.Outcome}.");
+        return null;
+    }
+
+    /// <summary>
+    /// Runs the tests once more with every switch off in the process that ran the last mutants. State that .NET itself
+    /// keeps can pass from one mutant to the next, and this shows it when it breaks a test. A process that ended earlier
+    /// can no longer run a control, so its kills are repeated first, in the process that this control covers.
+    /// </summary>
+    public async Task<bool> ConfirmAsync(CancellationToken cancellation)
+    {
+        // Every mutant that ends its process costs the others another repetition, so do not go on forever.
+        var repetitions = 2 * lost.Count;
+        while (lost.Count > 0)
+        {
+            var id = lost[0];
+            lost.RemoveAt(0);
+            var (result, unclear) = await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
+            if (result.Outcome != WarmOutcome.Failed || repetitions-- == 0)
+            {
+                log?.Invoke($"Warm final control failed. Repeating {id} ended as {result.Outcome}.");
+                return false;
+            }
+            RecordKill(id, result, unclear);
+            log?.Invoke($"Warm kill repeated {id}.");
+        }
+
+        // A new process has no state from a mutant.
+        if (ranSinceStart == 0)
+            return true;
+        var started = Stopwatch.GetTimestamp();
+        var control = await host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
+        var passed = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+        log?.Invoke(FormattableString.Invariant(
+            $"Warm final control: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        if (!passed)
+            log?.Invoke($"Warm final control failed. It ended as {control.Outcome} with {control.Passed} of {expectedTests} " +
+                $"tests passed. {control.Detail}".TrimEnd());
+        return passed;
     }
 
     public ValueTask DisposeAsync() => host.DisposeAsync();

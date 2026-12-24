@@ -930,6 +930,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    /// <summary>False when the warm process no longer passes the unchanged tests, so that its results cannot be trusted.</summary>
+    public async Task<bool> ConfirmWarmAsync(CancellationToken cancellation) =>
+        warm is null || await warm.ConfirmAsync(cancellation);
+
     // The warm process keeps running for the mutants that follow.
     private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation, string? assembly = null)
     {
