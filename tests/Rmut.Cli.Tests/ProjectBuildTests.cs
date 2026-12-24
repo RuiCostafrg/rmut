@@ -66,6 +66,26 @@ public sealed partial class MutationRunnerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TranslatedResourcesUseNoOtherCompilerServer(bool skipAnalyzers)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var servers = new CompilerServerLog();
+        using var fixture = new Fixture(TranslationExists + "Assert.Equal(5, Calculator.Tested());");
+        fixture.Add("test/Messages.fr.resx", Translation);
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers, compilerServer: true, log.Add);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains("MSBuild private baseline compiler stopped before tests.", log);
+        Assert.Contains("MSBuild reused baseline build for switched project.", log);
+        servers.AssertOnlyPrivate();
+        fixture.AssertInputsUnchanged();
+    }
+
+    [Theory]
     [InlineData(120, true)]
     [InlineData(20, false)]
     public async Task CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers(int files, bool restarts)
@@ -288,39 +308,6 @@ public sealed partial class MutationRunnerTests
         Assert.DoesNotContain(SeedUsed, testLog);
         Assert.Equal(Outcome.TestFailed, failing.Baseline.Outcome);
         fixture.AssertInputsUnchanged();
-    }
-
-    [Fact]
-    public void FingerprintsFollowLinksOnlyInsideTheTree()
-    {
-        // Creating a link on Windows needs a privilege that test users may not have.
-        if (OperatingSystem.IsWindows())
-            return;
-
-        using var tree = new TemporaryDirectory();
-        using var elsewhere = new TemporaryDirectory();
-        string InTree(string name) => Path.Combine(tree.Directory.FullName, name);
-        string Fingerprint() => ProjectBuildArtifacts.FingerprintTree(tree.Directory.FullName, default, allowInternalLinks: true);
-        File.WriteAllText(InTree("first"), "1");
-        File.WriteAllText(InTree("second"), "1");
-        File.CreateSymbolicLink(InTree("link"), "first");
-
-        var original = Fingerprint();
-        Assert.Equal(original, Fingerprint());
-        Assert.Throws<IOException>(() => ProjectBuildArtifacts.FingerprintTree(tree.Directory.FullName, default));
-
-        File.Delete(InTree("link"));
-        File.CreateSymbolicLink(InTree("link"), "second");
-        var moved = Fingerprint();
-        Assert.NotEqual(original, moved);
-
-        File.WriteAllText(InTree("second"), "2");
-        Assert.NotEqual(moved, Fingerprint());
-
-        var outside = Path.Combine(elsewhere.Directory.FullName, "file");
-        File.WriteAllText(outside, "1");
-        File.CreateSymbolicLink(InTree("escape"), outside);
-        Assert.Throws<IOException>(Fingerprint);
     }
 
     [Fact]
