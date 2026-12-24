@@ -32,6 +32,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool strykerDiscovery;
     private readonly bool reuseProjectBuild;
     private readonly bool useProjectCompilerServer;
+    private string? recordedTestTarget;
+    private string? onlyMutatedFile;
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
@@ -407,6 +409,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
 
         RestoreCleanBaseline(cancellation);
+        recordedTestTarget = null;
         log?.Invoke($"Original build: starting over with the normal build. {reason}");
         return null;
     }
@@ -433,7 +436,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         RunResult build;
         bool stopped;
         // The build without analyzers runs on one node.
-        using var targets = new ProjectCompilerTargets(compilerServer, stopAfterLargeProjects: skipAnalyzers);
+        using var targets = new ProjectCompilerTargets(compilerServer, stopAfterLargeProjects: skipAnalyzers, privateProject);
         try
         {
             build = await BuildRecordingInputsAsync(privateProject, cancellation, compilerServer, skipAnalyzers, targets);
@@ -448,6 +451,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return new RunResult(Outcome.RunnerError, "The private compiler did not stop before baseline tests.");
         if (build.Outcome == Outcome.Passed)
             log?.Invoke("MSBuild private baseline compiler stopped before tests.");
+        recordedTestTarget = build.Outcome == Outcome.Passed ? targets.TestTarget : null;
         // The caller checks the packages of the build without analyzers.
         if (skipAnalyzers)
             return build;
@@ -459,6 +463,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         // A failed build may leave partially produced assets and intermediates.
         log?.Invoke($"Private project compiler not used. {problem} Building again with the normal compiler.");
         RestoreCleanBaseline(cancellation);
+        recordedTestTarget = null;
         return await BuildRecordingInputsAsync(privateProject, cancellation);
     }
 
@@ -471,6 +476,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<string?> QueryTestTargetAsync(string privateProject, CancellationToken cancellation)
     {
+        // The original build may have named the test assembly, which saves starting MSBuild only to ask.
+        if (recordedTestTarget is { } recorded && Path.IsPathFullyQualified(recorded) &&
+            Workspace.Contains(baselineWorkspace.Root, recorded))
+        {
+            log?.Invoke("Test assembly known from the original build.");
+            return recorded;
+        }
+
         string[] query = ["msbuild", privateProject, "-nologo", "-getProperty:TargetPath"];
         if (testFramework is not null)
             query = [.. query, $"-property:TargetFramework={testFramework}"];
@@ -736,6 +749,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (selector is null)
             return false;
+        onlyMutatedFile = files is [var single] ? originals[single.Index] : null;
 
         if (replaySnapshot is { } snapshot && replayCompilerSdk is { } server && compilerReplay is { } replay)
         {
@@ -945,13 +959,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    /// <summary>False when the warm process no longer passes the unchanged tests, so that its results cannot be trusted.</summary>
+    public async Task<bool> ConfirmWarmAsync(CancellationToken cancellation) =>
+        warm is null || await warm.ConfirmAsync(cancellation);
+
     // The warm process keeps running for the mutants that follow.
     private async Task<bool> TryStartWarmAsync(Workspace template, CancellationToken cancellation, string? assembly = null)
     {
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation);
+        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation, onlyMutatedFile);
         return warm is not null;
     }
 
@@ -1107,7 +1125,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, .. capture.CaptureArguments];
         if (additionalArguments is not null)
             arguments = [.. arguments, .. additionalArguments];
-        var environment = server is null ? null : PrivateBuildEnvironment;
+        var environment = server is null ? [] : PrivateBuildEnvironment;
+        environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
