@@ -81,8 +81,9 @@ jobs:
 
   platforms:
     runs-on: ${{ matrix.os }}
-    # The CLI tests build real projects one at a time and need over 30 minutes on a slow runner.
-    timeout-minutes: 60
+    # The CLI tests build real projects one at a time and need over 30 minutes on a slow runner. The macOS job runs both
+    # halves and needs over an hour.
+    timeout-minutes: ${{ matrix.half == 'all' && 90 || 60 }}
     strategy:
       fail-fast: false
       matrix:
