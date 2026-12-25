@@ -28,7 +28,7 @@ def fresh(source, edit=True):
 fresh(out / "input", edit=False)
 log = subprocess.run([*map(str, BUILD), "-verbosity:detailed"], capture_output=True, text=True, env=run.ENV, check=True).stdout
 lines = [l.strip() for l in log.splitlines() if "/noconfig" in l and "/out:obj" in l]
-command = next(l for l in lines if re.search(r"/out:obj/Debug/net10.0/SmartEnum\.dll", l))
+command = next(l for l in lines if re.search(r"/out:obj/Debug/net10.0/Ardalis\.SmartEnum\.dll", l))
 print("compiler runs in the seed build:", len(lines))
 subprocess.run(["cp", "-a", work, seeded], check=True)
 csc, *arguments = shlex.split(command)
@@ -36,7 +36,7 @@ if Path(csc).name == "dotnet": csc, arguments = csc + " " + arguments[1 if argum
 (out / "csc.rsp").write_text("\n".join('"' + a.replace('"', '\\"') + '"' if " " in a else a for a in arguments if a != "/noconfig"))
 print("compiler:", csc, "analyzers:", sum(a.startswith("/analyzer:") for a in arguments))
 bins = [work / "test/SmartEnum.UnitTests/bin/Debug/net10.0", work / "src/SmartEnum/bin/Debug/net10.0"]
-place = " && ".join(q("cp", PROJECT.parent / "obj/Debug/net10.0" / f"SmartEnum.{x}", b) for b in bins for x in ("dll", "pdb"))
+place = " && ".join(q("cp", PROJECT.parent / "obj/Debug/net10.0" / f"Ardalis.SmartEnum.{x}", b) for b in bins for x in ("dll", "pdb"))
 noanalyzers = out / "csc-plain.rsp"
 noanalyzers.write_text("\n".join(l for l in (out / "csc.rsp").read_text().splitlines() if not l.strip('"').startswith("/analyzer:")))
 compile_only = lambda rsp, env="": f"cd {q(PROJECT.parent)} && {env} {csc} /noconfig @{q(rsp)} && {place}"
@@ -61,7 +61,7 @@ def once(name, number, *, profile=False, tests=True):
     r = run.execute(["bash", "-c", build + (" && cd " + q(work) + " && " + RUNTESTS if tests else "")], work, trace / "tool.log", 600, parent, profile=profile)
     text = (trace / "tool.log").read_text()
     if r["exit_code"] or (tests and not re.search(r"Passed!.*Failed: +0", text)): sys.exit(f"{name} failed\n{text[-3000:]}")
-    r["dll"] = digest(bins[0] / "SmartEnum.dll"); r["tests_dll_built"] = (bins[0] / "SmartEnum.UnitTests.dll").stat().st_mtime_ns != before
+    r["dll"] = digest(bins[0] / "Ardalis.SmartEnum.dll"); r["tests_dll_built"] = (bins[0] / "SmartEnum.UnitTests.dll").stat().st_mtime_ns != before
     return r, trace
 
 results = {name: [] for name in VARIANTS}
