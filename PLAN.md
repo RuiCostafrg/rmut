@@ -19,15 +19,15 @@ Each number is Rmut divided by Stryker.NET 5.1.0, both with one worker. It is th
 | Workload | Scenario | Elapsed (0.50) | Peak memory (0.80) | CPU (0.80) | Verdict |
 | --- | --- | ---: | ---: | ---: | --- |
 | SmartEnum, whole project, 299 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51779194254), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51787044832)) | Clean | 0.432 | 0.799 | 0.535 | Met in all 55 pairs |
-| SmartEnum, whole project | Production edit | | | | **Open.** Not measured with method copies. The last result was 10.4 times the elapsed time. |
+| SmartEnum, whole project ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51828344783)) | Production edit | 4.339 | 0.898 | 4.390 | **Missed** in all 10 pairs. Stryker tests the 8 mutants in the changed file, and Rmut tests all of them. |
 | FluentValidation, `RegularExpressionValidator.cs` only, 19 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51584700639), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51584708584), [3](https://github.com/RuiCostafrg/rmut/actions/runs/51700555971)) | Clean | 0.462 | 0.599 | 0.295 | Met in all 15 pairs |
-| FluentValidation, same file | Production edit | | | | **Open.** Not measured with the current options. |
+| FluentValidation, same file ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51828642110)) | Production edit | 0.404 | 0.620 | 0.243 | Met in all 10 pairs, on two machines of one run |
 | Noda Time, `Tokens.cs` only, 5 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51537211445), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51553220901), [3](https://github.com/RuiCostafrg/rmut/actions/runs/51700577422)) | Clean | 0.449 | 0.783 | 0.438 | Met in all 15 pairs |
 | Noda Time, same file ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51485910625), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51537211445)) | Production edit | 0.356 | 0.710 | 0.326 | Met in all 10 pairs |
 
 Read these results with their limits:
 
-- With its own default settings, Stryker is still faster on SmartEnum. Rmut takes 1.6 to 1.9 times as long, because the defaults run only some of the tests for each mutant.
+- With its own default settings, Stryker is still faster on SmartEnum. Rmut takes 1.6 to 1.9 times as long on a clean run, because the defaults run only some of the tests for each mutant. After a production edit it takes about 5.5 times as long.
 - The FluentValidation and Noda Time results cover one source file each. They say nothing about the time for the whole project.
 - On SmartEnum, one mutant ends as a runner error in Rmut, with normal builds too. The tests run an assembly that differs from a normal build, as the README explains.
 - On FluentValidation, one mutant is `NoCoverage` in Stryker and survives in Rmut. The benchmark counts these as equal.
