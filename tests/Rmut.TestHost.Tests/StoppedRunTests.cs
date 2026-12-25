@@ -49,6 +49,14 @@ public sealed class StoppedRunTests
     }
 
     [Fact]
+    public async Task TheProcessDoesNotProfileCodeBeforeItCompilesItForGood()
+    {
+        await using var host = CreateHost();
+
+        AssertClean(await RunAsync(host, "profiled", stop: false));
+    }
+
+    [Fact]
     public async Task IgnoresOnlyTheCancellationOfAWaitingClass()
     {
         Assert.False(StoppedRun.IsWaitingClass(new OperationCanceledException()));
