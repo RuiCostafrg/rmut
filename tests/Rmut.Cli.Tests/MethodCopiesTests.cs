@@ -125,6 +125,36 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task ThePackageOfTheBuildHoldsTheMethodCopies()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Tested());
+            var directory = new System.IO.DirectoryInfo(System.AppContext.BaseDirectory);
+            while (!System.IO.Directory.Exists(System.IO.Path.Combine(directory.FullName, "prod")))
+                directory = directory.Parent;
+            var package = Assert.Single(System.IO.Directory.GetFiles(System.IO.Path.Combine(directory.FullName, "prod", "bin"), "*.nupkg", System.IO.SearchOption.AllDirectories));
+            using var archive = System.IO.Compression.ZipFile.OpenRead(package);
+            using var stream = Assert.Single(archive.Entries, entry => entry.Name == "Calculator.dll").Open();
+            using var packed = new System.IO.MemoryStream();
+            stream.CopyTo(packed);
+            Assert.Equal(System.IO.File.ReadAllBytes(System.IO.Path.Combine(System.AppContext.BaseDirectory, "Calculator.dll")), packed.ToArray());
+            """, """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+                public static int Untested() => 3 + 2;
+            }
+            """);
+        fixture.Replace("prod/Calculator.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><GeneratePackageOnBuild>true</GeneratePackageOnBuild></PropertyGroup></Project>");
+
+        var (report, log) = await CompareCopiesWithNormalBuildsAsync(fixture);
+
+        Assert.Equal([Outcome.Killed, Outcome.Survived], report.Mutants.Select(mutant => mutant.Outcome));
+        Assert.All(report.Mutants, mutant => Assert.Contains($"Method copy {mutant.Id}", log));
+    }
+
+    [Fact]
     public async Task MembersThatACopyWouldChangeAreCompiledOnTheirOwn()
     {
         using var outside = OutsideTheTestBuild();

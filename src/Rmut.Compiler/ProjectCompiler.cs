@@ -30,8 +30,12 @@ internal sealed class ProjectCompiler
     // - NU1605 is about packages.
     // - SYSLIB0011 and CA2252 are about the obsolete or preview APIs that a body uses. A copy uses the same ones, and the
     //   method around it has no attribute that would allow them.
-    // - CA1856 is about an attribute of a parameter, and a method with such an attribute gets no copy.
-    // - The others are about the declarations of marshalling types and interfaces, which mutants with a copy do not change.
+    // - CA1856 looks at [ConstantExpected] on a parameter. A method with an attribute on a parameter gets no copy, and a
+    //   constructor keeps its parameters.
+    // - SYSLIB1055 to SYSLIB1061 look at [CustomMarshaller] and [NativeMarshalling], the types they name, and the methods
+    //   of a marshaller, which they find by fixed names such as ConvertToManaged. They do not look inside methods. A copy
+    //   has another name, and the method it belongs to keeps its declaration.
+    // - SYSLIB1090 looks at [GeneratedComInterface] and its interface. A method of an interface gets no copy.
     // The analyzers also check the assembly with the copies, so a copy that one of them rejects is left out.
     private static readonly HashSet<string> HarmlessWithCopies = new(StringComparer.OrdinalIgnoreCase)
     {

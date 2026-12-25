@@ -302,6 +302,37 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ATestThatNeverEndsIsAResult(bool warm, bool copies)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Wait());", """
+            public static class Calculator
+            {
+                public static int Wait()
+                {
+                    var value = 3 + 2;
+                    while (value is not 5)
+                        System.Threading.Thread.Sleep(10);
+                    return value;
+                }
+            }
+            """);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, warm, copies, TimeSpan.FromSeconds(60));
+
+        var lines = string.Join('\n', log);
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.True(mutant.Outcome == Outcome.TimedOut, $"{mutant.Outcome}\n{lines}");
+        Assert.True(log.Contains($"In-memory build {mutant.Id}") || log.Contains($"Method copy {mutant.Id}"), lines);
+        Assert.False(log.Any(line => line.StartsWith("In-memory build not used", StringComparison.Ordinal)), lines);
+    }
+
     [Fact]
     public void PackagesReceiveTheMutant()
     {
@@ -330,8 +361,9 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies }, TimeSpan.FromMinutes(2), log, default);
+        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies },
+                timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);
 
