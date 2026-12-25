@@ -14,7 +14,7 @@ For each agreed workload, require median elapsed time at most 0.50 times Stryker
 
 ### Status on 25 December 2026
 
-Each number is Rmut divided by Stryker.NET 5.1.0 with matched settings, so Stryker's coverage analysis and early stop are off. It is the worst of all measured pairs in the linked runs. All of these need options that are off by default.
+Each number is Rmut divided by Stryker.NET 5.1.0, both with one worker. It is the worst of all measured pairs in the linked runs. Rmut needs options that are off by default. On SmartEnum, Stryker ran without its coverage analysis and early stop, so that both tools run the same tests. On FluentValidation and Noda Time, Stryker used both.
 
 | Workload | Scenario | Elapsed (0.50) | Peak memory (0.80) | CPU (0.80) | Verdict |
 | --- | --- | ---: | ---: | ---: | --- |
