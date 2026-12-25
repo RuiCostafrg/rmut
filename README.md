@@ -201,6 +201,8 @@ assembly is byte for byte the normal one. With method copies, tests can see thes
 - another method name, and one more call, in the stack trace of a mutant. The line numbers stay the same.
 - an environment variable whose name starts with `RMUT_MUTANT_`
 - the original source file on disk, also while a mutant runs
+- the original code in another process that a test starts without the environment of the test process. A mutant that only
+  such a process would detect can then survive although the tests would kill it.
 - another size and speed of each mutated method
 - the same assembly and symbols inside the NuGet package, when the build makes one. The other files in the package stay
   as they are. This happens only in Rmut's temporary copy of the build, never in the project's own folders.
