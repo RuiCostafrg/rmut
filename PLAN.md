@@ -12,6 +12,29 @@ Use a frozen corpus of small and large real projects plus conformance fixtures. 
 
 For each agreed workload, require median elapsed time at most 0.50 times Stryker.NET, peak process-tree memory at most 0.80 times, and total user plus system CPU seconds at most 0.80 times. Use isolated Linux cgroups for peak memory and CPU accounting including short-lived child processes. Record average CPU utilization separately. For each metric, compare every measured paired ratio and the ratio of the two tool medians with its limit. Pass when all are at or below it, fail when all exceed it, and report inconclusive when they span it. Require a pass on every metric and equivalent outcomes before accepting the workload. These are release targets pending measurement.
 
+### Status on 25 December 2026
+
+Each number is Rmut divided by Stryker.NET 5.1.0, both with one worker. It is the worst of all measured pairs in the linked runs. Rmut needs options that are off by default. On SmartEnum, Stryker ran without its coverage analysis and early stop, so that both tools run the same tests. On FluentValidation and Noda Time, Stryker used both.
+
+| Workload | Scenario | Elapsed (0.50) | Peak memory (0.80) | CPU (0.80) | Verdict |
+| --- | --- | ---: | ---: | ---: | --- |
+| SmartEnum, whole project, 299 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51779194254), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51787044832)) | Clean | 0.432 | 0.799 | 0.535 | Met in all 55 pairs |
+| SmartEnum, whole project ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51828344783)) | Production edit | 4.339 | 0.898 | 4.390 | **Missed** in all 10 pairs. Stryker tests the 8 mutants in the changed file, and Rmut tests all of them. |
+| FluentValidation, `RegularExpressionValidator.cs` only, 19 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51584700639), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51584708584), [3](https://github.com/RuiCostafrg/rmut/actions/runs/51700555971)) | Clean | 0.462 | 0.599 | 0.295 | Met in all 15 pairs |
+| FluentValidation, same file ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51828642110)) | Production edit | 0.404 | 0.620 | 0.243 | Met in all 10 pairs, on two machines of one run |
+| Noda Time, `Tokens.cs` only, 5 tested mutants ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51537211445), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51553220901), [3](https://github.com/RuiCostafrg/rmut/actions/runs/51700577422)) | Clean | 0.449 | 0.783 | 0.438 | Met in all 15 pairs |
+| Noda Time, same file ([1](https://github.com/RuiCostafrg/rmut/actions/runs/51485910625), [2](https://github.com/RuiCostafrg/rmut/actions/runs/51537211445)) | Production edit | 0.356 | 0.710 | 0.326 | Met in all 10 pairs |
+
+Read these results with their limits:
+
+- With its own default settings, Stryker is still faster on SmartEnum. Rmut takes 1.6 to 1.9 times as long on a clean run, because the defaults run only some of the tests for each mutant. After a production edit it takes about 5.5 times as long.
+- The FluentValidation and Noda Time results cover one source file each. They say nothing about the time for the whole project.
+- On SmartEnum, one mutant ends as a runner error in Rmut, with normal builds too. The tests run an assembly that differs from a normal build, as the README explains.
+- On FluentValidation, one mutant is `NoCoverage` in Stryker and survives in Rmut. The benchmark counts these as equal.
+- On Noda Time, Rmut skips the code analyzers and Stryker does not. In the production edit, both tools start from artifacts of an earlier build.
+
+The sections below are older evidence.
+
 ### Production-edit benchmark evidence
 
 The [Noda Time direct-launch benchmark](https://github.com/RuiCostafrg/rmut/actions/runs/48619763668) matched five NUnit kills across five measured production-edit pairs. Median paired Rmut/Stryker ratios were 0.644 elapsed (0.627–0.655), 0.538 CPU seconds (0.502–0.546) and 0.697 peak memory (0.675–0.713). The project-launch control on the same host measured 0.705 elapsed. Each direct mutant ran the complete suite in a fresh testhost. Profile repeated console startup with a reusable VSTest controller while preserving testhost isolation.

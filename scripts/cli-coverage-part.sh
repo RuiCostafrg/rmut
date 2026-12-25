@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Prints the test filter for one of the four parts that collect the coverage of the CLI tests. The parts take about
+# equally long. The fourth is always every test that the others leave out, so a new test runs there.
+set -euo pipefail
+
+first='ATestThatNeverEndsIsAResult RelationalAlternativesMatchInManagedFreshAndSwitchedRuns
+  ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest SeededArtifactsServeOnlyAnEditOfTheSelectedFile
+  OnlyTheOriginalBuildSkipsAnalyzers ConditionsAndGettersKeepTheirConversionsInOneBuild
+  TestThatNeedsTheOthersNeverRunsFirst RunReportsKillsSurvivorsAndBuildFailuresWithoutChangingInputs
+  OtherTestsOfTheClassRunFirstToo TranslatedResourcesUseNoOtherCompilerServer WarmHostRunsTheReusedProjectBuild'
+second='StatementsLiteralsAndRemovedBodiesMatchFreshBuilds KillsOfAProcessThatEndedEarlyAreRepeated
+  MembersThatACopyWouldChangeAreCompiledOnTheirOwn CompilerRestartsOnlyAfterALargeProjectWithoutOriginalAnalyzers
+  MutantsBuiltInMemoryMatchNormalBuilds UnsupportedProjectsKeepTheNormalBuild AKillReportedJustBeforeACrashIsRepeated
+  StoppingWhileTestClassesWaitKeepsTheProcess FullSuiteDecidesWhenTheTestsThatRunFirstCannotReachTheMutant
+  SkippingOriginalAnalyzersKeepsOutcomes BaselineThatFailsWithAnExtraThreadIsRepeatedWithoutIt'
+third='MethodCopiesMatchNormalBuilds SwitchedExecutionMatchesFreshWithInitializationAndIsolatedState
+  ATestThatNeedsTheDataOfAnotherClassKillsNoMutant LeakedRuntimeStateStartsOverWithoutTheWarmHost
+  OutcomeReuseRequiresCompleteInputsAndAnIntactCache
+  AnalyzerErrorOnlyInInstrumentedCodeWithoutOriginalAnalyzersKeepsOutcomes
+  ClassNamedAfterTheFileMustPassWithoutAMutantFirst OnlyATestWithoutAKillShowsTheLeakBehindAFalseKill
+  ClassNamedAfterTheFileIsOnlyAGuess ProjectsWhereCopiesCouldDifferCompileEveryMutantOnItsOwn
+  SwitchedCacheDoesNotReuseFreshEntriesOrPublishFallbacks'
+
+# The lists are split into names on purpose.
+# shellcheck disable=SC2086
+named() { printf 'FullyQualifiedName~.%s\n' $1 | paste -sd '|'; }
+# shellcheck disable=SC2086
+without() { printf 'FullyQualifiedName!~.%s\n' $1 | paste -sd '&'; }
+
+# Each part leaves out what an earlier part names, so no test can run twice.
+case "${1:-}" in
+  first) named "$first" ;;
+  second) echo "($(named "$second"))&$(without "$first")" ;;
+  third) echo "($(named "$third"))&$(without "$first $second")" ;;
+  fourth) without "$first $second $third" ;;
+  *) echo 'Usage: cli-coverage-part.sh first|second|third|fourth' >&2; exit 2 ;;
+esac
