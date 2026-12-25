@@ -59,7 +59,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     {
         current = null;
         var mutant = mutants[positions[id]];
-        if (mutant.Reply is null || (mutant.Reply.Status == CompileStatus.Emitted && !File.Exists(Assembly(id))))
+        if (mutant.Reply is null || (mutant.Reply.Status == CompileStatus.Emitted && !IsReady(mutant)))
             await CompileAsync(positions[id], cancellation);
         if (mutant.Reply is not { Status: CompileStatus.Emitted })
             return mutant.Reply!;
@@ -72,14 +72,24 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         return mutant.Reply;
     }
 
-    /// <summary>Compiles this mutant and the ones after it, as long as there is room for them.</summary>
+    private bool IsReady(Mutant mutant) => mutant.Reply is { Status: CompileStatus.Emitted } && File.Exists(Assembly(mutant.Id));
+
+    /// <summary>
+    /// Compiles this mutant and the ones after it that are not ready, as long as there is room for them. The others stay
+    /// when there is room, because a later repetition can need them while the warm test process also takes memory.
+    /// </summary>
     private async Task CompileAsync(int first, CancellationToken cancellation)
     {
         // The directory below this one holds the method copies.
-        foreach (var file in files.EnumerateFiles().Where(file => file.Extension != ".cs"))
-            file.Delete();
+        var results = files.EnumerateFiles().Where(file => file.Extension != ".cs").ToArray();
         var started = Stopwatch.GetTimestamp();
-        var (compiled, used) = (0, 0L);
+        var (compiled, used) = (0, results.Sum(file => file.Length));
+        if (used >= room)
+        {
+            foreach (var file in results)
+                file.Delete();
+            used = 0;
+        }
         try
         {
             if (!build.CompilerRuns)
@@ -90,7 +100,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             }
             if (selector is not null && !compiledOnce)
                 await CompileCopiesAsync(selector, cancellation);
-            foreach (var mutant in mutants.Skip(first).Where(mutant => !(useCopies && mutant.HasCopy) &&
+            foreach (var mutant in mutants.Skip(first).Where(mutant => !(useCopies && mutant.HasCopy) && !IsReady(mutant) &&
                 mutant.Reply is null or { Status: CompileStatus.Emitted }))
             {
                 if (used >= room)

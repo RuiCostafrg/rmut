@@ -211,9 +211,9 @@ Rmut guards against these differences:
   counts. If it does not, every mutant gets its own compile, as with `in-memory`.
 - Only ordinary methods, operators, conversions and instance constructors of classes and structs get copies. Every
   other mutant gets its own compile, and the log gives the reason. Examples are properties, field initializers, async
-  methods, iterators, static constructors, methods with an attribute other than `MethodImpl`, methods that contain
-  `#if`, and methods that read the stack or ask for the name of their caller. A method elsewhere that reads the stack
-  when a copy calls it is not noticed.
+  methods, iterators, static constructors, methods with an attribute other than `MethodImpl` or `SuppressMessage`,
+  methods that contain `#if`, and methods that read the stack or ask for the name of their caller. A method elsewhere
+  that reads the stack when a copy calls it is not noticed.
 - A copy that does not compile is left out, and the mutant's own compile decides whether it is a build failure.
 - A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra
   call can use up the stack earlier.
