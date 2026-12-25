@@ -86,7 +86,17 @@ public sealed class RunOptionsTests
         }
     }
 
+    [Fact]
+    public void ReadsTheRecordOfTheLastRun()
+    {
+        Assert.True(RunOptions.TryParse($"{Required} --since-last-run d --cache-inputs i".Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, RunRecord: new("d", "i")), options);
+    }
+
     [Theory]
+    [InlineData(Required + " --since-last-run d")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --mutate-file A.cs")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --outcome-cache c")]
     [InlineData(Required + " --mutant-build other")]
     [InlineData(Required + " --mutant-build method-copies")]
     [InlineData(Reuse + " --mutant-build method-copies --test-host warm")]

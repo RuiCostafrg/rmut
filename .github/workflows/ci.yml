@@ -150,7 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        half: [first, second]
+        part: [first, second, third, fourth]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -166,21 +166,21 @@ jobs:
       - name: Require the audited SDK
         run: test "$(dotnet --version)" = 10.0.404
       - name: Collect production line coverage of the engine
-        if: matrix.half == 'first'
+        if: matrix.part == 'fourth'
         run: >-
           dotnet test tests/Rmut.Engine.Tests --configuration Release --collect 'XPlat Code Coverage'
           --results-directory "$RUNNER_TEMP/coverage/engine"
       - name: Collect production line coverage of the CLI
         env:
-          HALF: ${{ matrix.half }}
+          PART: ${{ matrix.part }}
         run: |
-          filter=$(bash scripts/cli-test-half.sh "$HALF")
+          filter=$(bash scripts/cli-coverage-part.sh "$PART")
           dotnet test tests/Rmut.Cli.Tests --configuration Release --collect 'XPlat Code Coverage' --filter "$filter" \
             --results-directory "$RUNNER_TEMP/coverage/cli"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: dotnet-coverage-${{ matrix.half }}
+          name: dotnet-coverage-${{ matrix.part }}
           path: ${{ runner.temp }}/coverage/
           retention-days: 14
 
@@ -191,7 +191,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - name: Require both halves to succeed
+      - name: Require every part to succeed
         env:
           RESULT: ${{ needs.coverage-tests.result }}
         run: test "$RESULT" = success
@@ -250,7 +250,7 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: jq -e 'length == 5 and all(. == "success")' <<< "$RESULTS"
       # The result of a matrix says nothing about a job that is missing from it.
-      - name: Require both halves of the tests on every platform
+      - name: Require both halves of the tests on every platform and every coverage part
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: >-
@@ -258,7 +258,8 @@ jobs:
             "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
             "platforms (windows-2025, first)", "platforms (windows-2025, second)",
             "platforms (macos-26, first)", "platforms (macos-26, second)",
-            "coverage-tests (first)", "coverage-tests (second)"]
+            "coverage-tests (first)", "coverage-tests (second)",
+            "coverage-tests (third)", "coverage-tests (fourth)"]
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
