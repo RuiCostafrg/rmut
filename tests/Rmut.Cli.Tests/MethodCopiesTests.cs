@@ -126,6 +126,36 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task OnlyTheRealSuppressMessageIsRepeated()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Tested());
+            Assert.Equal(5, Calculator.Other());
+            Assert.Single(typeof(Calculator).GetMethod("Tested").GetCustomAttributes(typeof(System.Diagnostics.CodeAnalysis.SuppressMessageAttribute), false));
+            """, """
+            namespace Own { public sealed class SuppressMessageAttribute(string category, string rule) : System.Attribute { public string Text => category + rule; } }
+            public static class Calculator
+            {
+                [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "Rule")]
+                public static int Tested() => 3 + 2;
+                [Own.SuppressMessage("Usage", "Rule")]
+                public static int Other() => 3 + 2;
+            }
+            """);
+        // With this symbol, the compiler stores the attribute in the assembly.
+        fixture.Replace("prod/Calculator.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><DefineConstants>$(DefineConstants);CODE_ANALYSIS</DefineConstants></PropertyGroup></Project>");
+
+        var (report, log) = await CompareCopiesWithNormalBuildsAsync(fixture);
+
+        Assert.Contains($"Method copy {report.Mutants.Single(mutant => mutant.Line == 5).Id}", log);
+        var other = report.Mutants.Where(mutant => mutant.Line != 5).ToArray();
+        Assert.NotEmpty(other);
+        Assert.All(other, mutant => Assert.Contains(log, line => line.StartsWith(NoCopy + mutant.Id, StringComparison.Ordinal)));
+        Assert.Contains($"{NoCopy}{other.Single(mutant => mutant.Line == 7).Id}. The method has an attribute that the copy would lack.", log);
+    }
+
+    [Fact]
     public async Task ThePackageOfTheBuildHoldsTheMethodCopies()
     {
         using var outside = OutsideTheTestBuild();

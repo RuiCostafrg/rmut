@@ -84,8 +84,12 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
-    [Fact]
-    public async Task MutantsThatDoNotFitOnTheDiskTogetherAreCompiledAgain()
+    [Theory]
+    // There is room for one mutant at a time, so every other one goes away first.
+    [InlineData(1, 1, 1, 1, 1, 1)]
+    // There is room for all. The first compile starts at the second mutant, and the next one adds only what is missing.
+    [InlineData(1L << 20, 2, 1)]
+    public async Task MutantsThatDoNotFitOnTheDiskTogetherAreCompiledAgain(long room, params int[] compiled)
     {
         using var outside = OutsideTheTestBuild();
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
@@ -98,8 +102,7 @@ public sealed partial class MutationRunnerTests
         Assert.True(build is not null, refusal);
         await using var compiler = build;
         var log = new List<string>();
-        // There is room for one mutant at a time.
-        using var mutants = new InMemoryWorkspace(compiler, original, workspace, log.Add, room: 1);
+        using var mutants = new InMemoryWorkspace(compiler, original, workspace, log.Add, room: room);
         var source = Path.Combine(workspace.Root, "prod", "Calculator.cs");
         string[] ids = ["minus", "times", "invalid"];
         foreach (var (id, text) in ids.Zip(["3 - 2", "3 * 2", "3 +"]))
@@ -107,7 +110,7 @@ public sealed partial class MutationRunnerTests
 
         var tested = Path.Combine(workspace.Root, "test", "bin", "Debug", "net10.0", "Calculator.dll");
         var built = new Dictionary<string, byte[]>();
-        foreach (var id in new[] { "minus", "times", "invalid", "minus", "times" })
+        foreach (var id in new[] { "times", "minus", "invalid", "times", "minus" })
         {
             var reply = await mutants.BuildAsync(id, default);
             Assert.False(compiler.CompilerRuns);
@@ -118,7 +121,7 @@ public sealed partial class MutationRunnerTests
             Assert.Equal(built.TryAdd(id, content) ? content : built[id], content);
         }
         Assert.NotEqual(built["minus"], built["times"]);
-        Assert.Equal(5, log.Count(line => line.StartsWith("In-memory build compiled 1 mutants: ", StringComparison.Ordinal)));
+        Assert.Equal(compiled, log.Where(line => line.StartsWith("In-memory build compiled ", StringComparison.Ordinal)).Select(line => int.Parse(line.Split(' ')[3])));
     }
 
     public static TheoryData<string, string, string, string> UnsupportedProjects => new()
