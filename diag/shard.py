@@ -11,9 +11,9 @@ def rmut_run(label, *args):
     with (out / f"{label}.log").open("w") as log:
         process = subprocess.Popen([rmut, "run", "--project", project, "--test-project", tests, "--discovery", "stryker", *extra, *args,
                                     "--json", str(out / f"{label}.json")], cwd=checkout, stdout=log, stderr=subprocess.STDOUT)
-        while label == "copies" and process.poll() is None:
+        while label.startswith("copies") and process.poll() is None:
             time.sleep(20)
-            refused = re.findall(r"^(?:Method copies (?:un|not).*|In-memory build unavailable.*)$", (out / f"{label}.log").read_text(errors="replace"), re.M)
+            refused = re.findall(r"^(?:Method copies (?:un|not).*|In-memory build unavailable.*)$" if label == "copies" else r"^In-memory build unavailable.*$", (out / f"{label}.log").read_text(errors="replace"), re.M)
             if refused:
                 process.terminate()
                 sys.exit("Without copies there is nothing to compare. " + refused[0])
@@ -35,9 +35,11 @@ if shard == "copies":
     if not re.search(r"^Method copies ready", text, re.M): sys.exit("No method copies were made, so this run compares nothing.")
     print("copies used", len(re.findall(r"^Method copy \w{64}$", text, re.M)), "not used", len(re.findall("^Method copy not used", text, re.M)), reasons)
 else:
-    share, shares = map(int, shard.split("of"))
+    copies = shard.startswith("c")
+    share, shares = map(int, shard.lstrip("c").split("of"))
     files = sorted((p for p in (checkout / project).parent.rglob("*.cs") if not {"obj", "bin", "Resources"} & set(p.parts)), key=lambda p: (-p.stat().st_size, str(p)))
     # Back and forth, so that every share gets about as much.
     mine = [f for i, f in enumerate(files) if (i % (2 * shares) if i % (2 * shares) < shares else 2 * shares - 1 - i % (2 * shares)) == share]
     for f in mine:
-        rmut_run("normal-" + f.name, "--mutate-file", str(f.relative_to(checkout)))
+        rmut_run(("copies-" if copies else "normal-") + f.name, "--mutate-file", str(f.relative_to(checkout)),
+                 *(["--mutant-build", "method-copies", "--test-host", "warm"] if copies else []))
