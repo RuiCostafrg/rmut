@@ -155,8 +155,6 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     public async Task<CopiesReply> CompileCopiesAsync(IReadOnlyList<MutantSource> mutants, string selector, string newAssembly,
         string newSymbols, CancellationToken cancellation)
     {
-        if (packages.Length != 0)
-            return new CopiesReply("The build also packs the assembly.", []);
         var refused = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var mutant in mutants)
         {
@@ -166,14 +164,36 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         var request = new CopiesRequest([.. mutants.Where(mutant => !refused.ContainsKey(mutant.Id))], selector, newAssembly, newSymbols);
         var reply = await AskAsync<CopiesReply>(process ?? throw new IOException("The compiler process does not run."),
             CopiesRequest.Prefix + JsonSerializer.Serialize(request), cancellation);
+        if (reply.Refusal is null)
+        {
+            for (var i = 0; i < packages.Length; i++)
+                File.Copy(packages[i], PackageOf(newAssembly, i), overwrite: true);
+            await FillPackagesAsync(packages.Select((_, i) => PackageOf(newAssembly, i)), newAssembly, newSymbols, cancellation);
+        }
         return reply with { Refused = new(reply.Refused.Concat(refused), StringComparer.Ordinal) };
     }
 
-    /// <summary>The file that belongs at a place in the build, or null when the place does not hold compiled output.</summary>
+    private static string PackageOf(string newAssembly, int index) => $"{newAssembly}.{index}.nupkg";
+
+    private async Task FillPackagesAsync(IEnumerable<string> targets, string newAssembly, string newSymbols, CancellationToken cancellation)
+    {
+        if (packages.Length == 0)
+            return;
+        (byte[], byte[])[] files = [(await File.ReadAllBytesAsync(assembly, cancellation), await File.ReadAllBytesAsync(newAssembly, cancellation)),
+            (await File.ReadAllBytesAsync(symbols, cancellation), await File.ReadAllBytesAsync(newSymbols, cancellation))];
+        foreach (var package in targets)
+            InMemoryBuildGuard.ReplaceInPackage(package, files);
+    }
+
+    /// <summary>
+    /// The file of the assembly with the method copies that belongs at a place in the build, or null when the place does
+    /// not hold compiled output.
+    /// </summary>
     public string? OutputFor(string relative, string newAssembly, string newSymbols)
     {
         var path = Path.Combine(original.Root, relative);
-        return assemblies.Contains(path) ? newAssembly : symbolFiles.Contains(path) ? newSymbols : null;
+        return assemblies.Contains(path) ? newAssembly : symbolFiles.Contains(path) ? newSymbols :
+            Array.IndexOf(packages, path) is >= 0 and var package ? PackageOf(newAssembly, package) : null;
     }
 
     /// <summary>Replaces every copy of the original output in the workspace.</summary>
@@ -184,13 +204,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             File.Copy(newAssembly, Target(file), overwrite: true);
         foreach (var file in symbolFiles)
             File.Copy(newSymbols, Target(file), overwrite: true);
-        if (packages.Length != 0)
-        {
-            (byte[], byte[])[] files = [(await File.ReadAllBytesAsync(assembly, cancellation), await File.ReadAllBytesAsync(newAssembly, cancellation)),
-                (await File.ReadAllBytesAsync(symbols, cancellation), await File.ReadAllBytesAsync(newSymbols, cancellation))];
-            foreach (var package in packages)
-                InMemoryBuildGuard.ReplaceInPackage(Target(package), files);
-        }
+        await FillPackagesAsync(packages.Select(Target), newAssembly, newSymbols, cancellation);
     }
 
     private string? CheckSource(string source)
