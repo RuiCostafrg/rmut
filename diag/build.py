@@ -43,14 +43,9 @@ compile_only = lambda rsp, env="": f"cd {q(PROJECT.parent)} && {env} {csc} /noco
 LEAN = "env DOTNET_EnableWriteXorExecute=0"
 VARIANTS = {
     "today: full build": (False, q(*BUILD)),
-    "full build, W^X off": (False, LEAN + " " + q(*BUILD)),
-    "reuse, same command": (True, q(*BUILD)),
     "reuse, no restore": (True, q(*BUILD, "--no-restore")),
+    "reuse, no restore, one node": (True, q(*BUILD, "--no-restore", "-m:1")),
     "reuse, no restore, one node, no analyzers": (True, q(*BUILD, "--no-restore", "-m:1", "-p:RunAnalyzers=false")),
-    "reuse, no restore, one node, no analyzers, W^X off": (True, LEAN + " " + q(*BUILD, "--no-restore", "-m:1", "-p:RunAnalyzers=false")),
-    "compiler only": (True, compile_only(out / "csc.rsp")),
-    "compiler only, W^X off": (True, compile_only(out / "csc.rsp", LEAN)),
-    "compiler only, no analyzers, W^X off": (True, compile_only(noanalyzers, LEAN)),
 }
 digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()[:12]
 def once(name, number, *, profile=False, tests=True):
