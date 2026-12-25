@@ -7,7 +7,7 @@ permissions:
 jobs:
   measure:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -21,14 +21,21 @@ jobs:
           dotnet-version: 10.0.404
         env:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
-      - name: Install
+      - name: Prepare
         run: |
-          grep -m1 'model name' /proc/cpuinfo; nproc; test "$(dotnet --version)" = 10.0.404
-          git init -q "$RUNNER_TEMP/upstream"
-          git -C "$RUNNER_TEMP/upstream" fetch -q --depth=1 https://github.com/ardalis/SmartEnum.git 3a33e77dc2693c8064b79bff2414aa1bcda92529
-          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
-          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark --output "$RUNNER_TEMP/feed"
-          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+          S="$RUNNER_TEMP/p"; mkdir -p "$S"; git init -q "$S/smart"; cd "$S/smart"
+          git fetch -q --depth=1 https://github.com/ardalis/SmartEnum.git 3a33e77dc2693c8064b79bff2414aa1bcda92529
+          git checkout -q FETCH_HEAD; git apply "$GITHUB_WORKSPACE/benchmarks/patches/smart-enum.patch"; rm -rf .git; cd "$GITHUB_WORKSPACE"
+          cargo build --release --locked --manifest-path src/Rmut.Native/Cargo.toml
+          python3 diag/mutants.py "$S" src/Rmut.Native/target/release/rmut-native
+          dotnet build src/Rmut.TestHost -c Release --nologo -v:q
+          dotnet build diag/bodies -c Release -o "$S/bodies" --nologo -v:q
+          dotnet build "$S/smart/test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj" --nologo --disable-build-servers -v:detailed > "$S/build.log"
+          python3 - "$S" <<'P'
+          import sys; S=sys.argv[1]
+          line=[l.strip() for l in open(S+'/build.log') if '/out:obj' in l and 'Ardalis' in l][0]
+          open(S+'/args.rsp','w').write(line.split(' /noconfig ',1)[1])
+          P
       - name: Measure
         run: |
           set -o pipefail
@@ -38,15 +45,4 @@ jobs:
           sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$$" "$parent/harness"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           grep -m1 'model name' /proc/cpuinfo
-          taskset --cpu-list "$affinity" python3 -B diag/split.py "$RUNNER_TEMP/stryker/dotnet-stryker" "$RUNNER_TEMP/rmut/rmut" \
-            "$parent" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/m"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: measure-${{ matrix.copy }}
-          path: |
-            ${{ runner.temp }}/m/summary.json
-            ${{ runner.temp }}/m/*.t.*
-            ${{ runner.temp }}/m/*/result.json
-            ${{ runner.temp }}/m/*/rmut.json
-            ${{ runner.temp }}/m/*/memory.jsonl
+          taskset --cpu-list "$affinity" python3 -B diag/bodies.py "$RUNNER_TEMP/p" "$parent"
