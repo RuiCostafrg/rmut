@@ -13,4 +13,5 @@ internal sealed record MutantResult(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Offset = null);
 internal sealed record RunReport(
     RunResult Baseline, IReadOnlyList<MutantResult> Mutants,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunResult? Error = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunResult? Error = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PartialRun? Partial = null);

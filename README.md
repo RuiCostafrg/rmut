@@ -35,6 +35,29 @@ source. If the test project targets several frameworks, choose one with
 too, and Rmut mutates the target that this test build uses. `--test-framework`
 cannot be combined with `--outcome-cache` or `--switched-compiler private-server-replay`.
 
+### Testing only what changed
+
+`--since-last-run DIRECTORY --cache-inputs MANIFEST` tests only the source files that changed since the last run. It is
+off by default. Rmut keeps a record of the inputs of each run that finished in that directory, which must be outside the
+workspace. The [manifest](#reuse-mutation-outcomes) lists every external input. The first run tests everything.
+
+In the next run, Rmut compares every input with the record. If only source files of the mutated project changed, it
+tests the mutants of those files. The mutants of the other files are reported as `ignored` with the reason. The console
+and the JSON report, under `partial`, say that it was a partial run, which files changed and how many mutants were not
+tested. Rmut tests every file, and logs the reason, when anything else changed: a test, a project file, any other file
+of the workspace, a source file that another project also compiles, a deleted source file, a package, the SDK, an
+environment variable, an external input, an option or the version of Rmut.
+
+Know this before you use it:
+
+- **An edit can change the outcome of a mutant in a file that did not change.** A partial run does not find that. Delete
+  the directory to test everything again.
+- The outcomes of earlier runs are not repeated in the report, and that includes build failures and survivors.
+- Rmut cannot tell a mutated project's source file from one that a test reads as data. List such a test's inputs as
+  external inputs, or do not use the option.
+- It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
+  tests every file.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used

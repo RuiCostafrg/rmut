@@ -147,8 +147,17 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         }
     }
 
-    private async Task<string?> FingerprintInputsAsync(string sourceRoot, string artifactsRoot, string testProject,
-        TimeSpan timeout, CancellationToken cancellation)
+    private Task<string?> FingerprintInputsAsync(string sourceRoot, string artifactsRoot, string testProject,
+        TimeSpan timeout, CancellationToken cancellation) =>
+        FingerprintInputsAsync("rmut-project-artifacts-v3", configuration, manifest, FingerprintTree(sourceRoot, cancellation, editedSource),
+            artifactsRoot, testProject, timeout, cancellation, reason => log?.Invoke($"Project build artifacts unavailable: {reason}."));
+
+    /// <summary>
+    /// Covers everything that can change a build or a test: the given sources, the environment, the SDK, the packages and
+    /// the external inputs of the manifest. Returns null, with a reason, when one of them cannot be determined.
+    /// </summary>
+    internal static async Task<string?> FingerprintInputsAsync(string purpose, string configuration, string manifest, string sources,
+        string artifactsRoot, string testProject, TimeSpan timeout, CancellationToken cancellation, Action<string> refuse)
     {
         var inputManifest = File.ReadAllText(manifest);
         var inputs = JsonSerializer.Deserialize<Manifest>(inputManifest, Protocol);
@@ -164,10 +173,10 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
 
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string value) => hash.AppendData(SHA256.HashData(Encoding.UTF8.GetBytes(value)));
-        Add("rmut-project-artifacts-v3");
+        Add(purpose);
         Add(configuration);
         Add(inputManifest);
-        Add(FingerprintTree(sourceRoot, cancellation, editedSource));
+        Add(sources);
         foreach (DictionaryEntry item in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
                      .OrderBy(item => (string)item.Key, StringComparer.Ordinal))
         {
@@ -220,7 +229,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
 
         string? Refuse(string reason)
         {
-            log?.Invoke($"Project build artifacts unavailable: {reason}.");
+            refuse(reason);
             return null;
         }
     }

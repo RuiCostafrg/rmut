@@ -38,6 +38,9 @@ struct Source {
     path: String,
     content: String,
     active_content: Option<String>,
+    /// Why no mutant of this file is tested.
+    #[serde(default)]
+    skipped: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -213,22 +216,28 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     if sources.switched_cache {
         let ids: Vec<_> = candidates
             .iter()
-            .flat_map(|file| file.mutations.iter().map(|mutant| mutant.id.clone()))
+            .zip(&sources.paths)
+            .filter(|(_, source)| source.skipped.is_none())
+            .flat_map(|(file, _)| file.mutations.iter().map(|mutant| mutant.id.clone()))
             .collect();
         if !ids.is_empty() {
             reused = host.call(Request::ReuseSwitched { ids })?;
         }
     }
     let mut switched = false;
-    if let Some(selector) = sources
-        .selector
-        .filter(|_| reused.is_none() && candidates.iter().all(|file| file.can_instrument))
-    {
+    if let Some(selector) = sources.selector.filter(|_| {
+        reused.is_none()
+            && candidates
+                .iter()
+                .zip(&sources.paths)
+                .all(|(file, source)| file.can_instrument || source.skipped.is_some())
+    }) {
         let files: Vec<_> = sources
             .paths
             .iter()
             .zip(&candidates)
             .enumerate()
+            .filter(|(_, (source, _))| source.skipped.is_none())
             .filter_map(|(index, (source, file))| {
                 discovery::instrument(&source.content, &file.mutations, &selector)
                     .map(|content| InstrumentedSource { index, content })
@@ -250,7 +259,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     if switched && sources.switched_workers == 2 {
         let ids: Vec<_> = candidates
             .iter()
-            .flat_map(|file| {
+            .zip(&sources.paths)
+            .filter(|(_, source)| source.skipped.is_none())
+            .flat_map(|(file, _)| {
                 file.mutations.iter().filter(|mutant| {
                     mutant.can_switch() && !probably_ignored(mutant, &file.mutations)
                 })
@@ -280,6 +291,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     if sources.announce_mutants {
         for (index, (source, file)) in sources.paths.iter().zip(&candidates).enumerate() {
+            if source.skipped.is_some() {
+                continue;
+            }
             for mutant in &file.mutations {
                 if !probably_ignored(mutant, &file.mutations) {
                     host.send(Request::Announce {
@@ -301,7 +315,12 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 .iter()
                 .filter(|_| mutant.removes_block())
                 .find(|(inner, _)| range.start <= inner.start && inner.end <= range.end);
-            let switched_result = if let Some((_, inner)) = inner {
+            let switched_result = if source.skipped.is_some() {
+                Some(RunResult {
+                    outcome: Outcome::Ignored,
+                    details: source.skipped.clone(),
+                })
+            } else if let Some((_, inner)) = inner {
                 Some(RunResult {
                     outcome: Outcome::Ignored,
                     details: Some(format!("A mutant inside this block was tested: {inner}")),
@@ -346,18 +365,21 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             {
                 tested.push((range, mutant.id.clone()));
             }
-            log_result(
-                host,
-                &format!(
-                    "{} {}:{} {} → {}",
-                    mutant.id,
-                    source.path,
-                    mutant.line,
-                    mutant.original,
-                    mutant.replacement.text()
-                ),
-                &result,
-            )?;
+            // The host reports skipped files once for all of them.
+            if source.skipped.is_none() {
+                log_result(
+                    host,
+                    &format!(
+                        "{} {}:{} {} → {}",
+                        mutant.id,
+                        source.path,
+                        mutant.line,
+                        mutant.original,
+                        mutant.replacement.text()
+                    ),
+                    &result,
+                )?;
+            }
             report.mutants.push(MutantResult {
                 id: mutant.id,
                 path: source.path.clone(),
