@@ -144,8 +144,10 @@ fixed ports, absolute paths, and databases. Use one worker if isolation is uncer
 
 `--mutant-build in-memory` replaces most of the builds in fresh execution. It is off by default. Rmut builds the
 original projects as usual. A separate process then keeps the mutated project in memory, using the compiler of the SDK
-that built it, and compiles only the changed file of each mutant again. Rmut puts the new assembly and symbol file into a
-copy of the original build and runs the full suite there in a new process, as it does without the option.
+that built it, and compiles only the changed file of each mutant again. Rmut compiles all mutants first and then ends that process, so it
+takes no memory while the tests run. For each mutant, Rmut puts the new assembly and symbol file into a
+copy of the original build and runs the full suite there in a new process, as it does without the option. The compiled
+mutants take up to about 256 MB in the temporary directory. When there are more, Rmut compiles the rest later.
 
 In every run, Rmut first compiles the unchanged project this way. The assembly, the symbol file, the reference assembly
 and the documentation file must be byte for byte the ones that MSBuild wrote. If they are not, every mutant gets a normal
@@ -168,7 +170,8 @@ A single mutant gets a normal build, and the log says why, when it:
 - changes which libraries the assembly uses
 - triggers a warning that the project treats as an error, or an error from a code analyzer
 - is in a file that another compile uses too, or that the build copies
-- ends the test process, runs into the time limit or gives no clear result
+- gives no clear result. Running into the time limit is a clear result, and so is a test process that crashes after the
+  tests have started. Rmut recognizes that crash by the English message of `dotnet test`.
 
 With `--test-host warm`, the tests of these mutants also run in one process that stays alive. Rmut puts the files of each
 mutant into that process's copy of the build. Every run of the original code gets the original files back first. After

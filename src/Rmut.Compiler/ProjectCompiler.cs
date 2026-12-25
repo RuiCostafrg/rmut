@@ -145,7 +145,7 @@ internal sealed class ProjectCompiler
         if (arguments.AdditionalFiles.Any(file => file.Path == request.Source))
             return new Reply(CompileStatus.Unsupported, "Analyzers also read this file.");
 
-        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source)), out var files);
+        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source, request.Content)), out var files);
         if (files is null)
             return reply;
         // Other projects compile against the reference assembly. It holds everything that they can copy into their own
@@ -308,6 +308,7 @@ internal sealed class ProjectCompiler
         return SourceText.From(stream, arguments.Encoding, arguments.ChecksumAlgorithm);
     }
 
-    private static SyntaxTree ReadTree(CSharpCommandLineArguments arguments, string path) =>
-        CSharpSyntaxTree.ParseText(Read(arguments, path), arguments.ParseOptions, path);
+    /// <param name="content">The file that holds the text, when that is not <paramref name="path"/> itself.</param>
+    private static SyntaxTree ReadTree(CSharpCommandLineArguments arguments, string path, string? content = null) =>
+        CSharpSyntaxTree.ParseText(Read(arguments, content ?? path), arguments.ParseOptions, path);
 }

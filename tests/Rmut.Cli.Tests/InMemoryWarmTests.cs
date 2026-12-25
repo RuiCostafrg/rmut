@@ -41,7 +41,7 @@ public sealed partial class MutationRunnerTests
         [
             (Outcome.Survived, "Warm execution {0}"), (Outcome.Killed, "Warm execution {0}"), (Outcome.BuildFailed, "In-memory build {0}"),
             (Outcome.Killed, "In-memory build not used for {0}. The mutant changes the reference assembly."),
-            (Outcome.Survived, "Warm execution {0}"), (Outcome.RunnerError, "In-memory build repeated for {0}. The tests ended as RunnerError."),
+            (Outcome.Survived, "Warm execution {0}"), (Outcome.RunnerError, "In-memory build {0}"),
             (Outcome.Killed, "Warm execution {0}")
         ];
         Assert.Equal(expected.Select(mutant => mutant.Outcome), report.Mutants.Select(mutant => mutant.Outcome));

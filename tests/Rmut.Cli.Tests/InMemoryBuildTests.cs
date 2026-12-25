@@ -74,13 +74,51 @@ public sealed partial class MutationRunnerTests
                 Outcome.Survived, Outcome.BuildFailed, Outcome.RunnerError],
             report.Mutants.Select(mutant => mutant.Outcome));
         string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
-            NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build repeated for {0}. *"];
+            NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build {0}"];
         foreach (var (mutant, pattern) in report.Mutants.Zip(expected))
         {
             var regex = "^" + Regex.Escape(string.Format(pattern, mutant.Id)).Replace("\\*", ".*", StringComparison.Ordinal) + "$";
             Assert.Contains(log, line => Regex.IsMatch(line, regex, RegexOptions.Singleline));
         }
+        Assert.Single(log, line => line.StartsWith("In-memory build compiled 8 mutants: ", StringComparison.Ordinal));
         fixture.AssertInputsUnchanged();
+    }
+
+    [Fact]
+    public async Task MutantsThatDoNotFitOnTheDiskTogetherAreCompiledAgain()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
+        using var workspace = await fixture.BuildAsync();
+        using var original = new Workspace(workspace.Root, default, includeBuildOutputs: true);
+        var record = JsonSerializer.Deserialize<BuildRecord>(await File.ReadAllTextAsync(Path.Combine(workspace.Root, "record.result")))!;
+        var output = Path.Combine(workspace.Root, "prod", "obj", "Debug", "net10.0");
+        var (build, refusal) = await InMemoryBuild.TryStartAsync(record, original, workspace, Path.Combine(output, "Calculator.dll"),
+            Path.Combine(output, "refint", "Calculator.dll"), TimeSpan.FromMinutes(1), default);
+        Assert.True(build is not null, refusal);
+        await using var compiler = build;
+        var log = new List<string>();
+        // There is room for one mutant at a time.
+        using var mutants = new InMemoryWorkspace(compiler, original, workspace, log.Add, room: 1);
+        var source = Path.Combine(workspace.Root, "prod", "Calculator.cs");
+        string[] ids = ["minus", "times", "invalid"];
+        foreach (var (id, text) in ids.Zip(["3 - 2", "3 * 2", "3 +"]))
+            await mutants.AddAsync(id, source, (await File.ReadAllTextAsync(source)).Replace("3 + 2", text, StringComparison.Ordinal), default);
+
+        var tested = Path.Combine(workspace.Root, "test", "bin", "Debug", "net10.0", "Calculator.dll");
+        var built = new Dictionary<string, byte[]>();
+        foreach (var id in new[] { "minus", "times", "invalid", "minus", "times" })
+        {
+            var reply = await mutants.BuildAsync(id, default);
+            Assert.False(compiler.CompilerRuns);
+            Assert.Equal(id == "invalid" ? Rmut.Compiler.CompileStatus.Rejected : Rmut.Compiler.CompileStatus.Emitted, reply.Status);
+            if (id == "invalid")
+                continue;
+            var content = await File.ReadAllBytesAsync(tested);
+            Assert.Equal(built.TryAdd(id, content) ? content : built[id], content);
+        }
+        Assert.NotEqual(built["minus"], built["times"]);
+        Assert.Equal(5, log.Count(line => line.StartsWith("In-memory build compiled 1 mutants: ", StringComparison.Ordinal)));
     }
 
     public static TheoryData<string, string, string, string> UnsupportedProjects => new()
