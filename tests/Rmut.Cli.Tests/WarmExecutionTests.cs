@@ -503,30 +503,33 @@ public sealed partial class MutationRunnerTests
     [Fact]
     public async Task AProcessThatEndsDuringTheRepetitionsDoesNotStartThemOver()
     {
+        // This assembly runs from <repository>/tests/Rmut.Cli.Tests/bin/<configuration>/net10.0.
         var output = new DirectoryInfo(AppContext.BaseDirectory);
         var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
         using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
             CancellationToken.None, includeBuildOutputs: true);
-        var log = new List<string>();
-        int? repeated = null;
-        // The mutant "last" ends the process, so all earlier kills are repeated. The twelfth repetition ends the next one.
-        Task<WarmMutant?> Select(string? id, CancellationToken cancellation)
+        var marks = Directory.CreateTempSubdirectory("rmut-count-");
+        try
         {
-            var ends = id == "last" && repeated is null || id is not null && ++repeated == 12;
-            return Task.FromResult<WarmMutant?>(new WarmMutant(id is null ? [] : new() { ["RMUT"] = ends ? "fail-and-write" : "fail" }, []));
+            var log = new List<string>();
+            await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), WarmExecution.BySwitch("RMUT"), 14,
+                TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
+            Assert.True(warm is not null, string.Join('\n', log));
+
+            // The 16th run ends the process, so 15 of these kills are repeated. The twelfth repetition ends the next process.
+            var id = $"count,16,28,{Path.Combine(marks.FullName, "runs")}";
+            for (var kill = 0; kill < 16; kill++)
+                Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == Outcome.TestFailed, string.Join('\n', log));
+
+            Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
+            Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == 2, string.Join('\n', log));
+            // A control had already covered the first eleven repetitions, so only the twelfth one runs again.
+            Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) == 16, string.Join('\n', log));
         }
-        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), Select, 14,
-            TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
-        Assert.True(warm is not null, string.Join('\n', log));
-
-        foreach (var id in Enumerable.Range(1, 15).Select(number => $"{number}").Append("last"))
-            Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == Outcome.TestFailed, string.Join('\n', log));
-        repeated = 0;
-
-        Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
-        Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == 2, string.Join('\n', log));
-        // Of the first eleven repetitions, a control has already covered every one.
-        Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) is 15 or 16, string.Join('\n', log));
+        finally
+        {
+            marks.Delete(recursive: true);
+        }
     }
 
     private sealed partial class Fixture

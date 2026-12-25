@@ -165,8 +165,13 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private void RecordKill(string id, WarmResult result, bool unclear)
     {
-        if (unclear)
-            (result.Retired is null ? unconfirmed : lost).Add(id);
+        if (!unclear)
+            return;
+        // A mutant that ended its process goes first, because it may end the next one too. In a new process its kill is clear.
+        if (result.Retired is null)
+            unconfirmed.Add(id);
+        else
+            lost.Insert(0, id);
     }
 
     private void ProcessEnded()
