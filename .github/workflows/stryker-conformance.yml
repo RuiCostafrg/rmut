@@ -242,7 +242,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum, smart-enum-in-memory, smart-enum-in-memory-warm, fluent-validation]
+        workload: [smart-enum, smart-enum-in-memory, smart-enum-in-memory-warm, smart-enum-method-copies, fluent-validation]
     env:
       WORKLOAD: ${{ matrix.workload }}
       TOOL_TIMEOUT: 7200
@@ -322,6 +322,11 @@ jobs:
                   warm = len(re.findall(r"^Warm execution [0-9A-F]{64}$", logs, re.MULTILINE))
                   print(f"rmut: {warm} mutants tested in the warm process")
                   assert warm, "No mutant was tested in the warm process"
+          if os.environ["WORKLOAD"].endswith("-method-copies"):
+              logs = "".join(path.read_text() for path in pathlib.Path(sys.argv[1]).parent.glob("rmut/*.log"))
+              copied = len(re.findall(r"^Method copy [0-9A-F]{64}$", logs, re.MULTILINE))
+              print(f"rmut: {copied} mutants tested as method copies")
+              assert copied, "No mutant was tested as a method copy"
           if os.environ["WORKLOAD"].startswith("smart-enum"):
               assert all(len(pair[tool].get("mutants", [])) == 396 for tool in ("stryker", "rmut")), {
                   tool: pair[tool].get("error") for tool in ("stryker", "rmut")

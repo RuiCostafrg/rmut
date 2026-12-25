@@ -84,7 +84,7 @@ internal static class NativeRunner
             if (!await session.ConfirmWarmAsync(cancellation))
             {
                 log("Starting over without the warm test host.");
-                return await RunAsync(options with { WarmTestHost = false }, timeout, log, cancellation);
+                return await RunAsync(options with { WarmTestHost = false, MethodCopies = false }, timeout, log, cancellation);
             }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {

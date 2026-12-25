@@ -9,6 +9,23 @@ public sealed record OpenRequest(string Compiler, string Directory, string[] Arg
 /// <summary>Every later line. Compiles the project with <paramref name="Content"/> in place of one source file.</summary>
 public sealed record CompileRequest(string Source, string Content, string Assembly, string Symbols);
 
+/// <param name="Content">A file with the mutated text of <paramref name="Source"/>.</param>
+public sealed record MutantSource(string Id, string Source, string Content);
+
+/// <summary>
+/// Compiles the project once with a copy of each mutated method. The environment variable <paramref name="Selector"/>
+/// selects the mutant with that ID, and the original code runs without it.
+/// </summary>
+public sealed record CopiesRequest(MutantSource[] Mutants, string Selector, string Assembly, string Symbols)
+{
+    /// <summary>Stands before the request on its line.</summary>
+    public const string Prefix = "copies ";
+}
+
+/// <param name="Refusal">Why no assembly was written.</param>
+/// <param name="Refused">The mutants without a copy, with the reason. All others have one.</param>
+public sealed record CopiesReply(string? Refusal, Dictionary<string, string> Refused);
+
 public enum CompileStatus
 {
     /// <summary>The assembly and its symbols were written.</summary>

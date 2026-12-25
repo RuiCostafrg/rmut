@@ -39,6 +39,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private readonly bool buildMutantsInMemory;
+    private readonly string? copySelector;
     private BuildRecord? buildRecord;
     private string? productionReference;
     private InMemoryBuild? inMemoryBuild;
@@ -133,6 +134,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
         buildMutantsInMemory = options.BuildMutantsInMemory;
+        copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null || options.ProjectArtifacts is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -785,7 +787,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 productionOutput ?? "", productionReference, timeout, cancellation);
         log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
             $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
-        return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log);
+        return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector);
     }
 
     private async Task StopInMemoryAsync(Exception reason)
@@ -807,12 +809,32 @@ internal sealed class EvaluationSession : IAsyncDisposable
     /// </summary>
     private async Task<RunResult?> EvaluateInMemoryAsync(string id, string source, string mutatedSource, CancellationToken cancellation)
     {
+        var copyFailed = false;
         try
         {
             if (await PrepareInMemoryAsync(cancellation) is not { } mutants)
                 return null;
 
             await mutants.AddAsync(id, baselineWorkspace.Map(source), mutatedSource, cancellation);
+            if (await mutants.HasCopyAsync(id, cancellation))
+            {
+                if (!warmInMemoryDecided)
+                    await StartWarmWithCopiesAsync(projectBuildSnapshot!, mutants, source, cancellation);
+                if (await mutants.HasCopyAsync(id, cancellation) && warm is not null)
+                {
+                    if (await warm.EvaluateAsync(id, cancellation) is { } copied)
+                    {
+                        log?.Invoke($"Method copy {id}");
+                        return copied;
+                    }
+                    // Calls go through one more method, so a copy can also run out of stack earlier.
+                    log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    copyFailed = true;
+                    mutants.DropCopy(id);
+                    if (warm.Unsupported)
+                        mutants.DropCopies();
+                }
+            }
             var reply = await mutants.BuildAsync(id, cancellation);
             if (reply.Status == CompileStatus.Unsupported)
             {
@@ -828,7 +850,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             if (reply.Status == CompileStatus.Rejected)
                 result = new RunResult(Outcome.BuildFailed, reply.Detail);
-            else if (warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+            else if (!copyFailed && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
                 result = warmResult;
             else
             {
@@ -856,6 +878,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
     /// </summary>
     private static bool Crashed(RunResult result) => result.Outcome == Outcome.RunnerError &&
         result.Details?.Contains("The active test run was aborted. Reason: Test host process crashed", StringComparison.Ordinal) == true;
+
+    /// <summary>
+    /// The assembly with the method copies counts only when it passes the whole suite with no mutant selected. The warm
+    /// process checks that when it starts.
+    /// </summary>
+    private async Task StartWarmWithCopiesAsync(Workspace snapshot, InMemoryWorkspace mutants, string source,
+        CancellationToken cancellation)
+    {
+        warmInMemoryDecided = true;
+        await TryStartWarmInMemoryAsync(snapshot, mutants, source, cancellation);
+        if (warm is not null)
+            return;
+        log?.Invoke("Method copies not used. Their assembly did not pass the tests in the warm process.");
+        mutants.DropCopies();
+        await TryStartWarmInMemoryAsync(snapshot, mutants, source, cancellation);
+    }
 
     private async Task TryStartWarmInMemoryAsync(Workspace snapshot, InMemoryWorkspace mutants, string source,
         CancellationToken cancellation)
