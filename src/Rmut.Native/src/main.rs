@@ -41,6 +41,8 @@ struct Source {
     /// Why no mutant of this file is tested.
     #[serde(default)]
     skipped: Option<String>,
+    #[serde(default)]
+    failures: Option<HashMap<String, String>>,
 }
 
 #[derive(Deserialize)]
@@ -315,7 +317,13 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 .iter()
                 .filter(|_| mutant.removes_block())
                 .find(|(inner, _)| range.start <= inner.start && inner.end <= range.end);
-            let switched_result = if source.skipped.is_some() {
+            let failure = source.failures.as_ref().and_then(|f| f.get(&mutant.id));
+            let switched_result = if let Some(details) = failure {
+                Some(RunResult {
+                    outcome: Outcome::BuildFailed,
+                    details: Some(details.clone()),
+                })
+            } else if source.skipped.is_some() {
                 Some(RunResult {
                     outcome: Outcome::Ignored,
                     details: source.skipped.clone(),

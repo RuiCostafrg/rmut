@@ -12,7 +12,34 @@ internal sealed record PartialRun(IReadOnlyList<string> ChangedFiles, int Untest
 /// </summary>
 internal sealed class RunRecord(string directory, string manifest, string configuration, Action<string>? log)
 {
-    private sealed record Entry(string Environment, Dictionary<string, string> Files);
+    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Build = null, string[]? Sources = null,
+        Dictionary<string, string>? Failures = null);
+    public string BuildRoot { get; } = Path.Combine(Path.GetTempPath(), "rmut-build-" +
+        Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(directory))));
+    public string KeptBuild => Path.Combine(directory, "build");
+    private string StagedBuild => Path.Combine(directory, "build-new");
+    public Dictionary<string, string> Failures { get; private set; } = [];
+    private string? stagedFingerprint;
+
+    // TRIAL: the comparison runs before the build, on the build and the source list of the last run.
+    public async Task<IReadOnlyList<string>?> FindBeforeBuildAsync(Workspace inputs, string testProject, TimeSpan timeout, CancellationToken cancellation)
+    {
+        if (Read() is not { Build: { } build, Sources: { } sources } previous || !Directory.Exists(KeptBuild))
+            return null;
+        var changed = await FindChangedSourcesAsync(inputs, KeptBuild, testProject, sources, _ => true, timeout, cancellation);
+        if (changed is not { Count: > 0 } || ProjectBuildArtifacts.FingerprintTree(KeptBuild, cancellation) != build)
+            return null;
+        Failures = previous.Failures ?? [];
+        return changed;
+    }
+
+    public void StageBuild(string snapshot, CancellationToken cancellation)
+    {
+        if (Directory.Exists(StagedBuild))
+            Directory.Delete(StagedBuild, true);
+        _ = new Workspace(snapshot, cancellation, includeBuildOutputs: true, destination: StagedBuild);
+        stagedFingerprint = ProjectBuildArtifacts.FingerprintTree(StagedBuild, cancellation);
+    }
     private static readonly JsonSerializerOptions Protocol = JsonSerializerOptions.Web;
 
     private readonly string path = Path.Combine(directory, "run.json");
@@ -73,10 +100,14 @@ internal sealed class RunRecord(string directory, string manifest, string config
     }
 
     /// <summary>Keeps the inputs of this run. Does nothing when they could not be determined.</summary>
-    public void Save()
+    public void Save(string[] sources, Dictionary<string, string> failures)
     {
         if (current is null)
             return;
+        current = current with { Build = stagedFingerprint, Sources = sources, Failures = failures };
+        if (Directory.Exists(KeptBuild))
+            Directory.Delete(KeptBuild, true);
+        Directory.Move(StagedBuild, KeptBuild);
         var temporary = Path.Combine(directory, $"run-{Guid.NewGuid():N}.tmp");
         try
         {

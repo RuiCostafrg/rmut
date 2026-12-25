@@ -11,7 +11,7 @@ using Rmut.Compiler;
 namespace Rmut.Cli;
 
 /// <param name="Skipped">Why no mutant of this file is tested, or null when they are tested.</param>
-internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null);
+internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null, Dictionary<string, string>? Failures = null);
 internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
@@ -41,6 +41,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? projectBuildSnapshot;
     private readonly RunRecord? runRecord;
     private IReadOnlyList<string>? changedSources;
+    private string[] recordSources = [];
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -155,7 +156,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (projectArtifacts is null)
                     log?.Invoke("Project build artifacts unavailable. The directory cannot be used, or another run is using it.");
             }
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot);
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot ?? runRecord?.BuildRoot);
         }
         catch
         {
@@ -314,7 +315,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
     {
-        var build = await BuildOriginalAsync(privateProject, cancellation);
+        if (runRecord is not null)
+        {
+            var begun = Stopwatch.GetTimestamp();
+            changedSources = await runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant($"Trial, compared: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
+            if (changedSources is not null)
+            {
+                begun = Stopwatch.GetTimestamp();
+                baselineWorkspace.RestoreSnapshot(new Workspace(runRecord.KeptBuild, cancellation, includeBuildOutputs: true));
+                foreach (var file in changedSources)
+                    await File.WriteAllBytesAsync(Path.Combine(baselineWorkspace.Root, file), await File.ReadAllBytesAsync(Path.Combine(inputSnapshot!.Root, file), cancellation), cancellation);
+                log?.Invoke(FormattableString.Invariant($"Trial, restored: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
+            }
+        }
+        var beginBuild = Stopwatch.GetTimestamp();
+        var build = changedSources is null ? await BuildOriginalAsync(privateProject, cancellation)
+            : await BuildRecordingInputsAsync(privateProject, cancellation, reuse: true, skipAnalyzers: Environment.GetEnvironmentVariable("RMUT_TRIAL_ANALYZERS") is null);
+        log?.Invoke(FormattableString.Invariant($"Trial, built: {Stopwatch.GetElapsedTime(beginBuild).TotalSeconds:F6} s"));
         if (build.Outcome != Outcome.Passed)
             return build;
 
@@ -328,6 +346,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             {
                 log?.Invoke($"Baseline build snapshot unavailable: {ex.Message}");
             }
+        }
+        if (runRecord is not null)
+        {
+            var begun = Stopwatch.GetTimestamp();
+            runRecord.StageBuild(projectBuildSnapshot!.Root, cancellation);
+            log?.Invoke(FormattableString.Invariant($"Trial, staged: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
         }
         using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
             ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
@@ -514,9 +538,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     /// <summary>Builds the original projects and records how the production project was compiled.</summary>
     private async Task<RunResult> BuildRecordingInputsAsync(string privateProject, CancellationToken cancellation,
-        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null)
+        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null, bool reuse = false)
     {
-        string[] options = [.. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
+        string[] options = [.. reuse ? ["--no-restore", .. skipAnalyzers ? Array.Empty<string>() : ["-maxcpucount:1"]] : Array.Empty<string>(), .. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
             .. targets is null ? Array.Empty<string>() : [targets.BuildArgument]];
         // An earlier build in this run may have left its own record.
         File.Delete(compilerInputs + ".result");
@@ -723,7 +747,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
-        if (result.Outcome == Outcome.Passed && runRecord is not null)
+        recordSources = [.. paths.Select(DisplayPath)];
+        if (result.Outcome == Outcome.Passed && runRecord is not null && changedSources is null)
         {
             var started = Stopwatch.GetTimestamp();
             changedSources = await runRecord.FindChangedSourcesAsync(inputSnapshot!, baselineWorkspace.Root,
@@ -752,7 +777,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
-                changedSources?.Contains(displayPath) == false ? UnchangedFile : null));
+                changedSources?.Contains(displayPath) == false ? UnchangedFile : null,
+                changedSources?.Contains(displayPath) == false ? runRecord!.Failures : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
@@ -772,7 +798,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
-        runRecord.Save();
+        var begun = Stopwatch.GetTimestamp();
+        runRecord.Save(recordSources, report.Mutants.Where(mutant => mutant.Outcome == Outcome.BuildFailed).ToDictionary(mutant => mutant.Id, mutant => mutant.Details ?? ""));
+        log?.Invoke(FormattableString.Invariant($"Trial, saved: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
         if (changedSources is null)
             return report;
         var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });
