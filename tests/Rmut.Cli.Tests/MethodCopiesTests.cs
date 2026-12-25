@@ -152,6 +152,8 @@ public sealed partial class MutationRunnerTests
 
         Assert.Equal([Outcome.Killed, Outcome.Survived], report.Mutants.Select(mutant => mutant.Outcome));
         Assert.All(report.Mutants, mutant => Assert.Contains($"Method copy {mutant.Id}", log));
+        // The project's own folder gets no package and no build output.
+        fixture.AssertInputsUnchanged();
     }
 
     [Fact]

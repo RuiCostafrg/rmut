@@ -355,7 +355,16 @@ public sealed partial class MutationRunnerTests
         InMemoryBuildGuard.ReplaceInPackage(package, [(original, mutant)]);
 
         using var changed = ZipFile.OpenRead(package);
-        Assert.Equal([2, 4], changed.Entries.Select(entry => entry.Length));
+        byte[] Read(string name)
+        {
+            using var stream = changed.GetEntry(name)!.Open();
+            using var content = new MemoryStream();
+            stream.CopyTo(content);
+            return content.ToArray();
+        }
+        Assert.Equal(["lib/a.dll", "a.nuspec"], changed.Entries.Select(entry => entry.FullName));
+        Assert.Equal(mutant, Read("lib/a.dll"));
+        Assert.Equal("text"u8.ToArray(), Read("a.nuspec"));
         Assert.Empty(InMemoryBuildGuard.FindPackages(root, assembly));
     }
 
