@@ -82,15 +82,15 @@ public static class Mutant
     public static readonly ManualResetEventSlim LateStarted = new();
 
     /// <summary>
-    /// The mutant "count,16,28,path" counts its runs in that file, which all processes share. The 16th and the 28th end their process.
+    /// The mutant "count,path,16,28" counts its runs in that file, which all processes share. The 16th and the 28th end their process.
     /// </summary>
     public static bool CountRun(out bool ends)
     {
         ends = false;
-        if (Environment.GetEnvironmentVariable("RMUT")?.Split(',', 4) is not ["count", var first, var second, var path])
+        if (Environment.GetEnvironmentVariable("RMUT")?.Split(',') is not ["count", var path, .. var last])
             return false;
         File.AppendAllText(path, "x");
-        ends = new FileInfo(path).Length is var runs && (runs == int.Parse(first) || runs == int.Parse(second));
+        ends = last.Contains(new FileInfo(path).Length.ToString());
         return true;
     }
 
