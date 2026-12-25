@@ -1,0 +1,71 @@
+name: Compare method copies with normal builds
+on:
+  push:
+    branches: [diag/method-copies-projects]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [fluent, noda]
+        shard: [copies, 0of7, 1of7, 2of7, 3of7, 4of7, 5of7, 6of7]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: |
+            8.0.x
+            10.0.404
+      - name: Install
+        env:
+          PROJECT: ${{ matrix.project }}
+        run: |
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-benchmark --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+          git init -q "$RUNNER_TEMP/up"; cd "$RUNNER_TEMP/up"
+          if [ "$PROJECT" = fluent ]; then
+            git fetch -q --depth=1 https://github.com/FluentValidation/FluentValidation.git ffdfb3f9ff86a3ea75134fef01c17e195de29795
+            git checkout -q FETCH_HEAD; git apply "$GITHUB_WORKSPACE/diag/fluent.patch"
+            # Rmut leaves signed projects, and projects where a warning is an error, to normal builds or single compiles.
+            sed -i 's#<TreatWarningsAsErrors>true#<TreatWarningsAsErrors>false#; s#<DebugType>embedded#<DebugType>portable#' src/Directory.Build.props
+            sed -i '0,/<PropertyGroup>/s##<PropertyGroup><SignAssembly>false</SignAssembly>#' src/FluentValidation/FluentValidation.csproj
+          else
+            git fetch -q --depth=1 https://github.com/nodatime/nodatime.git 769ee7b1a2895b693245263f7824b1048edb768d
+            git checkout -q FETCH_HEAD
+            sed -i 's#<TreatWarningsAsErrors>true#<TreatWarningsAsErrors>false#' Directory.Build.props
+            sed -i '0,/<PropertyGroup>/s##<PropertyGroup><SignAssembly>false</SignAssembly>#; s#<OutputType>Exe#<OutputType>Library#' src/NodaTime.TzdbCompiler/NodaTime.TzdbCompiler.csproj
+          fi
+          git diff --stat
+      - name: Compare
+        env:
+          PROJECT: ${{ matrix.project }}
+          SHARD: ${{ matrix.shard }}
+        run: python3 -B diag/shard.py "$RUNNER_TEMP/rmut/rmut" "$RUNNER_TEMP/up" "$PROJECT" "$SHARD" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: compare-${{ matrix.project }}-${{ matrix.shard }}
+          path: ${{ runner.temp }}/out
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        filter: [MethodCopiesMatchNormalBuilds, MembersThatACopyWouldChange, ProjectsWhereCopies, "InMemory|InTheTestBuild|FitOnTheDisk|NormalBuild|Reproduced"]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: 10.0.404
+      - env:
+          FILTER: ${{ matrix.filter }}
+        run: dotnet test tests/Rmut.Cli.Tests -c Release --logger "console;verbosity=normal" --filter "FullyQualifiedName~${FILTER//|/|FullyQualifiedName~}"
