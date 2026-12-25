@@ -12,7 +12,8 @@ def rmut_run(label, *args):
         process = subprocess.Popen([rmut, "run", "--project", project, "--test-project", tests, "--discovery", "stryker", *extra, *args,
                                     "--json", str(out / f"{label}.json")], cwd=checkout, stdout=log, stderr=subprocess.STDOUT)
         while label.startswith("copies") and process.poll() is None:
-            time.sleep(20)
+            try: process.wait(20)
+            except subprocess.TimeoutExpired: pass
             refused = re.findall(r"^(?:Method copies (?:un|not).*|In-memory build unavailable.*)$" if label == "copies" else r"^In-memory build unavailable.*$", (out / f"{label}.log").read_text(errors="replace"), re.M)
             if refused:
                 process.terminate()
@@ -27,7 +28,23 @@ def rmut_run(label, *args):
         for m in report["mutants"]: outcomes[m["outcome"]] = outcomes.get(m["outcome"], 0) + 1
         print("  ", report["baseline"]["outcome"], (report["baseline"].get("details") or "")[:1500] if report["baseline"]["outcome"] != "passed" else "", str(report.get("error"))[:600], outcomes, flush=True)
     else: print(text[-2000:])
-if shard == "copies":
+if shard == "pairs":
+    # The merged version and the new one take turns, so that both see the same machine.
+    new, runs = rmut, []
+    for pair in range(3):
+        for which in ("main", "new") if pair % 2 == 0 else ("new", "main"):
+            rmut = new if which == "new" else sys.argv[6]
+            started = time.time()
+            rmut_run(f"copies-{which}-{pair}", "--mutant-build", "method-copies", "--test-host", "warm")
+            seconds = time.time() - started
+            text = (out / f"copies-{which}-{pair}.log").read_text()
+            count = lambda start: len(re.findall("^" + start, text, re.M))
+            report = json.loads((out / f"copies-{which}-{pair}.json").read_text())
+            runs.append({m["id"]: m["outcome"] for m in report["mutants"]})
+            print("PAIR", pair, which, f"{seconds:.1f} s", "copies", count(r"Method copy \w{64}$"), "repeats", count("Warm kill repeated"), "controls", count("Warm control:"),
+                  "final", count("Warm final control:"), "retired", count("Warm process retired"), "mutants", len(runs[-1]), "same outcomes", runs[-1] == runs[0], flush=True)
+    if any(run != runs[0] for run in runs): sys.exit("The outcomes differ.")
+elif shard == "copies":
     rmut_run("copies", "--mutant-build", "method-copies", "--test-host", "warm")
     text = (out / "copies.log").read_text()
     reasons = {}
