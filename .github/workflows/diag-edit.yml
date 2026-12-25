@@ -1,7 +1,7 @@
-name: SmartEnum build reuse after an edit
+name: SmartEnum one edited file
 on:
   push:
-    branches: [diag/edit-build-reuse]
+    branches: [diag/edit-one-file]
 permissions:
   contents: read
 jobs:
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3]
+        copy: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -40,14 +40,13 @@ jobs:
           sudo sh -c 'printf "%s" "$1" > "$2/cgroup.procs"' sh "$$" "$parent/harness"
           affinity=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
           grep -m1 'model name' /proc/cpuinfo
-          taskset --cpu-list "$affinity" python3 -B "diag/build.py" "$RUNNER_TEMP/stryker/dotnet-stryker" "$RUNNER_TEMP/rmut/rmut" \
+          taskset --cpu-list "$affinity" python3 -B "diag/one.py" "$RUNNER_TEMP/stryker/dotnet-stryker" "$RUNNER_TEMP/rmut/rmut" \
             "$parent" "$RUNNER_TEMP/upstream" "$RUNNER_TEMP/m"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: measure-${{ matrix.copy }}
           path: |
-            ${{ runner.temp }}/m/csc.rsp
             ${{ runner.temp }}/m/*/tool.log
             ${{ runner.temp }}/m/*/result.json
             ${{ runner.temp }}/m/*/rmut.json
