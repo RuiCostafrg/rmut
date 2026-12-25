@@ -6,8 +6,8 @@ namespace Rmut.Compiler;
 /// </summary>
 public sealed record OpenRequest(string Compiler, string Directory, string[] Arguments);
 
-/// <summary>Every later line. Compiles the project with the current content of one source file.</summary>
-public sealed record CompileRequest(string Source, string Assembly, string Symbols);
+/// <summary>Every later line. Compiles the project with <paramref name="Content"/> in place of one source file.</summary>
+public sealed record CompileRequest(string Source, string Content, string Assembly, string Symbols);
 
 public enum CompileStatus
 {
