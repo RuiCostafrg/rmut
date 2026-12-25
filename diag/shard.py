@@ -9,8 +9,15 @@ out.mkdir(parents=True, exist_ok=True)
 def rmut_run(label, *args):
     started = time.time()
     with (out / f"{label}.log").open("w") as log:
-        code = subprocess.run([rmut, "run", "--project", project, "--test-project", tests, "--discovery", "stryker", *extra, *args,
-                               "--json", str(out / f"{label}.json")], cwd=checkout, stdout=log, stderr=subprocess.STDOUT).returncode
+        process = subprocess.Popen([rmut, "run", "--project", project, "--test-project", tests, "--discovery", "stryker", *extra, *args,
+                                    "--json", str(out / f"{label}.json")], cwd=checkout, stdout=log, stderr=subprocess.STDOUT)
+        while label == "copies" and process.poll() is None:
+            time.sleep(20)
+            refused = re.findall(r"^(?:Method copies (?:un|not).*|In-memory build unavailable.*)$", (out / f"{label}.log").read_text(errors="replace"), re.M)
+            if refused:
+                process.terminate()
+                sys.exit("Without copies there is nothing to compare. " + refused[0])
+        code = process.wait()
     text = (out / f"{label}.log").read_text()
     print(label, "exit", code, round(time.time() - started), "s")
     for line in re.findall(r"^(?:In-memory build (?:un|ready|compiled|stopped|inter).*|Method copies .*|Warm final.*|Warm exec\w+ una.*|Starting over.*)$", text, re.M): print("  ", line[:300])

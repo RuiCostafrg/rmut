@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        filter: [MembersThatACopyWouldChange, MethodCopiesMatchNormalBuilds, ThePackageOfTheBuild, ProjectsWhereCopies, ATestThatNeverEnds, WarmHostRunsMutantsBuiltInMemory]
+        filter: [MembersThatACopyWouldChange, MethodCopiesMatchNormalBuilds, ThePackageOfTheBuild, ProjectsWhereCopies, ATestThatNeverEnds, OnlyTheRealSuppress]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
