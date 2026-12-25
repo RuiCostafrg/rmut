@@ -86,6 +86,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
         private const int OutputLimit = 4096;
 
         private readonly WarmWorkspace workspace;
+        private readonly RuntimeSettings settings;
         private readonly NamedPipeServerStream pipe;
         private readonly Process process;
         private readonly StringBuilder errors = new();
@@ -107,10 +108,10 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            // The test project's own runtime configuration selects its framework, garbage collector and switches.
+            settings = RuntimeSettings.Create(workspace.TestAssembly);
             foreach (var argument in new[]
             {
-                "exec", "--runtimeconfig", Path.ChangeExtension(workspace.TestAssembly, ".runtimeconfig.json"),
+                "exec", "--runtimeconfig", settings.Path,
                 typeof(WarmTestHost).Assembly.Location, "--serve", name, workspace.Root, workspace.TestAssembly
             })
                 start.ArgumentList.Add(argument);
@@ -147,6 +148,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 {
                     host?.pipe.Dispose();
                     host?.process.Dispose();
+                    host?.settings.Dispose();
                     workspace.Owner?.Dispose();
                 }
             }
@@ -198,6 +200,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 await process.WaitForExitAsync(limit.Token).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             await pipe.DisposeAsync();
             process.Dispose();
+            settings.Dispose();
             workspace.Owner?.Dispose();
         }
     }

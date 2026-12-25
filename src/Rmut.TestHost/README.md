@@ -12,6 +12,8 @@ Try it on a built test project whose mutants are selected by an environment vari
 
 `--workers` runs that many mutants at once, each in its own warm process. Memory grows with every worker. Mutants that run at the same time can still disturb each other through anything outside their own copy of the files, such as a fixed path in the temporary directory, a port or a database. Use one worker for such a project.
 
+The process uses the test project's own runtime configuration with one addition: `System.Runtime.TieredPGO` is `false`, unless the project sets it. .NET then does not profile code before it compiles it for good. Every mutant is new code to .NET, so the profiles cost more than they give back. A project that still has a `.runtimeconfig.dev.json` file keeps its configuration unchanged.
+
 ## When the process is reused
 
 After each mutant the host restores environment variables, the current directory, default cultures, the console, trace listeners and thread pool limits. It starts a new process, with a new copy of the files, when:
@@ -31,7 +33,7 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 
 ## Known gaps
 
-- State that .NET itself keeps and that holds no project type is not checked after each mutant. Examples are a changed switch set through reflection, or a warmed regex cache. Rmut runs the unchanged tests once more in the last process and starts over without the warm host if they do not pass. It first repeats the kills of processes that ended earlier in that last process. A mutant that ran first in its process needs no check. This does not cover state that breaks no test of the unchanged code.
+- State that .NET itself keeps and that holds no project type is not checked after each mutant. Examples are a changed switch set through reflection, or a warmed regex cache. Rmut runs the unchanged tests once more in the last process and starts over without the warm host if they do not pass. It first repeats the kills of processes that ended earlier in that last process. After every ten repeated kills it runs that control early, so that a process that ends during the repetitions does not start them all over. A mutant that ran first in its process needs no check. This does not cover state that breaks no test of the unchanged code.
 - Files outside the working copy are not watched. Fresh test processes share those as well.
 - Run settings files are not read. A project that has one must run fresh.
 - Native calls that name a library by its full path are not noticed.

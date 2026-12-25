@@ -57,11 +57,17 @@ if [[ $(uname -s) == Linux ]] || ! grep -Eq '^Warm execution (unavailable|refuse
   test "$(grep -Ec '^Warm execution [0-9A-Fa-f]{64}' "$work/warm.log")" -eq 3
 fi
 
-for report in report switched warm; do
+"$tool" run --project Calculator/Calculator.csproj \
+  --test-project Calculator.Tests/Calculator.Tests.csproj --mutant-build in-memory \
+  --json "$work_for_dotnet/in-memory.json" | tee "$work/in-memory.log"
+test "$(grep -Ec '^In-memory build [0-9A-Fa-f]{64}' "$work/in-memory.log")" -eq 3
+
+for report in report switched warm in-memory; do
   jq -S '.mutants |= map(del(.details))' "$work/$report.json" > "$work/$report.normalized"
 done
 diff -u "$work/report.normalized" "$work/switched.normalized"
 diff -u "$work/report.normalized" "$work/warm.normalized"
+diff -u "$work/report.normalized" "$work/in-memory.normalized"
 
 if ! jq -e '
   .baseline.outcome == "passed" and

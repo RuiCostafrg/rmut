@@ -53,6 +53,15 @@ public class Stops
         Mutant.OthersRan.Set();
         if (Mutant.Is("late"))
             Assert.False(Mutant.LateStarted.Wait(TimeSpan.FromSeconds(10)));
+        // .NET reads this setting from the runtime configuration of the process.
+        if (Mutant.Is("profiled"))
+            Assert.True(AppContext.TryGetSwitch("System.Runtime.TieredPGO", out var profiled) && !profiled);
+        if (!Mutant.CountRun(out var ends))
+            return;
+        // A file that changed ends the process after the run.
+        if (ends)
+            File.WriteAllText("changed.txt", "");
+        Assert.Fail("The mutant is active.");
     }
 }
 
@@ -71,6 +80,19 @@ public static class Mutant
 {
     public static readonly ManualResetEventSlim OthersRan = new();
     public static readonly ManualResetEventSlim LateStarted = new();
+
+    /// <summary>
+    /// The mutant "count,16,28,path" counts its runs in that file, which all processes share. The 16th and the 28th end their process.
+    /// </summary>
+    public static bool CountRun(out bool ends)
+    {
+        ends = false;
+        if (Environment.GetEnvironmentVariable("RMUT")?.Split(',', 4) is not ["count", var first, var second, var path])
+            return false;
+        File.AppendAllText(path, "x");
+        ends = new FileInfo(path).Length is var runs && (runs == int.Parse(first) || runs == int.Parse(second));
+        return true;
+    }
 
     public static bool Is(string id) => Environment.GetEnvironmentVariable("RMUT") == id;
 }
