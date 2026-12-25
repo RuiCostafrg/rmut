@@ -21,7 +21,8 @@ def fresh(source, edit=True):
     shutil.rmtree(box, ignore_errors=True)
     box.mkdir()
     subprocess.run(["cp", "-a", source, work], check=True)
-    if edit: subprocess.run(["git", "apply", "--unsafe-paths", "--directory", str(work), str(PATCH)], cwd="/", check=True)
+    if edit: subprocess.run(["git", "apply", str(PATCH)], cwd=work, check=True)
+    if edit and "$\"The {typeof(TEnum).Name} does not contain" not in (work / "src/SmartEnum/ThrowHelper.cs").read_text(): sys.exit("The edit was not applied.")
 
 # The seed build, which also shows the compiler's own command line.
 fresh(out / "input", edit=False)
