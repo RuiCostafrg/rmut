@@ -15,16 +15,12 @@ run.preflight(parent, out)
 box = out / "box"; work = box / "source"; seeded = out / "seeded"; kept = box / "kept"
 FILE = "src/SmartEnum/ThrowHelper.cs"
 (out / "inputs.json").write_text('{"complete": true, "externalInputs": []}')
-COMMON = ["--discovery", "stryker", "--mutate-file", FILE]
-SWITCHED = [*COMMON, "--execution", "switched", "--switched-project-build", "reuse-baseline", "--test-host", "warm"]
-LEAN = ["--switched-original-build", "without-analyzers", "--switched-project-compiler", "private-server"]
-KEEP = ["--project-build-artifacts", str(kept), "--cache-inputs", str(out / "inputs.json")]
+COPIES = ["--discovery", "stryker", "--mutant-build", "method-copies", "--test-host", "warm"]
 VARIANTS = {
-    "method copies": [*COMMON, "--mutant-build", "method-copies", "--test-host", "warm"],
-    "switched, no analyzers": [*SWITCHED, *LEAN],
-    "switched, kept build": [*SWITCHED, *KEEP],
-    "switched, kept build, no analyzers": [*SWITCHED, *LEAN, *KEEP],
+    "selected by hand": [*COPIES, "--mutate-file", FILE],
+    "since the last run, kept": [*COPIES, "--since-last-run", str(kept), "--cache-inputs", str(out / "inputs.json")],
 }
+CRASHES = "7F473713"
 def fresh(source, edit=True):
     shutil.rmtree(box, ignore_errors=True)
     box.mkdir()
@@ -38,8 +34,14 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
     command = [str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
     r = run.execute(command, work, directory / "tool.log", 1200, cgroup, profile=profile)
     log = (directory / "tool.log").read_text()
-    if r["exit_code"]: sys.exit(f"{name} failed\n{log[-4000:]}")
-    r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in json.loads((directory / "rmut.json").read_text())["mutants"])
+    report = json.loads((directory / "rmut.json").read_text())
+    if r["exit_code"] and not ("seed" in directory.name and not report.get("error") and [m["id"][:8] for m in report["mutants"] if m["outcome"] == "runnerError"] == [CRASHES]):
+        sys.exit(f"{name} failed\n{log[-4000:]}")
+    r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in report["mutants"] if m["outcome"] != "ignored")
+    if "kept" in name and "seed" not in directory.name:
+        partial = report.get("partial") or sys.exit(f"Not a partial run\n{log[-4000:]}")
+        r["compared"] = float(re.search(r"Run record compared: ([0-9.]+) s", log)[1])
+        if partial["changedFiles"] != [FILE]: sys.exit(str(partial))
     return r, log
 
 # Each run that keeps its build starts from the same seed, made before the edit.
@@ -66,6 +68,7 @@ for i in range(REPEAT + (not QUICK)):
 for name, rows in results.items():
     counts = {o: [x[1] for x in rows[0]["outcomes"]].count(o) for o in {x[1] for x in rows[0]["outcomes"]}}
     print(f"RMUT {name:36} {med(rows, 'elapsed_seconds'):6.2f} s (max {max(r['elapsed_seconds'] for r in rows):.2f})", *([] if QUICK else [f"cpu {med(rows, 'cpu_seconds'):6.2f}, peak {med(rows, 'peak_memory_bytes') / MB:4.0f} MB (max {max(r['peak_memory_bytes'] for r in rows) / MB:.0f})"]), counts, "same each time", all(r["outcomes"] == rows[0]["outcomes"] for r in rows), flush=True)
+print("RECORD compared in", sorted(r["compared"] for r in results["since the last run, kept"]), "s")
 print("SAME OUTCOMES in all variants:", len({str(rows[0]["outcomes"]) for rows in results.values()}) == 1)
 if QUICK: sys.exit()
 for i, name in enumerate(VARIANTS):
