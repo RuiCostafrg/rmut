@@ -1256,6 +1256,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = [.. arguments, .. additionalArguments];
         var environment = server is null ? [] : PrivateBuildEnvironment;
         environment.Add(SplitBuild.ShortLived.Key, SplitBuild.ShortLived.Value);
+        if (additionalArguments is not null)
+        {
+            arguments = [.. arguments, .. (Environment.GetEnvironmentVariable("RMUT_X_ARGS") ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries)];
+            foreach (var pair in (Environment.GetEnvironmentVariable("RMUT_X_ENV") ?? "").Split(';', StringSplitOptions.RemoveEmptyEntries))
+                environment[pair.Split('=')[0]] = pair.Split('=')[1];
+        }
         if (rejectFrameworkTypeConflicts)
             arguments = [.. arguments, "-warnaserror:CS0436"];
         var directory = Path.GetDirectoryName(testProject)!;
