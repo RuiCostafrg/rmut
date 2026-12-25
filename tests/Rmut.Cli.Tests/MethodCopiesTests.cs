@@ -16,6 +16,7 @@ public sealed partial class MutationRunnerTests
             public class Calculator : IThing
             {
                 public int Value;
+                [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "Rule", Justification = "A copy repeats this.")]
                 public static int Expression() => 3 + 2;
                 public static int Block(int first, int second)
                 {
@@ -125,6 +126,36 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task OnlyTheRealSuppressMessageIsRepeated()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Tested());
+            Assert.Equal(5, Calculator.Other());
+            Assert.Single(typeof(Calculator).GetMethod("Tested").GetCustomAttributes(typeof(System.Diagnostics.CodeAnalysis.SuppressMessageAttribute), false));
+            """, """
+            namespace Own { public sealed class SuppressMessageAttribute(string category, string rule) : System.Attribute { public string Text => category + rule; } }
+            public static class Calculator
+            {
+                [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "Rule")]
+                public static int Tested() => 3 + 2;
+                [Own.SuppressMessage("Usage", "Rule")]
+                public static int Other() => 3 + 2;
+            }
+            """);
+        // With this symbol, the compiler stores the attribute in the assembly.
+        fixture.Replace("prod/Calculator.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><DefineConstants>$(DefineConstants);CODE_ANALYSIS</DefineConstants></PropertyGroup></Project>");
+
+        var (report, log) = await CompareCopiesWithNormalBuildsAsync(fixture);
+
+        Assert.Contains($"Method copy {report.Mutants.Single(mutant => mutant.Line == 5).Id}", log);
+        var other = report.Mutants.Where(mutant => mutant.Line != 5).ToArray();
+        Assert.NotEmpty(other);
+        Assert.All(other, mutant => Assert.Contains(log, line => line.StartsWith(NoCopy + mutant.Id, StringComparison.Ordinal)));
+        Assert.Contains($"{NoCopy}{other.Single(mutant => mutant.Line == 7).Id}. The method has an attribute that the copy would lack.", log);
+    }
+
+    [Fact]
     public async Task ThePackageOfTheBuildHoldsTheMethodCopies()
     {
         using var outside = OutsideTheTestBuild();
@@ -152,6 +183,8 @@ public sealed partial class MutationRunnerTests
 
         Assert.Equal([Outcome.Killed, Outcome.Survived], report.Mutants.Select(mutant => mutant.Outcome));
         Assert.All(report.Mutants, mutant => Assert.Contains($"Method copy {mutant.Id}", log));
+        // The project's own folder gets no package and no build output.
+        fixture.AssertInputsUnchanged();
     }
 
     [Fact]
@@ -214,6 +247,10 @@ public sealed partial class MutationRunnerTests
         var crashed = report.Mutants.Single(mutant => mutant.Outcome == Outcome.RunnerError);
         Assert.Contains($"Method copy not used for {crashed.Id}. The mutant runs again with a compile of its own.", log);
         Assert.Contains($"In-memory build {crashed.Id}", log);
+        // The compile for that mutant leaves the others alone, although some of them are repeated after it.
+        Assert.Contains(log, line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal));
+        Assert.Equal(1 + log.Count(line => line.StartsWith(NoCopy, StringComparison.Ordinal)), log.Sum(line =>
+            line.StartsWith("In-memory build compiled ", StringComparison.Ordinal) ? int.Parse(line.Split(' ')[3]) : 0));
     }
 
     [Theory]

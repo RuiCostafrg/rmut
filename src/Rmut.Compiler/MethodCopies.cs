@@ -126,7 +126,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         // A constructor keeps its attributes. For a method, only the attributes that a copy repeats are fine.
         if (method is not ConstructorDeclarationSyntax && (method.ParameterList.Parameters.Any(parameter => parameter.AttributeLists.Count != 0) ||
             method is MethodDeclarationSyntax { TypeParameterList: { } types } && types.Parameters.Any(type => type.AttributeLists.Count != 0) ||
-            method.AttributeLists.Any(list => list.Target is not null || list.Attributes.Any(attribute => !IsMethodImpl(attribute)))))
+            method.AttributeLists.Any(list => list.Target is not null || list.Attributes.Any(attribute => !IsRepeated(attribute)))))
             return "The method has an attribute that the copy would lack.";
         return null;
     }
@@ -147,9 +147,11 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         .DescendantNodes(node => node is not (AnonymousFunctionExpressionSyntax or LocalFunctionStatementSyntax))
         .Any(node => node is YieldStatementSyntax);
 
-    // Its meaning is checked later. Another attribute can have this name.
-    private static bool IsMethodImpl(AttributeSyntax attribute) =>
-        attribute.Name.ToString().Split('.')[^1] is "MethodImpl" or "MethodImplAttribute";
+    // The attributes that a copy repeats, word for word. Another attribute can have one of these names, so
+    // DropThoseThatSeeTheirName checks the type. The compiler stores SuppressMessage only for a project that defines
+    // CODE_ANALYSIS. Otherwise only analyzers see it, and they have to see it on the copy too.
+    private static bool IsRepeated(AttributeSyntax attribute) =>
+        attribute.Name.ToString().Split('.')[^1] is "MethodImpl" or "MethodImplAttribute" or "SuppressMessage" or "SuppressMessageAttribute";
 
     /// <summary>The original project with all copies and the class that reads the environment variable.</summary>
     public CSharpCompilation Build()
@@ -331,7 +333,8 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             {
                 var number = int.Parse(copy.GetAnnotations(Mark).Single().Data!);
                 if (copy is MethodDeclarationSyntax method && model.GetDeclaredSymbol(method) is { } symbol &&
-                    method.AttributeLists.Count != 0 && symbol.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() != "System.Runtime.CompilerServices.MethodImplAttribute"))
+                    method.AttributeLists.Count != 0 && symbol.GetAttributes().Any(attribute => attribute.AttributeClass?.ToDisplayString() is not
+                        ("System.Runtime.CompilerServices.MethodImplAttribute" or "System.Diagnostics.CodeAnalysis.SuppressMessageAttribute")))
                     Drop(number, "The method has an attribute that the copy would lack.");
                 var body = copy as BlockSyntax ?? ((MethodDeclarationSyntax)copy).Body!;
                 // A block of a constructor is a part of its operation, and the model finds that part as well.
