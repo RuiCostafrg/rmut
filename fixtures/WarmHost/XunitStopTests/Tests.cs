@@ -23,7 +23,10 @@ public abstract class Waiting
         // An exception of the project must still end the process, even one of the kind that stopping xUnit causes.
         if (Mutant.Is("crash"))
             new Thread(() => new SemaphoreSlim(0).Wait(new CancellationTokenSource(20).Token)).Start();
-        Assert.False(Mutant.Is("fail") || Mutant.Is("crash"));
+        // A file that changed ends the process after the run.
+        if (Mutant.Is("fail-and-write"))
+            File.WriteAllText($"{GetType().Name}.txt", "");
+        Assert.False(Mutant.Is("fail") || Mutant.Is("fail-and-write") || Mutant.Is("crash"));
         Assert.True(Mutant.Is("late") || Environment.GetEnvironmentVariable(Late.Trace) is null);
     }
 }

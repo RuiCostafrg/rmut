@@ -500,6 +500,35 @@ public sealed partial class MutationRunnerTests
         Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
     }
 
+    [Fact]
+    public async Task AProcessThatEndsDuringTheRepetitionsDoesNotStartThemOver()
+    {
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
+            CancellationToken.None, includeBuildOutputs: true);
+        var log = new List<string>();
+        int? repeated = null;
+        // The mutant "last" ends the process, so all earlier kills are repeated. The twelfth repetition ends the next one.
+        Task<WarmMutant?> Select(string? id, CancellationToken cancellation)
+        {
+            var ends = id == "last" && repeated is null || id is not null && ++repeated == 12;
+            return Task.FromResult<WarmMutant?>(new WarmMutant(id is null ? [] : new() { ["RMUT"] = ends ? "fail-and-write" : "fail" }, []));
+        }
+        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), Select, 14,
+            TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
+        Assert.True(warm is not null, string.Join('\n', log));
+
+        foreach (var id in Enumerable.Range(1, 15).Select(number => $"{number}").Append("last"))
+            Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == Outcome.TestFailed, string.Join('\n', log));
+        repeated = 0;
+
+        Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
+        Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == 2, string.Join('\n', log));
+        // Of the first eleven repetitions, a control has already covered every one.
+        Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) is 15 or 16, string.Join('\n', log));
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with
