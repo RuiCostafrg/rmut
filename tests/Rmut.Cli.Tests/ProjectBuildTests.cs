@@ -485,6 +485,7 @@ public sealed partial class MutationRunnerTests
         public void Add(string relative, string content)
         {
             inputs.Add(relative, content);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(root.FullName, relative))!);
             File.WriteAllText(Path.Combine(root.FullName, relative), content);
         }
 

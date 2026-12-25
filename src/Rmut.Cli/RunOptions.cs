@@ -10,7 +10,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraBaselineThread = false,
     string? MutateFile = null, string? TestFramework = null,
-    bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, bool SkipOriginalAnalyzers = false, ProjectArtifactOptions? ProjectArtifacts = null)
+    bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, bool SkipOriginalAnalyzers = false, ProjectArtifactOptions? ProjectArtifacts = null,
+    bool BuildMutantsInMemory = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -21,7 +22,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -65,6 +66,12 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         // The artifacts are valid only when nothing except this one file changed.
         if (artifacts is not null && (!reuse || !paths.ContainsKey("--mutate-file")))
+            return false;
+
+        // The outcome cache describes builds that MSBuild made.
+        var mutantBuild = paths.GetValueOrDefault("--mutant-build", "msbuild");
+        if (mutantBuild is not ("msbuild" or "in-memory") ||
+            (mutantBuild == "in-memory" && (execution != "fresh" || cache is not null)))
             return false;
 
         var compiler = paths.GetValueOrDefault("--switched-compiler", "standalone");
@@ -130,7 +137,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", discovery == "stryker", testHost == "warm", build == "split", baselineThreads == "extra",
             paths.GetValueOrDefault("--mutate-file"), testFramework,
             projectBuild == "reuse-baseline", projectCompiler == "private-server", originalBuild == "without-analyzers",
-            artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!));
+            artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!),
+            mutantBuild == "in-memory");
         return true;
     }
 }

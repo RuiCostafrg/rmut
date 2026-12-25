@@ -20,6 +20,7 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
     <ProjectReference Include="../Rmut.TestHost/Rmut.TestHost.csproj" />
+    <ProjectReference Include="../Rmut.Compiler/Rmut.Compiler.csproj" />
     <AssemblyMetadata Include="RmutNativeRid" Value="$(NETCoreSdkPortableRuntimeIdentifier)" />
     <None Include="$(NativeTargetDirectory)/release/$(NativeBinaryName)"
           Link="$(NativeBinaryName)" CopyToOutputDirectory="PreserveNewest"

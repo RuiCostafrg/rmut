@@ -500,6 +500,38 @@ public sealed partial class MutationRunnerTests
         Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
     }
 
+    [Fact]
+    public async Task AProcessThatEndsDuringTheRepetitionsDoesNotStartThemOver()
+    {
+        // This assembly runs from <repository>/tests/Rmut.Cli.Tests/bin/<configuration>/net10.0.
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
+            CancellationToken.None, includeBuildOutputs: true);
+        var marks = Directory.CreateTempSubdirectory("rmut-count-");
+        try
+        {
+            var log = new List<string>();
+            await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), "RMUT", 14,
+                TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
+            Assert.True(warm is not null, string.Join('\n', log));
+
+            // The 16th run ends the process, so 15 of these kills are repeated. The twelfth repetition ends the next process.
+            var id = $"count,16,28,{Path.Combine(marks.FullName, "runs")}";
+            for (var kill = 0; kill < 16; kill++)
+                Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == Outcome.TestFailed, string.Join('\n', log));
+
+            Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
+            Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == 2, string.Join('\n', log));
+            // A control had already covered the first eleven repetitions, so only the twelfth one runs again.
+            Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) == 16, string.Join('\n', log));
+        }
+        finally
+        {
+            marks.Delete(recursive: true);
+        }
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with

@@ -19,6 +19,8 @@ internal sealed class WarmExecution : IAsyncDisposable
     // More tests would cost a surviving mutant more time.
     private const int MaximumKillers = 10;
     private const int MaximumFirst = 50;
+    // Every process that ends has all its repeated kills repeated once more, unless a control covered them before.
+    private const int RepeatedPerControl = 10;
 
     private readonly int expectedTests;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
@@ -144,8 +146,13 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     private void RecordKill(string id, WarmResult result, bool unclear)
     {
-        if (unclear)
-            (result.Retired is null ? unconfirmed : lost).Add(id);
+        if (!unclear)
+            return;
+        // A mutant that ended its process goes first, because it may end the next one too. In a new process its kill is clear.
+        if (result.Retired is null)
+            unconfirmed.Add(id);
+        else
+            lost.Insert(0, id);
     }
 
     private void ProcessEnded()
@@ -228,8 +235,22 @@ internal sealed class WarmExecution : IAsyncDisposable
             }
             RecordKill(id, result, unclear);
             log?.Invoke($"Warm kill repeated {id}.");
+            if (unconfirmed.Count >= RepeatedPerControl && lost.Count > 0)
+            {
+                if (!await ControlAsync(cancellation))
+                    return false;
+                // These kills stay valid whatever happens to the process from now on.
+                unconfirmed.Clear();
+                repetitions = 2 * lost.Count;
+            }
         }
 
+        return await ControlAsync(cancellation);
+    }
+
+    /// <summary>Runs all tests with every switch off, in the process that ran the last mutants.</summary>
+    private async Task<bool> ControlAsync(CancellationToken cancellation)
+    {
         // A new process has no state from a mutant.
         if (ranSinceStart == 0)
             return true;

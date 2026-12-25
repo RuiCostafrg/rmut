@@ -69,7 +69,19 @@ public sealed class RunOptionsTests
             ProjectArtifacts: new("d", "i")), options);
     }
 
+    [Fact]
+    public void ReadsTheMutantBuild()
+    {
+        Assert.True(RunOptions.TryParse((Required + " --mutant-build msbuild").Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null), options);
+        Assert.True(RunOptions.TryParse((Required + " --mutant-build in-memory --discovery stryker --test-framework net10.0").Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, StrykerDiscovery: true, TestFramework: "net10.0", BuildMutantsInMemory: true), options);
+    }
+
     [Theory]
+    [InlineData(Required + " --mutant-build other")]
+    [InlineData(Reuse + " --mutant-build in-memory")]
+    [InlineData(Required + " --mutant-build in-memory --outcome-cache c --cache-inputs i")]
     [InlineData(Required + " --switched-project-build reuse-baseline")]
     [InlineData(Replay + " --switched-project-build reuse-baseline")]
     [InlineData(Reuse + " --switched-project-compiler other")]
