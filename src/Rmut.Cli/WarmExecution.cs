@@ -14,6 +14,9 @@ internal sealed record WarmMutant(Dictionary<string, string> Environment, Dictio
 /// </summary>
 internal delegate Task<WarmMutant?> SelectMutant(string? id, CancellationToken cancellation);
 
+/// <summary>The original code no longer passes its tests in the warm process, so nothing that it reported can be trusted.</summary>
+internal sealed class WarmControlFailedException : Exception;
+
 /// <summary>
 /// Runs mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
@@ -29,10 +32,11 @@ internal sealed class WarmExecution : IAsyncDisposable
     // More tests would cost a surviving mutant more time.
     private const int MaximumKillers = 10;
     private const int MaximumFirst = 50;
-    // Every process that ends has all its repeated kills repeated once more, unless a control covered them before.
-    private const int RepeatedPerControl = 10;
+    // A process that ends has all its kills repeated, unless a control covered them before. A control costs a full suite.
+    public const int DefaultKillsPerControl = 50;
 
     private readonly int expectedTests;
+    private readonly int killsPerControl;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
     // The tests to try for the first mutant, before any test has killed one.
     private string[] guess = [];
@@ -53,8 +57,10 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// <summary>True when the project cannot use the warm process at all, which some projects show only after a while.</summary>
     public bool Unsupported => host.Unsupported is not null;
 
-    private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log)
+    private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log,
+        int killsPerControl)
     {
+        this.killsPerControl = killsPerControl;
         this.expectedTests = expectedTests;
         this.select = select;
         this.log = log;
@@ -74,9 +80,10 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// exactly as many tests as the original code did under dotnet test.
     /// </summary>
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, SelectMutant select,
-        int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null)
+        int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null,
+        int killsPerControl = DefaultKillsPerControl)
     {
-        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log);
+        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl);
         try
         {
             var control = await execution.SelectAndRunAsync(null, new WarmRun(), cancellation);
@@ -141,6 +148,8 @@ internal sealed class WarmExecution : IAsyncDisposable
                     killers.Remove(killer);
                     killers.Insert(0, killer);
                 }
+                if (unconfirmed.Count >= killsPerControl && !await ControlAsync("Warm control", cancellation))
+                    throw new WarmControlFailedException();
                 return new RunResult(Outcome.TestFailed, result.Detail);
             default:
                 log?.Invoke($"Warm execution refused {id}. {result.Outcome}: {result.Detail}".TrimEnd());
@@ -239,7 +248,8 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// <summary>
     /// Runs the tests once more with every switch off in the process that ran the last mutants. State that .NET itself
     /// keeps can pass from one mutant to the next, and this shows it when it breaks a test. A process that ended earlier
-    /// can no longer run a control, so its kills are repeated first, in the process that this control covers.
+    /// can no longer run a control, so its kills are repeated first, in the process that this control covers. A control
+    /// during the run already covered the kills before it.
     /// </summary>
     public async Task<bool> ConfirmAsync(CancellationToken cancellation)
     {
@@ -257,21 +267,19 @@ internal sealed class WarmExecution : IAsyncDisposable
             }
             RecordKill(id, result, unclear);
             log?.Invoke($"Warm kill repeated {id}.");
-            if (unconfirmed.Count >= RepeatedPerControl && lost.Count > 0)
+            if (unconfirmed.Count >= killsPerControl && lost.Count > 0)
             {
-                if (!await ControlAsync(cancellation))
+                if (!await ControlAsync("Warm final control", cancellation))
                     return false;
-                // These kills stay valid whatever happens to the process from now on.
-                unconfirmed.Clear();
                 repetitions = 2 * lost.Count;
             }
         }
 
-        return await ControlAsync(cancellation);
+        return await ControlAsync("Warm final control", cancellation);
     }
 
     /// <summary>Runs all tests on the original code, in the process that ran the last mutants.</summary>
-    private async Task<bool> ControlAsync(CancellationToken cancellation)
+    private async Task<bool> ControlAsync(string name, CancellationToken cancellation)
     {
         // A new process has no state from a mutant.
         if (ranSinceStart == 0)
@@ -280,11 +288,19 @@ internal sealed class WarmExecution : IAsyncDisposable
         var control = await SelectAndRunAsync(null, new WarmRun(), cancellation);
         var passed = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
         log?.Invoke(FormattableString.Invariant(
-            $"Warm final control: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+            $"{name}: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         if (!passed)
-            log?.Invoke($"Warm final control failed. It ended as {control.Outcome} with {control.Passed} of {expectedTests} " +
+        {
+            log?.Invoke($"{name} failed. It ended as {control.Outcome} with {control.Passed} of {expectedTests} " +
                 $"tests passed. {control.Detail}".TrimEnd());
-        return passed;
+            return false;
+        }
+
+        // These kills stay valid whatever happens to the process from now on.
+        unconfirmed.Clear();
+        if (control.Retired is not null)
+            ProcessEnded();
+        return true;
     }
 
     public ValueTask DisposeAsync() => host.DisposeAsync();

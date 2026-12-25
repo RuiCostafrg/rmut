@@ -68,7 +68,15 @@ internal static class NativeRunner
                 binary = copy;
             }
 
-            var report = await RunEngineAsync(binary, session, log, cancellation);
+            RunReport? report = null;
+            try
+            {
+                report = await RunEngineAsync(binary, session, log, cancellation);
+            }
+            catch (WarmControlFailedException)
+            {
+                // Without a report the run starts over below.
+            }
             var compilerStopped = await session.TryStopCompilerAsync();
             if (session.SplitBuildMismatch)
             {
@@ -81,7 +89,7 @@ internal static class NativeRunner
                 log("The baseline did not pass with an extra thread. Starting over with the default thread pool.");
                 return await RunAsync(options with { ExtraBaselineThread = false }, timeout, log, cancellation);
             }
-            if (!await session.ConfirmWarmAsync(cancellation))
+            if (report is null || !await session.ConfirmWarmAsync(cancellation))
             {
                 log("Starting over without the warm test host.");
                 return await RunAsync(options with { WarmTestHost = false, MethodCopies = false }, timeout, log, cancellation);

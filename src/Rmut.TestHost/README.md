@@ -36,7 +36,7 @@ The outcome is `unknown`, and the caller must use a fresh process, when:
 
 ## Known gaps
 
-- State that .NET itself keeps and that holds no project type is not checked after each mutant. Examples are a changed switch set through reflection, or a warmed regex cache. Rmut runs the unchanged tests once more in the last process and starts over without the warm host if they do not pass. It first repeats the kills of processes that ended earlier in that last process. After every ten repeated kills it runs that control early, so that a process that ends during the repetitions does not start them all over. A mutant that ran first in its process needs no check. This does not cover state that breaks no test of the unchanged code.
+- State that .NET itself keeps and that holds no project type is not checked after each mutant. Examples are a changed switch set through reflection, or a warmed regex cache. Rmut runs the unchanged tests once more in the last process and starts over without the warm host if they do not pass. It first repeats the kills of processes that ended earlier in that last process. It also runs that control after every 50 kills that need it, both between the mutants and during the repetitions, so that a process that ends costs at most the kills since the last control. A mutant that ran first in its process needs no check. This does not cover state that breaks no test of the unchanged code.
 - Files outside the working copy are not watched. Fresh test processes share those as well.
 - Run settings files are not read. A project that has one must run fresh.
 - Native calls that name a library by its full path are not noticed.
