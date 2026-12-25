@@ -29,6 +29,8 @@ def one(tool, directory):
                 ("In-memory build [0-9A-F]", "In-memory build not", "Method copy [0-9A-F]", "Method copy not used", "No method copy", "Warm execution [0-9A-F]", "Warm execution refused",
                  "Warm process retired", "Warm kill repeated", "Warm final control failed", "Warm first tests killed")}
         for line in re.findall(r"^(?:In-memory build (?:ready|compiled).*|Method copies .*|Warm final control: .*)$", log, re.M): print("   ", line)
+        if "method-copies" in name and not note["Method copy [0-9A-F]"]:
+            sys.exit("No mutant used a method copy, so this measures something else.")
     print(directory.name, {k: result.get(k) for k in KEYS}, "mutants", len(got), "different", changed, note, result.get("error"), flush=True)
     shutil.rmtree(directory / "source", ignore_errors=True)
     return result, not changed and "error" not in result
