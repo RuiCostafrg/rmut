@@ -36,7 +36,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: ${{ (github.ref_name == 'perf/incremental-integrated-baseline' || inputs.workload == 'incremental-switched-integrated-baseline' || github.ref_name == 'perf/incremental-cache-overlap' || inputs.workload == 'incremental-switched-cache-overlap' || github.ref_name == 'perf/incremental-direct-tests' || inputs.workload == 'incremental-switched-direct-tests' || github.ref_name == 'perf/incremental-direct-baseline' || inputs.workload == 'incremental-switched-direct-baseline' || github.ref_name == 'perf/incremental-cache-attribution' || inputs.workload == 'incremental-switched-captured-attribution' || github.ref_name == 'perf/incremental-matched-workers' || inputs.workload == 'incremental-switched-two-workers' || github.ref_name == 'perf/incremental-memory-profile' || github.ref_name == 'perf/incremental-replay-before-test' || inputs.workload == 'incremental-switched-standalone-replay' || inputs.workload == 'incremental-switched-replay-before-test') && 45 || 30 }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
