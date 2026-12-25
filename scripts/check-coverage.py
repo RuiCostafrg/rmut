@@ -33,7 +33,7 @@ def covered_lines(report, assembly):
 
 def main(report_root):
     failed = False
-    for suite, assembly, floor, parts in (("engine", "Rmut.Engine", 95, 1), ("cli", "Rmut.Cli", 55, 2)):
+    for suite, assembly, floor, parts in (("engine", "Rmut.Engine", 95, 1), ("cli", "Rmut.Cli", 55, 4)):
         covered, total = coverage(report_root, suite, assembly, parts)
         passed = 100 * covered >= floor * total
         print(f"{assembly}: {covered}/{total} lines ({covered / total:.1%}), "
