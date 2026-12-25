@@ -1,0 +1,11 @@
+diff --git a/src/SmartEnum/ThrowHelper.cs b/src/SmartEnum/ThrowHelper.cs
+--- a/src/SmartEnum/ThrowHelper.cs
++++ b/src/SmartEnum/ThrowHelper.cs
+@@ -43,6 +43,6 @@
+         public static void ThrowDoesNotContainPowerOfTwoValuesException<TEnum, TValue>()
+             where TEnum : ISmartEnum
+             where TValue : IEquatable<TValue>, IComparable<TValue>
+-        => throw new SmartFlagEnumDoesNotContainPowerOfTwoValuesException($"the {typeof(TEnum).Name} does not contain consecutive power of two values.");
++        => throw new SmartFlagEnumDoesNotContainPowerOfTwoValuesException($"The {typeof(TEnum).Name} does not contain consecutive power of two values.");
+     }
+ }
