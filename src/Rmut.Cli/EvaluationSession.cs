@@ -11,7 +11,7 @@ using Rmut.Compiler;
 namespace Rmut.Cli;
 
 internal sealed record SourceFile(string Path, string Content, string? ActiveContent);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -39,10 +39,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private readonly bool buildMutantsInMemory;
+    private readonly string? copySelector;
     private BuildRecord? buildRecord;
     private string? productionReference;
     private InMemoryBuild? inMemoryBuild;
     private bool inMemoryBuildDecided;
+    private InMemoryWorkspace? inMemoryWorkspace;
+    private bool warmInMemoryDecided;
     private string? productionOutput;
     private Workspace? switchedWorkspace;
     private readonly bool replayCompiler;
@@ -131,6 +134,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
         buildMutantsInMemory = options.BuildMutantsInMemory;
+        copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (cache is not null || options.ProjectArtifacts is not null)
             inputSnapshot = new Workspace(root, cancellation);
@@ -735,7 +739,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery);
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
     }
 
     public async Task<RunResult> EvaluateMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
@@ -755,44 +759,105 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
+    public async Task AnnounceMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
+    {
+        if (!buildMutantsInMemory)
+            return;
+        try
+        {
+            if (await PrepareInMemoryAsync(cancellation) is { } mutants)
+                await mutants.AddAsync(id, baselineWorkspace.Map(originals[index]), mutatedSource, cancellation);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            await StopInMemoryAsync(ex);
+        }
+    }
+
+    private async Task<InMemoryWorkspace?> PrepareInMemoryAsync(CancellationToken cancellation)
+    {
+        if (projectBuildSnapshot is not { } snapshot || inMemoryBuildDecided)
+            return inMemoryWorkspace;
+        inMemoryBuildDecided = true;
+        baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
+        var started = Stopwatch.GetTimestamp();
+        var refusal = "The original build did not record one compile of the production project.";
+        if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
+            (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
+                productionOutput ?? "", productionReference, timeout, cancellation);
+        log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
+            $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector);
+    }
+
+    private async Task StopInMemoryAsync(Exception reason)
+    {
+        log?.Invoke($"In-memory build stopped. {reason.Message}");
+        inMemoryBuildDecided = true;
+        inMemoryWorkspace?.Dispose();
+        inMemoryWorkspace = null;
+        if (inMemoryBuild is { } failed)
+        {
+            inMemoryBuild = null;
+            await failed.DisposeAsync();
+        }
+    }
+
     /// <summary>
-    /// Compiles the mutant in memory and runs the tests in a copy of the original build. Returns null when a normal
-    /// build has to decide.
+    /// Takes the mutant that was compiled in memory and runs the tests in a copy of the original build. Returns null when
+    /// a normal build has to decide.
     /// </summary>
     private async Task<RunResult?> EvaluateInMemoryAsync(string id, string source, string mutatedSource, CancellationToken cancellation)
     {
-        if (projectBuildSnapshot is not { } snapshot || (inMemoryBuildDecided && inMemoryBuild is null))
-            return null;
+        var copyFailed = false;
         try
         {
-            // The path stays the one of the original build, because compiled code can contain it.
-            baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
-            if (!inMemoryBuildDecided)
-            {
-                inMemoryBuildDecided = true;
-                var started = Stopwatch.GetTimestamp();
-                var refusal = "The original build did not record one compile of the production project.";
-                if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
-                    (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
-                        productionOutput ?? "", productionReference, timeout, cancellation);
-                log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
-                    $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
-            }
-            if (inMemoryBuild is not { } build)
+            if (await PrepareInMemoryAsync(cancellation) is not { } mutants)
                 return null;
 
-            var privateSource = baselineWorkspace.Map(source);
-            await File.WriteAllTextAsync(privateSource, mutatedSource, cancellation);
-            var reply = await build.BuildAsync(privateSource, baselineWorkspace, cancellation);
+            await mutants.AddAsync(id, baselineWorkspace.Map(source), mutatedSource, cancellation);
+            if (await mutants.HasCopyAsync(id, cancellation))
+            {
+                if (!warmInMemoryDecided)
+                    await StartWarmWithCopiesAsync(projectBuildSnapshot!, mutants, source, cancellation);
+                if (await mutants.HasCopyAsync(id, cancellation) && warm is not null)
+                {
+                    if (await warm.EvaluateAsync(id, cancellation) is { } copied)
+                    {
+                        log?.Invoke($"Method copy {id}");
+                        return copied;
+                    }
+                    // Calls go through one more method, so a copy can also run out of stack earlier.
+                    log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    copyFailed = true;
+                    mutants.DropCopy(id);
+                    if (warm.Unsupported)
+                        mutants.DropCopies();
+                }
+            }
+            var reply = await mutants.BuildAsync(id, cancellation);
             if (reply.Status == CompileStatus.Unsupported)
             {
                 log?.Invoke($"In-memory build not used for {id}. {reply.Detail}");
                 return null;
             }
 
-            var result = reply.Status == CompileStatus.Rejected ? new RunResult(Outcome.BuildFailed, reply.Detail)
-                : await TestAsync(baselineWorkspace.Map(testProject), cancellation);
-            if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed)
+            RunResult result;
+            if (reply.Status == CompileStatus.Emitted && !warmInMemoryDecided)
+            {
+                warmInMemoryDecided = true;
+                await TryStartWarmInMemoryAsync(projectBuildSnapshot!, mutants, source, cancellation);
+            }
+            if (reply.Status == CompileStatus.Rejected)
+                result = new RunResult(Outcome.BuildFailed, reply.Detail);
+            else if (!copyFailed && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+                result = warmResult;
+            else
+            {
+                mutants.TestsRan();
+                result = await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+            }
+            if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut || Crashed(result))
             {
                 log?.Invoke($"In-memory build {id}");
                 return result;
@@ -802,15 +867,46 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
-            log?.Invoke($"In-memory build stopped. {ex.Message}");
-            inMemoryBuildDecided = true;
-            if (inMemoryBuild is { } failed)
-            {
-                inMemoryBuild = null;
-                await failed.DisposeAsync();
-            }
+            await StopInMemoryAsync(ex);
             return null;
         }
+    }
+
+    /// <summary>
+    /// True when the test process itself crashed after the test run had begun. A normal build of the same code would end
+    /// the same way. Without this message, in English, a normal build decides.
+    /// </summary>
+    private static bool Crashed(RunResult result) => result.Outcome == Outcome.RunnerError &&
+        result.Details?.Contains("The active test run was aborted. Reason: Test host process crashed", StringComparison.Ordinal) == true;
+
+    /// <summary>
+    /// The assembly with the method copies counts only when it passes the whole suite with no mutant selected. The warm
+    /// process checks that when it starts.
+    /// </summary>
+    private async Task StartWarmWithCopiesAsync(Workspace snapshot, InMemoryWorkspace mutants, string source,
+        CancellationToken cancellation)
+    {
+        warmInMemoryDecided = true;
+        await TryStartWarmInMemoryAsync(snapshot, mutants, source, cancellation);
+        if (warm is not null)
+            return;
+        log?.Invoke("Method copies not used. Their assembly did not pass the tests in the warm process.");
+        mutants.DropCopies();
+        await TryStartWarmInMemoryAsync(snapshot, mutants, source, cancellation);
+    }
+
+    private async Task TryStartWarmInMemoryAsync(Workspace snapshot, InMemoryWorkspace mutants, string source,
+        CancellationToken cancellation)
+    {
+        if (!useWarmHost)
+            return;
+        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(testProject), cancellation) is not { } target)
+        {
+            log?.Invoke("Warm execution unavailable. The test assembly is unknown.");
+            return;
+        }
+        warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
+            log, cancellation, source);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -1037,7 +1133,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, selector!, executedTests, timeout, log, cancellation, onlyMutatedFile);
+        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile);
         return warm is not null;
     }
 
@@ -1088,6 +1184,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var switched = switchedWorkspace;
         if (warm is not null)
             await warm.DisposeAsync();
+        inMemoryWorkspace?.Dispose();
         if (inMemoryBuild is not null)
             await inMemoryBuild.DisposeAsync();
         try

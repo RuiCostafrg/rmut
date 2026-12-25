@@ -4,8 +4,18 @@ using Rmut.TestHost;
 
 namespace Rmut.Cli;
 
+/// <summary>What makes the tests run one mutant, or the original code.</summary>
+/// <param name="Environment">Environment variables of the run.</param>
+/// <param name="Files">Paths relative to the workspace, with the files that belong there.</param>
+internal sealed record WarmMutant(Dictionary<string, string> Environment, Dictionary<string, string> Files);
+
 /// <summary>
-/// Runs switched mutants in one warm test process. Every result it cannot vouch for is null,
+/// Gives the mutant with this ID, or the original code for null. Returns null when the mutant cannot be made again.
+/// </summary>
+internal delegate Task<WarmMutant?> SelectMutant(string? id, CancellationToken cancellation);
+
+/// <summary>
+/// Runs mutants in one warm test process. Every result it cannot vouch for is null,
 /// and the caller then starts a fresh process. The tests that killed the last mutants run first, together with the other
 /// tests of their classes, because neighboring mutants often fail the same tests. For the first mutant, a test
 /// class named after the mutated file takes their place. That order only saves time: when none of them fails, the full
@@ -14,7 +24,7 @@ namespace Rmut.Cli;
 internal sealed class WarmExecution : IAsyncDisposable
 {
     private readonly WarmTestHost host;
-    private readonly string selector;
+    private readonly SelectMutant select;
     private readonly Action<string>? log;
     // More tests would cost a surviving mutant more time.
     private const int MaximumKillers = 10;
@@ -40,10 +50,13 @@ internal sealed class WarmExecution : IAsyncDisposable
     private bool usable;
     private bool canRunFirst = true;
 
-    private WarmExecution(Workspace template, string testAssembly, string selector, int expectedTests, TimeSpan timeout, Action<string>? log)
+    /// <summary>True when the project cannot use the warm process at all, which some projects show only after a while.</summary>
+    public bool Unsupported => host.Unsupported is not null;
+
+    private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log)
     {
         this.expectedTests = expectedTests;
-        this.selector = selector;
+        this.select = select;
         this.log = log;
         host = new WarmTestHost(cancellation =>
         {
@@ -52,17 +65,21 @@ internal sealed class WarmExecution : IAsyncDisposable
         }, timeout);
     }
 
+    /// <summary>Selects mutants that are all in the same build, each with its own value of one environment variable.</summary>
+    public static SelectMutant BySwitch(string selector) => (id, _) =>
+        Task.FromResult<WarmMutant?>(new WarmMutant(id is null ? [] : new() { [selector] = id }, []));
+
     /// <summary>
-    /// Runs the switched build with every switch off. The build is accepted only when the warm process passes
+    /// Runs the original code, or the switched build with every switch off. The build is accepted only when the warm process passes
     /// exactly as many tests as the original code did under dotnet test.
     /// </summary>
-    public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, string selector,
+    public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, SelectMutant select,
         int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null)
     {
-        var execution = new WarmExecution(template, testAssembly, selector, expectedTests, timeout, log);
+        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log);
         try
         {
-            var control = await execution.host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
+            var control = await execution.SelectAndRunAsync(null, new WarmRun(), cancellation);
             execution.usable = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
             execution.testsByClass = control.Tests.ToLookup(ClassOf, StringComparer.Ordinal);
             if (execution.usable)
@@ -131,10 +148,15 @@ internal sealed class WarmExecution : IAsyncDisposable
         }
     }
 
+    private async Task<WarmResult> SelectAndRunAsync(string? id, WarmRun run, CancellationToken cancellation) =>
+        await select(id, cancellation) is { } mutant
+            ? await host.RunAsync(mutant.Environment, run, cancellation, mutant.Files)
+            : new WarmResult(WarmOutcome.Unknown, Detail: "The mutant could not be built again.");
+
     private async Task<(WarmResult Result, bool Unclear)> RunAsync(string id, WarmRun run, CancellationToken cancellation)
     {
         var unclear = ranSinceStart > 0;
-        var result = await host.RunAsync(new Dictionary<string, string> { [selector] = id }, run, cancellation);
+        var result = await SelectAndRunAsync(id, run, cancellation);
         ranSinceStart++;
         if (result.Retired is { } reason)
         {
@@ -179,7 +201,7 @@ internal sealed class WarmExecution : IAsyncDisposable
         if (first.Count == 0 || confirmed.SetEquals(first))
             return first.Count == 0 ? null : confirmed;
 
-        var control = await host.RunAsync(new Dictionary<string, string>(), new WarmRun([.. first]), cancellation);
+        var control = await SelectAndRunAsync(null, new WarmRun([.. first]), cancellation);
         if (control.Retired is null && control.Outcome == WarmOutcome.Passed)
             return confirmed = first;
         if (control.Retired is not null)
@@ -248,14 +270,14 @@ internal sealed class WarmExecution : IAsyncDisposable
         return await ControlAsync(cancellation);
     }
 
-    /// <summary>Runs all tests with every switch off, in the process that ran the last mutants.</summary>
+    /// <summary>Runs all tests on the original code, in the process that ran the last mutants.</summary>
     private async Task<bool> ControlAsync(CancellationToken cancellation)
     {
         // A new process has no state from a mutant.
         if (ranSinceStart == 0)
             return true;
         var started = Stopwatch.GetTimestamp();
-        var control = await host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
+        var control = await SelectAndRunAsync(null, new WarmRun(), cancellation);
         var passed = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
         log?.Invoke(FormattableString.Invariant(
             $"Warm final control: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));

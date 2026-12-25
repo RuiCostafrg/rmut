@@ -38,7 +38,8 @@ public sealed record WarmRun(IReadOnlyList<string>? Tests = null, bool StopAtFir
 
 internal sealed record HostReady(string? Unsupported);
 
-internal sealed record HostRequest(Dictionary<string, string> Environment, WarmRun Run);
+/// <param name="Files">Files to put into the working copy first. Each path inside the copy names the file with its content.</param>
+internal sealed record HostRequest(Dictionary<string, string> Environment, WarmRun Run, Dictionary<string, string> Files);
 
 internal static class Protocol
 {

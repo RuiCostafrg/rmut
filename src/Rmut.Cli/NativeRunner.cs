@@ -23,6 +23,7 @@ internal static class NativeRunner
     [JsonDerivedType(typeof(Prepare), "prepare")]
     [JsonDerivedType(typeof(EvaluateSwitchedBatch), "evaluateSwitchedBatch")]
     [JsonDerivedType(typeof(EvaluateSwitched), "evaluateSwitched")]
+    [JsonDerivedType(typeof(Announce), "announce")]
     [JsonDerivedType(typeof(Evaluate), "evaluate")]
     [JsonDerivedType(typeof(Log), "log")]
     [JsonDerivedType(typeof(Finish), "finish")]
@@ -34,6 +35,7 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
+    private sealed record Announce(string Id, int Index, string MutatedSource) : Request;
     private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
@@ -82,7 +84,7 @@ internal static class NativeRunner
             if (!await session.ConfirmWarmAsync(cancellation))
             {
                 log("Starting over without the warm test host.");
-                return await RunAsync(options with { WarmTestHost = false }, timeout, log, cancellation);
+                return await RunAsync(options with { WarmTestHost = false, MethodCopies = false }, timeout, log, cancellation);
             }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {
@@ -178,6 +180,11 @@ internal static class NativeRunner
                         var switched = await session.EvaluateSwitchedAsync(evaluation.Id, cancellation);
                         RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
+                        break;
+                    // Mutants that will probably be evaluated, so that they can be compiled together.
+                    case Announce mutant when mutant.Id is { Length: 64 } &&
+                        (uint)mutant.Index < (uint)sourceCount && mutant.MutatedSource is not null:
+                        await session.AnnounceMutantAsync(mutant.Id, mutant.Index, mutant.MutatedSource, cancellation);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
                         (uint)evaluation.Index < (uint)sourceCount &&

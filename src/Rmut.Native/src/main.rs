@@ -1,5 +1,6 @@
 mod discovery;
 
+use discovery::Mutation;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::{self, BufRead, BufReader, Write};
@@ -50,6 +51,8 @@ struct Sources {
     switched_workers: usize,
     #[serde(default)]
     stryker_discovery: bool,
+    #[serde(default)]
+    announce_mutants: bool,
 }
 
 #[derive(Serialize)]
@@ -93,6 +96,11 @@ enum Request<'a> {
     },
     EvaluateSwitched {
         id: String,
+    },
+    Announce {
+        id: &'a str,
+        index: usize,
+        mutated_source: String,
     },
     Evaluate {
         id: String,
@@ -143,6 +151,17 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
         })?;
     }
     Ok(())
+}
+
+/// A block with another mutant inside is probably ignored later.
+fn probably_ignored(mutant: &Mutation<'_>, mutations: &[Mutation<'_>]) -> bool {
+    let block = mutant.range();
+    mutant.removes_block()
+        && mutations.iter().any(|inner| {
+            inner.id != mutant.id
+                && block.start <= inner.range().start
+                && inner.range().end <= block.end
+        })
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
@@ -233,15 +252,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .iter()
             .flat_map(|file| {
                 file.mutations.iter().filter(|mutant| {
-                    // A block with another mutant inside is probably ignored later.
-                    let block = mutant.range();
-                    mutant.can_switch()
-                        && !(mutant.removes_block()
-                            && file.mutations.iter().any(|inner| {
-                                inner.id != mutant.id
-                                    && block.start <= inner.range().start
-                                    && inner.range().end <= block.end
-                            }))
+                    mutant.can_switch() && !probably_ignored(mutant, &file.mutations)
                 })
             })
             .map(|mutant| mutant.id.clone())
@@ -256,7 +267,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             parallel.extend(batch.iter().cloned().zip(results));
         }
     }
-    for (index, (source, mut file)) in sources.paths.iter().zip(candidates).enumerate() {
+    for file in &mut candidates {
         // Inner blocks come before the blocks around them, and every other mutant before both.
         file.mutations.sort_by_key(|mutant| {
             let size = mutant.range().len();
@@ -266,6 +277,21 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 0
             }
         });
+    }
+    if sources.announce_mutants {
+        for (index, (source, file)) in sources.paths.iter().zip(&candidates).enumerate() {
+            for mutant in &file.mutations {
+                if !probably_ignored(mutant, &file.mutations) {
+                    host.send(Request::Announce {
+                        id: &mutant.id,
+                        index,
+                        mutated_source: mutant.apply(&source.content),
+                    })?;
+                }
+            }
+        }
+    }
+    for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         let first = report.mutants.len();
         let mut tested: Vec<(Range<usize>, String)> = Vec::new();
         for mutant in file.mutations {

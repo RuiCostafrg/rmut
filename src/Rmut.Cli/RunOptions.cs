@@ -11,7 +11,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraBaselineThread = false,
     string? MutateFile = null, string? TestFramework = null,
     bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, bool SkipOriginalAnalyzers = false, ProjectArtifactOptions? ProjectArtifacts = null,
-    bool BuildMutantsInMemory = false)
+    bool BuildMutantsInMemory = false, bool MethodCopies = false)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
@@ -22,7 +22,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -70,8 +70,8 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
 
         // The outcome cache describes builds that MSBuild made.
         var mutantBuild = paths.GetValueOrDefault("--mutant-build", "msbuild");
-        if (mutantBuild is not ("msbuild" or "in-memory") ||
-            (mutantBuild == "in-memory" && (execution != "fresh" || cache is not null)))
+        var inMemory = mutantBuild is "in-memory" or "method-copies";
+        if ((mutantBuild != "msbuild" && !inMemory) || (inMemory && (execution != "fresh" || cache is not null)))
             return false;
 
         var compiler = paths.GetValueOrDefault("--switched-compiler", "standalone");
@@ -79,8 +79,12 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (compiler == "private-server-replay" && assembly is null))
             return false;
 
-        var testHost = paths.GetValueOrDefault("--switched-test-host", "fresh");
-        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null && !reuse))
+        // The second is the older name.
+        if (paths.ContainsKey("--test-host") && paths.ContainsKey("--switched-test-host"))
+            return false;
+        var testHost = paths.GetValueOrDefault("--test-host") ?? paths.GetValueOrDefault("--switched-test-host", "fresh");
+        if (testHost is not ("fresh" or "warm") || (testHost == "warm" && assembly is null && !reuse && !inMemory) ||
+            (mutantBuild == "method-copies" && testHost != "warm"))
             return false;
 
         var restore = paths.GetValueOrDefault("--switched-restore", "integrated");
@@ -138,7 +142,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             paths.GetValueOrDefault("--mutate-file"), testFramework,
             projectBuild == "reuse-baseline", projectCompiler == "private-server", originalBuild == "without-analyzers",
             artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!),
-            mutantBuild == "in-memory");
+            inMemory, mutantBuild == "method-copies");
         return true;
     }
 }

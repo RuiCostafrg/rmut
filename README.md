@@ -73,7 +73,7 @@ The original baseline and fresh fallback still run through the test project.
 
 Three more options make runs with `--switched-test-assembly` faster. All are off by default.
 
-`--switched-test-host warm` runs the switched mutants in one test process that stays alive,
+`--test-host warm` runs the mutants in one test process that stays alive,
 instead of starting a process for each. Every mutant loads its own copy of your assemblies, so
 their static state starts clean. The original baseline still runs in its own process. If the warm
 process cannot give a clear result, for example because a mutant crashed it or a test
@@ -89,7 +89,8 @@ an `xunit.runner.json` setting that Rmut does not know, lists every test. After 
 unchanged tests once more in that process. If they do not pass, it starts over without the warm
 host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
 one mutant to the next. See
-the [known gaps](src/Rmut.TestHost/README.md#known-gaps).
+the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
+name still works.
 
 `--switched-build split` lowers peak memory. MSBuild and the compiler run one after the other
 instead of being in memory together. MSBuild then finishes the build and must accept the compiled files as up to
@@ -113,7 +114,7 @@ They work with `--execution switched` and without `--switched-test-assembly`. Al
 
 - `--switched-project-build reuse-baseline` lets MSBuild build the instrumented source on top of the original
   build, so it compiles only what changed. Rmut checks that the tests use the new assembly. If they
-  do not, it builds in a clean copy and logs the reason. `--switched-test-host warm` works with this option too.
+  do not, it builds in a clean copy and logs the reason. `--test-host warm` works with this option too.
 - `--switched-project-compiler private-server` lets the original build share one compiler process, which
   Rmut stops before the tests run.
 - `--switched-original-build without-analyzers` builds the original projects without code analyzers and
@@ -143,37 +144,90 @@ fixed ports, absolute paths, and databases. Use one worker if isolation is uncer
 
 `--mutant-build in-memory` replaces most of the builds in fresh execution. It is off by default. Rmut builds the
 original projects as usual. A separate process then keeps the mutated project in memory, using the compiler of the SDK
-that built it, and compiles only the changed file of each mutant again. Rmut puts the new assembly and symbol file into a
-copy of the original build and runs the full suite there in a new process, as it does without the option.
+that built it, and compiles only the changed file of each mutant again. Rmut compiles all mutants first and then ends
+that process, so it takes no memory while the tests run. For each mutant, Rmut puts the new assembly and symbol file
+into a copy of the original build and runs the full suite there in a new process, as it does without the option. The
+compiled mutants take up to about 256 MB in the temporary directory. When there are more, Rmut compiles the rest
+later.
 
-In every run, Rmut first compiles the unchanged project this way. The assembly, the symbol file, the reference assembly
-and the documentation file must be byte for byte the ones that MSBuild wrote. If they are not, every mutant gets a normal
-build. The same happens, and the log gives the reason, when the project:
+In every run, Rmut first compiles the unchanged project this way. The assembly, the symbol file, the reference
+assembly and the documentation file must be byte for byte the ones that MSBuild wrote. If they are not, every mutant
+gets a normal build. The same happens, and the log gives the reason, when the project:
 
 - is built for more than one target framework, or is not a library
 - uses signing, resources or any other compiler option that Rmut does not know
 - uses a source generator that is not part of .NET
-- has a build step that Rmut does not know, in any project of the build, such as one that runs a command or changes the
-  assembly, or defines a build step inside a project file
-- lets MSBuild treat a warning as an error without telling the compiler, such as with `MSBuildTreatWarningsAsErrors`, or
-  with `-warnaserror` in a `Directory.Build.rsp`. `WarningsAsErrors` and `TreatWarningsAsErrors` are fine.
+- has a build step that Rmut does not know, in any project of the build, such as one that runs a command or changes
+  the assembly, or defines a build step inside a project file
+- lets MSBuild treat a warning as an error without telling the compiler, such as with `MSBuildTreatWarningsAsErrors`,
+  or with `-warnaserror` in a `Directory.Build.rsp`. `WarningsAsErrors` and `TreatWarningsAsErrors` are fine.
 - selects another compiler with `CscToolPath` or `CscToolExe`
-- writes no reference assembly or no separate symbol file. .NET Standard projects write no reference assembly by default.
+- writes no reference assembly or no separate symbol file. .NET Standard projects write no reference assembly by
+  default.
 
 A single mutant gets a normal build, and the log says why, when it:
 
-- changes the reference assembly. Public constants and default values of parameters are copied into the projects that use
-  them.
+- changes the reference assembly. Public constants and default values of parameters are copied into the projects that
+  use them.
 - changes which libraries the assembly uses
 - triggers a warning that the project treats as an error, or an error from a code analyzer
 - is in a file that another compile uses too, or that the build copies
-- ends the test process, runs into the time limit or gives no clear result
+- gives no clear result. Running into the time limit is a clear result, and so is a test process that crashes after
+  the tests have started. Rmut recognizes that crash by the English message of `dotnet test`.
+
+With `--test-host warm`, the tests of these mutants also run in one process that stays alive. Rmut puts the files of
+each mutant into that process's copy of the build. Every run of the original code gets the original files back first.
+After each run, Rmut checks that the tests used the assembly it had put there, and not an earlier one. When the warm
+process gives no clear result, or a file cannot be replaced, the same mutant runs in a new process, and with a normal
+build if that is not clear either.
 
 A mutant that does not compile is reported as a build failure without a normal build, but only for errors that no
 project setting can turn off. Rmut searches the project's own files, but not the files of packages or MSBuild files
-installed for the user, for properties that read a file and for build steps defined inside them. It does not know what an
-extra MSBuild logger does either. The option needs the .NET 10 SDK or later, and cannot be combined with switched execution or the outcome
-cache.
+installed for the user, for properties that read a file and for build steps defined inside them. It does not know what
+an extra MSBuild logger does either. The option needs the .NET 10 SDK or later, and cannot be combined with switched
+execution or the outcome cache.
+
+### Many mutants in one assembly
+
+`--mutant-build method-copies` goes one step further than `in-memory`. It is off by default, and it needs
+`--test-host warm`. Rmut compiles the project once with a copy of each method for every mutant in it. An environment
+variable selects the mutant, so most mutants need no compile of their own.
+
+**The assembly that the tests run is then not the one that a normal build makes.** With `in-memory`, the original
+assembly is byte for byte the normal one. With method copies, tests can see these differences:
+
+- extra private methods such as `Add__rmut12`, an extra internal class `RmutSwitch`, and other names for the types
+  that the compiler makes for lambdas
+- another method name, and one more call, in the stack trace of a mutant. The line numbers stay the same.
+- an environment variable whose name starts with `RMUT_MUTANT_`
+- the original source file on disk, also while a mutant runs
+- the original code in another process that a test starts without the environment of the test process. A mutant that only
+  such a process would detect can then survive although the tests would kill it.
+- another size and speed of each mutated method
+- the same assembly and symbols inside the NuGet package, when the build makes one. The other files in the package stay
+  as they are. This happens only in Rmut's temporary copy of the build, never in the project's own folders.
+
+Rmut guards against these differences:
+
+- The assembly with no mutant selected must pass the full suite, with as many tests as the original, before any mutant
+  counts. If it does not, every mutant gets its own compile, as with `in-memory`.
+- Only ordinary methods, operators, conversions and instance constructors of classes and structs get copies. Every
+  other mutant gets its own compile, and the log gives the reason. Examples are properties, field initializers, async
+  methods, iterators, static constructors, methods with an attribute other than `MethodImpl` or `SuppressMessage`,
+  methods that contain `#if`, and methods that read the stack or ask for the name of their caller. A method elsewhere
+  that reads the stack when a copy calls it is not noticed.
+- A copy that does not compile is left out, and the mutant's own compile decides whether it is a build failure.
+- A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra
+  call can use up the stack earlier.
+- A project that treats warnings as errors, or that has an active analyzer rule that can stop the build, gets no
+  copies. The few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with
+  the copies against them.
+
+Every limit of `in-memory` applies here too, so a project that is signed or whose build makes resources gets no
+copies. FluentValidation and Noda Time are such projects. They are signed and treat warnings as errors, so expect no
+gain there.
+
+Tests compare method copies with normal builds. The [proof](verification/README.md) does not cover them.
 
 ## Verify a local package
 

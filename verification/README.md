@@ -22,6 +22,8 @@ The `pdd` CI job runs the same script. Nothing here is part of the NuGet package
 
 This is a test of the listed cases, not a proof. It covers what the proof leaves out: where the engine calls `tokens_merge`, operator discovery, and the protocol.
 
+Everything that .NET code does with a mutant is outside the proof and only tested. This includes how Rmut builds it, and the option that puts many mutants into one assembly as method copies.
+
 ## What is trusted
 
 - The operator table in `gate.rs.in`, copied from the C# standard.

@@ -74,13 +74,54 @@ public sealed partial class MutationRunnerTests
                 Outcome.Survived, Outcome.BuildFailed, Outcome.RunnerError],
             report.Mutants.Select(mutant => mutant.Outcome));
         string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
-            NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build repeated for {0}. *"];
+            NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build {0}"];
         foreach (var (mutant, pattern) in report.Mutants.Zip(expected))
         {
             var regex = "^" + Regex.Escape(string.Format(pattern, mutant.Id)).Replace("\\*", ".*", StringComparison.Ordinal) + "$";
             Assert.Contains(log, line => Regex.IsMatch(line, regex, RegexOptions.Singleline));
         }
+        Assert.Single(log, line => line.StartsWith("In-memory build compiled 8 mutants: ", StringComparison.Ordinal));
         fixture.AssertInputsUnchanged();
+    }
+
+    [Theory]
+    // There is room for one mutant at a time, so every other one goes away first.
+    [InlineData(1, 1, 1, 1, 1, 1)]
+    // There is room for all. The first compile starts at the second mutant, and the next one adds only what is missing.
+    [InlineData(1L << 20, 2, 1)]
+    public async Task MutantsThatDoNotFitOnTheDiskTogetherAreCompiledAgain(long room, params int[] compiled)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
+        using var workspace = await fixture.BuildAsync();
+        using var original = new Workspace(workspace.Root, default, includeBuildOutputs: true);
+        var record = JsonSerializer.Deserialize<BuildRecord>(await File.ReadAllTextAsync(Path.Combine(workspace.Root, "record.result")))!;
+        var output = Path.Combine(workspace.Root, "prod", "obj", "Debug", "net10.0");
+        var (build, refusal) = await InMemoryBuild.TryStartAsync(record, original, workspace, Path.Combine(output, "Calculator.dll"),
+            Path.Combine(output, "refint", "Calculator.dll"), TimeSpan.FromMinutes(1), default);
+        Assert.True(build is not null, refusal);
+        await using var compiler = build;
+        var log = new List<string>();
+        using var mutants = new InMemoryWorkspace(compiler, original, workspace, log.Add, room: room);
+        var source = Path.Combine(workspace.Root, "prod", "Calculator.cs");
+        string[] ids = ["minus", "times", "invalid"];
+        foreach (var (id, text) in ids.Zip(["3 - 2", "3 * 2", "3 +"]))
+            await mutants.AddAsync(id, source, (await File.ReadAllTextAsync(source)).Replace("3 + 2", text, StringComparison.Ordinal), default);
+
+        var tested = Path.Combine(workspace.Root, "test", "bin", "Debug", "net10.0", "Calculator.dll");
+        var built = new Dictionary<string, byte[]>();
+        foreach (var id in new[] { "times", "minus", "invalid", "times", "minus" })
+        {
+            var reply = await mutants.BuildAsync(id, default);
+            Assert.False(compiler.CompilerRuns);
+            Assert.Equal(id == "invalid" ? Rmut.Compiler.CompileStatus.Rejected : Rmut.Compiler.CompileStatus.Emitted, reply.Status);
+            if (id == "invalid")
+                continue;
+            var content = await File.ReadAllBytesAsync(tested);
+            Assert.Equal(built.TryAdd(id, content) ? content : built[id], content);
+        }
+        Assert.NotEqual(built["minus"], built["times"]);
+        Assert.Equal(compiled, log.Where(line => line.StartsWith("In-memory build compiled ", StringComparison.Ordinal)).Select(line => int.Parse(line.Split(' ')[3])));
     }
 
     public static TheoryData<string, string, string, string> UnsupportedProjects => new()
@@ -264,6 +305,37 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ATestThatNeverEndsIsAResult(bool warm, bool copies)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Wait());", """
+            public static class Calculator
+            {
+                public static int Wait()
+                {
+                    var value = 3 + 2;
+                    while (value is not 5)
+                        System.Threading.Thread.Sleep(10);
+                    return value;
+                }
+            }
+            """);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, warm, copies, TimeSpan.FromSeconds(60));
+
+        var lines = string.Join('\n', log);
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.True(mutant.Outcome == Outcome.TimedOut, $"{mutant.Outcome}\n{lines}");
+        Assert.True(log.Contains($"In-memory build {mutant.Id}") || log.Contains($"Method copy {mutant.Id}"), lines);
+        Assert.False(log.Any(line => line.StartsWith("In-memory build not used", StringComparison.Ordinal)), lines);
+    }
+
     [Fact]
     public void PackagesReceiveTheMutant()
     {
@@ -286,14 +358,24 @@ public sealed partial class MutationRunnerTests
         InMemoryBuildGuard.ReplaceInPackage(package, [(original, mutant)]);
 
         using var changed = ZipFile.OpenRead(package);
-        Assert.Equal([2, 4], changed.Entries.Select(entry => entry.Length));
+        byte[] Read(string name)
+        {
+            using var stream = changed.GetEntry(name)!.Open();
+            using var content = new MemoryStream();
+            stream.CopyTo(content);
+            return content.ToArray();
+        }
+        Assert.Equal(["lib/a.dll", "a.nuspec"], changed.Entries.Select(entry => entry.FullName));
+        Assert.Equal(mutant, Read("lib/a.dll"));
+        Assert.Equal("text"u8.ToArray(), Read("a.nuspec"));
         Assert.Empty(InMemoryBuildGuard.FindPackages(root, assembly));
     }
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunInMemoryAsync(Action<string> log) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true }, TimeSpan.FromMinutes(2), log, default);
+        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies },
+                timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);
 

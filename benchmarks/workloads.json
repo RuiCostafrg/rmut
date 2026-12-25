@@ -56,6 +56,46 @@
     },
     "comparison_only": "Rmut does not select a target for multi-target libraries"
   },
+  "smart-enum-in-memory-warm": {
+    "repository": "https://github.com/ardalis/SmartEnum.git",
+    "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
+    "project": "src/SmartEnum/SmartEnum.csproj",
+    "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
+    "source_patch": "patches/smart-enum.patch",
+    "rmut_args": [
+      "--discovery",
+      "stryker",
+      "--mutant-build",
+      "in-memory",
+      "--test-host",
+      "warm"
+    ],
+    "stryker_config": {
+      "target-framework": "net10.0",
+      "verbosity": "debug"
+    },
+    "comparison_only": "Full-project mutant parity has not been established"
+  },
+  "smart-enum-method-copies": {
+    "repository": "https://github.com/ardalis/SmartEnum.git",
+    "revision": "3a33e77dc2693c8064b79bff2414aa1bcda92529",
+    "project": "src/SmartEnum/SmartEnum.csproj",
+    "test_project": "test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj",
+    "source_patch": "patches/smart-enum.patch",
+    "rmut_args": [
+      "--discovery",
+      "stryker",
+      "--mutant-build",
+      "method-copies",
+      "--test-host",
+      "warm"
+    ],
+    "stryker_config": {
+      "target-framework": "net10.0",
+      "verbosity": "debug"
+    },
+    "comparison_only": "Full-project mutant parity has not been established"
+  },
   "fluent-validation": {
     "repository": "https://github.com/FluentValidation/FluentValidation.git",
     "revision": "5903fa65863ec66dabf10646b9c09b33130a03e8",
@@ -1401,5 +1441,98 @@
     },
     "verify_all_operators": true,
     "require_warm_host": true
+  },
+  "incremental-fluentvalidation-regex-all-warm": {
+    "repository": "https://github.com/FluentValidation/FluentValidation.git",
+    "revision": "ffdfb3f9ff86a3ea75134fef01c17e195de29795",
+    "project": "src/FluentValidation/FluentValidation.csproj",
+    "test_project": "src/FluentValidation.Tests/FluentValidation.Tests.csproj",
+    "source_patch": "patches/fluent-validation-11.12.0.patch",
+    "mutation_file": "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+    "excluded_mutator_names": [],
+    "rmut_args": [
+      "--discovery",
+      "stryker",
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-test-host",
+      "warm",
+      "--switched-original-build",
+      "without-analyzers",
+      "--switched-project-compiler",
+      "private-server"
+    ],
+    "stryker_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "verify_all_operators": true,
+    "require_warm_host": true,
+    "rmut_seed_args": [
+      "--discovery",
+      "stryker",
+      "--mutate-file",
+      "src/FluentValidation/Validators/RegularExpressionValidator.cs",
+      "--execution",
+      "switched",
+      "--switched-workers",
+      "1",
+      "--switched-project-build",
+      "reuse-baseline",
+      "--switched-test-host",
+      "warm",
+      "--switched-original-build",
+      "without-analyzers",
+      "--switched-project-compiler",
+      "private-server"
+    ],
+    "stryker_seed_config": {
+      "mutate": [
+        "**/RegularExpressionValidator.cs"
+      ],
+      "target-framework": "net8.0",
+      "concurrency": 1,
+      "project-info": {
+        "version": "benchmark-base"
+      },
+      "since": {
+        "enabled": false,
+        "ignore-changes-in": [
+          "**/bin/**",
+          "**/obj/**",
+          "**/TestResults/**"
+        ]
+      },
+      "baseline": {
+        "enabled": true,
+        "provider": "Disk"
+      }
+    },
+    "production_patch": "incremental/fluentvalidation-regex-production.patch",
+    "verify_outcome_reuse": true
   }
 }

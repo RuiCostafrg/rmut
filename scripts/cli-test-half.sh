@@ -5,7 +5,7 @@ set -euo pipefail
 
 first=
 for name in StatementsLiterals SwitchedExecution RelationalAlternatives ExtraBaselineThread OutcomeReuse \
-    ConditionsAndGetters SeededArtifacts KillsOfAProcess MutantsBuiltInMemory UnsupportedProjects; do
+    ConditionsAndGetters SeededArtifacts KillsOfAProcess MutantsBuiltInMemory UnsupportedProjects ATestThatNeverEnds; do
   first+="${first:+|}FullyQualifiedName~$name"
 done
 
