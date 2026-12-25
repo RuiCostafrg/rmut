@@ -86,12 +86,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-26]
         half: [first, second]
-        # macOS machines are often not available, so one job runs every test there.
-        include:
-          - os: macos-26
-            half: all
     defaults:
       run:
         shell: bash
@@ -114,9 +110,9 @@ jobs:
           info=$(dotnet --info)
           printf '%s\n' "$info"
           grep -Eq '^[[:space:]]*RID:[[:space:]]+osx-arm64[[:space:]]*$' <<< "$info"
-      - if: matrix.half != 'first'
+      - if: matrix.half == 'second'
         run: cargo test --locked --manifest-path src/Rmut.Native/Cargo.toml
-      - if: matrix.half != 'first'
+      - if: matrix.half == 'second'
         run: dotnet test tests/Rmut.Engine.Tests --configuration Release
       - name: Run CLI tests
         if: runner.os != 'macOS'
@@ -129,19 +125,22 @@ jobs:
         if: runner.os == 'macOS'
         # Keep .NET process-tree cancellation away from the runner's process group.
         # https://github.com/dotnet/runtime/issues/131944
-        run: >-
-          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
-          dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed'
+        env:
+          HALF: ${{ matrix.half }}
+        run: |
+          filter=$(bash scripts/cli-test-half.sh "$HALF")
+          python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))' \
+            dotnet test tests/Rmut.Cli.Tests --configuration Release --logger 'console;verbosity=detailed' --filter "$filter"
       - name: Run warm test host tests
-        if: matrix.half != 'second' && runner.os != 'macOS'
+        if: matrix.half == 'first' && runner.os != 'macOS'
         run: dotnet test tests/Rmut.TestHost.Tests --configuration Release
       - name: Run macOS warm test host tests in a separate process session
-        if: runner.os == 'macOS'
+        if: matrix.half == 'first' && runner.os == 'macOS'
         run: >-
           python3 -c 'import subprocess, sys; sys.exit(subprocess.call(sys.argv[1:], start_new_session=True))'
           dotnet test tests/Rmut.TestHost.Tests --configuration Release
       - name: Pack and smoke-test the installed tool
-        if: matrix.half != 'first'
+        if: matrix.half == 'second'
         run: |
           dotnet pack src/Rmut.Cli --configuration Release --no-build \
             -p:PackageVersion=0.0.0-ci --output "$RUNNER_TEMP/rmut-feed"
@@ -258,7 +257,8 @@ jobs:
             ["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)",
             "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
             "platforms (windows-2025, first)", "platforms (windows-2025, second)",
-            "platforms (macos-26, all)", "coverage-tests (first)", "coverage-tests (second)"]
+            "platforms (macos-26, first)", "platforms (macos-26, second)",
+            "coverage-tests (first)", "coverage-tests (second)"]
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"

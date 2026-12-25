@@ -335,6 +335,51 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Fact]
+    public async Task ALeakStartsOverAtTheNextControlDuringTheRun()
+    {
+        // The first mutant leaks a switch, which makes the second one fail although no test can tell it from the original.
+        // The mutants in Total are killed either way, so the run reaches the control before its last mutant.
+        using var fixture = new Fixture("", """
+            public static class Calculator
+            {
+                public static int Tested(int a, int b) => Leak(Sum(a, b));
+                private static int Sum(int a, int b) => a + b;
+                public static int Stable() => Zero(System.AppContext.TryGetSwitch("Calculator.Leak", out _) ? 1 : 0);
+                private static int Zero(int leaked) => leaked - leaked;
+                private static int Leak(int sum)
+                {
+                    if (int.IsNegative(sum))
+                        typeof(System.AppContext).GetMethod("SetSwitch")!.Invoke(null, new object[] { "Calculator.Leak", true });
+                    return sum;
+                }
+                public static int Total(int a) => a + a + a + a;
+            }
+            """, Tests("""
+            public class CalculatorTests
+            {
+                [Fact] public void Adds() => Assert.Equal(5, Calculator.Tested(2, 3));
+                [Fact] public void IsStable() => Assert.Equal(0, Calculator.Stable());
+                [Fact] public void AddsAll() => Assert.Equal(4, Calculator.Total(1));
+            }
+            public class OtherTests
+            {
+                [Fact] public void StartsClean() => Assert.False(System.AppContext.TryGetSwitch("Calculator.Leak", out _));
+            }
+            """));
+        var log = new List<string>();
+        var warm = await fixture.RunWarmAssemblyAsync(log.Add, killsPerControl: 2);
+
+        Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.Killed, Outcome.Killed, Outcome.Killed], warm.Mutants.Select(mutant => mutant.Outcome));
+        // The warm host did report the false kill. It stopped at the control and did not run the other mutants.
+        Assert.True(log.Contains($"Warm first tests killed {warm.Mutants[1].Id}."), string.Join('\n', log));
+        AssertWarm(log, 3);
+        Assert.Single(log, line => line.StartsWith("Warm control failed. ", StringComparison.Ordinal));
+        Assert.DoesNotContain(log, line => line.StartsWith("Warm final control", StringComparison.Ordinal));
+        Assert.Single(log, "Starting over without the warm test host.");
+        fixture.AssertInputsUnchanged();
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -500,8 +545,16 @@ public sealed partial class MutationRunnerTests
         Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
     }
 
-    [Fact]
-    public async Task AProcessThatEndsDuringTheRepetitionsDoesNotStartThemOver()
+    [Theory]
+    // The 16th run ends the process, so 15 of these kills are repeated. The twelfth repetition ends the next process before
+    // any control, so it runs again, and so do ten before it. The first one was clear, because it ran first in its process.
+    [InlineData(16, new[] { 16, 28 }, 0, 26)]
+    // Two processes each lose 29 kills. A control covers the first 51 of the 58 repetitions, so when the 55th ends the
+    // process, only that one and the three before it run again.
+    [InlineData(60, new[] { 30, 60, 115 }, 0, 62)]
+    // The first kill is clear, and a control covers the next 50. The 55th ends the process, so only four are repeated.
+    [InlineData(55, new[] { 55 }, 1, 4)]
+    public async Task AProcessThatEndsLosesOnlyTheKillsSinceTheLastControl(int kills, int[] last, int controls, int repeated)
     {
         // This assembly runs from <repository>/tests/Rmut.Cli.Tests/bin/<configuration>/net10.0.
         var output = new DirectoryInfo(AppContext.BaseDirectory);
@@ -516,15 +569,14 @@ public sealed partial class MutationRunnerTests
                 TimeSpan.FromSeconds(30), log.Add, CancellationToken.None);
             Assert.True(warm is not null, string.Join('\n', log));
 
-            // The 16th run ends the process, so 15 of these kills are repeated. The twelfth repetition ends the next process.
-            var id = $"count,16,28,{Path.Combine(marks.FullName, "runs")}";
-            for (var kill = 0; kill < 16; kill++)
+            var id = $"count,{Path.Combine(marks.FullName, "runs")},{string.Join(',', last)}";
+            for (var kill = 0; kill < kills; kill++)
                 Assert.True((await warm.EvaluateAsync(id, CancellationToken.None))?.Outcome == Outcome.TestFailed, string.Join('\n', log));
 
             Assert.True(await warm.ConfirmAsync(CancellationToken.None), string.Join('\n', log));
-            Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == 2, string.Join('\n', log));
-            // A control had already covered the first eleven repetitions, so only the twelfth one runs again.
-            Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) == 16, string.Join('\n', log));
+            Assert.True(log.Count(line => line.StartsWith("Warm process retired after ", StringComparison.Ordinal)) == last.Length, string.Join('\n', log));
+            Assert.True(log.Count(line => line.StartsWith("Warm control: ", StringComparison.Ordinal)) == controls, string.Join('\n', log));
+            Assert.True(log.Count(line => line.StartsWith("Warm kill repeated ", StringComparison.Ordinal)) == repeated, string.Join('\n', log));
         }
         finally
         {
@@ -534,11 +586,12 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunWarmAssemblyAsync(Action<string> log) => NativeRunner.RunAsync(options with
+        public Task<RunReport> RunWarmAssemblyAsync(Action<string> log, int killsPerControl = WarmExecution.DefaultKillsPerControl) => NativeRunner.RunAsync(options with
         {
             Switched = true,
             SwitchedTestAssembly = "bin/Debug/net10.0/Calculator.Tests.dll",
-            WarmTestHost = true
+            WarmTestHost = true,
+            KillsPerControl = killsPerControl
         }, TimeSpan.FromMinutes(2), log, CancellationToken.None);
     }
 }

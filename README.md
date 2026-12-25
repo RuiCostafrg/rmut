@@ -85,9 +85,10 @@ and only when one file is mutated, the test class named after that file runs fir
 the full suite decides, so this order only saves time. With xUnit v2, Rmut looks for these first
 tests only in their own classes, because listing every test takes longer than running a few. They
 must first pass that way without a mutant. A project with its own xUnit test framework, or with
-an `xunit.runner.json` setting that Rmut does not know, lists every test. After the last mutant, Rmut runs the
-unchanged tests once more in that process. If they do not pass, it starts over without the warm
-host. State that .NET itself keeps, and files outside the workspace copy, can still pass from
+an `xunit.runner.json` setting that Rmut does not know, lists every test. After every 50
+kills, and after the last mutant, Rmut runs the unchanged tests once more in that process. If they
+do not pass, it starts over without the warm host. If the process ended before such a check, Rmut
+runs the mutants that were killed since the last one again. State that .NET itself keeps, and files outside the workspace copy, can still pass from
 one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
 name still works.
@@ -201,6 +202,8 @@ assembly is byte for byte the normal one. With method copies, tests can see thes
 - another method name, and one more call, in the stack trace of a mutant. The line numbers stay the same.
 - an environment variable whose name starts with `RMUT_MUTANT_`
 - the original source file on disk, also while a mutant runs
+- the original code in another process that a test starts without the environment of the test process. A mutant that only
+  such a process would detect can then survive although the tests would kill it.
 - another size and speed of each mutated method
 - the same assembly and symbols inside the NuGet package, when the build makes one. The other files in the package stay
   as they are. This happens only in Rmut's temporary copy of the build, never in the project's own folders.

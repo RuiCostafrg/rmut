@@ -11,7 +11,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
     bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraBaselineThread = false,
     string? MutateFile = null, string? TestFramework = null,
     bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, bool SkipOriginalAnalyzers = false, ProjectArtifactOptions? ProjectArtifacts = null,
-    bool BuildMutantsInMemory = false, bool MethodCopies = false)
+    bool BuildMutantsInMemory = false, bool MethodCopies = false, int KillsPerControl = WarmExecution.DefaultKillsPerControl)
 {
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
