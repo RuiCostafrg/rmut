@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         project: [fluent]
-        shard: [c0of7, c1of7, c2of7, c3of7, c4of7, c5of7, c6of7]
+        shard: [warm-without-copies]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

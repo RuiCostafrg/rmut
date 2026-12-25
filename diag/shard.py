@@ -34,6 +34,9 @@ if shard == "copies":
     for reason in re.findall(r"^No method copy for \w+\. ([^.:\n]*)", text, re.M): reasons[reason] = reasons.get(reason, 0) + 1
     if not re.search(r"^Method copies ready", text, re.M): sys.exit("No method copies were made, so this run compares nothing.")
     print("copies used", len(re.findall(r"^Method copy \w{64}$", text, re.M)), "not used", len(re.findall("^Method copy not used", text, re.M)), reasons)
+elif shard == "warm-without-copies":
+    rmut_run("warm", "--mutate-file", "src/FluentValidation/Validators/ScalePrecisionValidator.cs", "--mutant-build", "in-memory", "--test-host", "warm")
+    print(*re.findall(r"^.*2F4A09B959.*$", (out / "warm.log").read_text(), re.M), sep="\n")
 else:
     copies = shard.startswith("c")
     share, shares = map(int, shard.lstrip("c").split("of"))
