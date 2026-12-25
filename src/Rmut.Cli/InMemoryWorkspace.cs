@@ -9,13 +9,16 @@ namespace Rmut.Cli;
 /// </summary>
 /// <param name="original">A copy of the finished original build.</param>
 /// <param name="workspace">Holds the same files as <paramref name="original"/>.</param>
+/// <param name="selector">The environment variable that selects a method copy, or null to compile every mutant on its own.</param>
 /// <param name="room">Compiled mutants may take about this many bytes on disk. More of them are compiled later.</param>
 internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original, Workspace workspace, Action<string>? log,
-    long room = 256L << 20) : IDisposable
+    string? selector = null, long room = 256L << 20) : IDisposable
 {
     private sealed record Mutant(string Id, string Source)
     {
         public Reply? Reply { get; set; }
+        /// <summary>Whether the assembly with the method copies holds this mutant.</summary>
+        public bool HasCopy { get; set; }
     }
 
     // The files that any mutant has replaced so far, relative to the workspace.
@@ -23,6 +26,8 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     private readonly DirectoryInfo files = Directory.CreateTempSubdirectory("rmut-mutants-");
     private readonly List<Mutant> mutants = [];
     private readonly Dictionary<string, int> positions = new(StringComparer.Ordinal);
+    private bool compiledOnce;
+    private bool useCopies;
     private bool testsRan;
     private string? current;
     private bool disposed;
@@ -35,6 +40,19 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         mutants.Add(new Mutant(id, source));
         await File.WriteAllTextAsync(Content(id), mutatedSource, cancellation);
     }
+
+    /// <summary>Whether the tests can run this mutant in the assembly with the method copies.</summary>
+    public async Task<bool> HasCopyAsync(string id, CancellationToken cancellation)
+    {
+        if (selector is not null && !compiledOnce)
+            await CompileAsync(positions[id], cancellation);
+        return useCopies && mutants[positions[id]].HasCopy;
+    }
+
+    /// <summary>Compiles this mutant on its own from now on.</summary>
+    public void DropCopy(string id) => mutants[positions[id]].HasCopy = false;
+
+    public void DropCopies() => useCopies = false;
 
     /// <summary>Puts a mutant into the workspace. The compiler does not run any more when this returns.</summary>
     public async Task<Reply> BuildAsync(string id, CancellationToken cancellation)
@@ -57,6 +75,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     /// <summary>Compiles this mutant and the ones after it, as long as there is room for them.</summary>
     private async Task CompileAsync(int first, CancellationToken cancellation)
     {
+        // The directory below this one holds the method copies.
         foreach (var file in files.EnumerateFiles().Where(file => file.Extension != ".cs"))
             file.Delete();
         var started = Stopwatch.GetTimestamp();
@@ -69,7 +88,10 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
                 if (await build.StartCompilerAsync(cancellation) is { } reason)
                     throw new IOException(reason);
             }
-            foreach (var mutant in mutants.Skip(first).Where(mutant => mutant.Reply is null or { Status: CompileStatus.Emitted }))
+            if (selector is not null && !compiledOnce)
+                await CompileCopiesAsync(selector, cancellation);
+            foreach (var mutant in mutants.Skip(first).Where(mutant => !(useCopies && mutant.HasCopy) &&
+                mutant.Reply is null or { Status: CompileStatus.Emitted }))
             {
                 if (used >= room)
                     break;
@@ -84,14 +106,38 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         catch (IOException ex)
         {
             log?.Invoke($"In-memory build interrupted. {ex.Message}");
-            mutants[first].Reply ??= new Reply(CompileStatus.Unsupported, ex.Message);
+            if (!(useCopies && mutants[first].HasCopy))
+                mutants[first].Reply ??= new Reply(CompileStatus.Unsupported, ex.Message);
         }
         finally
         {
+            compiledOnce = true;
             await build.StopCompilerAsync();
         }
         log?.Invoke(FormattableString.Invariant(
             $"In-memory build compiled {compiled} mutants: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+    }
+
+    private async Task CompileCopiesAsync(string variable, CancellationToken cancellation)
+    {
+        var started = Stopwatch.GetTimestamp();
+        Directory.CreateDirectory(Path.GetDirectoryName(CopiesAssembly)!);
+        var reply = await build.CompileCopiesAsync([.. mutants.Select(mutant => new MutantSource(mutant.Id, mutant.Source, Content(mutant.Id)))],
+            variable, CopiesAssembly, CopiesSymbols, cancellation);
+        useCopies = reply.Refusal is null;
+        if (!useCopies)
+        {
+            log?.Invoke($"Method copies unavailable. {reply.Refusal}");
+            return;
+        }
+        foreach (var mutant in mutants)
+        {
+            mutant.HasCopy = !reply.Refused.TryGetValue(mutant.Id, out var reason);
+            if (reason is not null)
+                log?.Invoke($"No method copy for {mutant.Id}. {reason}");
+        }
+        log?.Invoke(FormattableString.Invariant(
+            $"Method copies ready for {mutants.Count - reply.Refused.Count} of {mutants.Count} mutants: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
     }
 
     private void RestoreOriginal(CancellationToken cancellation)
@@ -111,10 +157,13 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
 
     /// <summary>
     /// The files for a run in another copy of the build. They always include every file that an earlier mutant replaced,
-    /// so nothing of that mutant stays there.
+    /// so nothing of that mutant stays there. With method copies, the original code is their assembly with no mutant selected.
     /// </summary>
     public async Task<WarmMutant?> SelectAsync(string? id, CancellationToken cancellation)
     {
+        if (useCopies && !disposed && (id is null || mutants[positions[id]].HasCopy))
+            return new WarmMutant(id is null ? [] : new() { [selector!] = id }, replaced.ToDictionary(file => file,
+                file => build.OutputFor(file, CopiesAssembly, CopiesSymbols) ?? Path.Combine(original.Root, file)));
         if (id is not null && (id != current || testsRan))
         {
             try
@@ -134,6 +183,9 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     private string Content(string id) => Path.Combine(files.FullName, id + ".cs");
     private string Assembly(string id) => Path.Combine(files.FullName, id + ".dll");
     private string Symbols(string id) => Path.Combine(files.FullName, id + ".pdb");
+
+    private string CopiesAssembly => Path.Combine(files.FullName, "copies", "copies.dll");
+    private string CopiesSymbols => Path.Combine(files.FullName, "copies", "copies.pdb");
 
     public void Dispose()
     {

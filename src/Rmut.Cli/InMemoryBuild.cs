@@ -41,7 +41,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     public async Task<string?> StartCompilerAsync(CancellationToken cancellation)
     {
         process = StartProcess();
-        var reply = await AskAsync(process, project, cancellation);
+        var reply = await AskAsync<Reply>(process, JsonSerializer.Serialize(project), cancellation);
         return reply.Status == CompileStatus.Emitted ? null : reply.Detail;
     }
 
@@ -144,13 +144,36 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     /// <summary>Compiles the project with other content in one source file, and writes the assembly and its symbols.</summary>
     public async Task<Reply> CompileAsync(string source, string content, string newAssembly, string newSymbols, CancellationToken cancellation)
     {
-        if (!refusedSources.TryGetValue(source, out var refusal))
-            refusedSources[source] = refusal = CheckSource(source, original.Map(source));
-        if (refusal is not null)
+        if (CheckSource(source) is { } refusal)
             return new Reply(CompileStatus.Unsupported, refusal);
 
-        return await AskAsync(process ?? throw new IOException("The compiler process does not run."),
-            new CompileRequest(source, content, newAssembly, newSymbols), cancellation);
+        return await AskAsync<Reply>(process ?? throw new IOException("The compiler process does not run."),
+            JsonSerializer.Serialize(new CompileRequest(source, content, newAssembly, newSymbols)), cancellation);
+    }
+
+    /// <summary>Compiles one assembly with a copy of each method that a mutant changes.</summary>
+    public async Task<CopiesReply> CompileCopiesAsync(IReadOnlyList<MutantSource> mutants, string selector, string newAssembly,
+        string newSymbols, CancellationToken cancellation)
+    {
+        if (packages.Length != 0)
+            return new CopiesReply("The build also packs the assembly.", []);
+        var refused = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var mutant in mutants)
+        {
+            if (CheckSource(mutant.Source) is { } refusal)
+                refused.Add(mutant.Id, refusal);
+        }
+        var request = new CopiesRequest([.. mutants.Where(mutant => !refused.ContainsKey(mutant.Id))], selector, newAssembly, newSymbols);
+        var reply = await AskAsync<CopiesReply>(process ?? throw new IOException("The compiler process does not run."),
+            CopiesRequest.Prefix + JsonSerializer.Serialize(request), cancellation);
+        return reply with { Refused = new(reply.Refused.Concat(refused), StringComparer.Ordinal) };
+    }
+
+    /// <summary>The file that belongs at a place in the build, or null when the place does not hold compiled output.</summary>
+    public string? OutputFor(string relative, string newAssembly, string newSymbols)
+    {
+        var path = Path.Combine(original.Root, relative);
+        return assemblies.Contains(path) ? newAssembly : symbolFiles.Contains(path) ? newSymbols : null;
     }
 
     /// <summary>Replaces every copy of the original output in the workspace.</summary>
@@ -170,6 +193,13 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         }
     }
 
+    private string? CheckSource(string source)
+    {
+        if (!refusedSources.TryGetValue(source, out var refusal))
+            refusedSources[source] = refusal = CheckSource(source, original.Map(source));
+        return refusal;
+    }
+
     private string? CheckSource(string source, string copy)
     {
         if (InMemoryBuildGuard.IsSharedSource(record, source))
@@ -179,16 +209,16 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         return copies.Length > 1 ? "The build holds a copy of this file." : null;
     }
 
-    private async Task<Reply> AskAsync(Process process, object request, CancellationToken cancellation)
+    private async Task<T> AskAsync<T>(Process process, string request, CancellationToken cancellation)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeout);
         try
         {
-            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(request).AsMemory(), deadline.Token);
+            await process.StandardInput.WriteLineAsync(request.AsMemory(), deadline.Token);
             await process.StandardInput.FlushAsync(deadline.Token);
             return await process.StandardOutput.ReadLineAsync(deadline.Token) is { } line &&
-                JsonSerializer.Deserialize<Reply>(line) is { } reply ? reply : throw new IOException("The compiler process ended.");
+                JsonSerializer.Deserialize<T>(line) is { } reply ? reply : throw new IOException("The compiler process ended.");
         }
         catch (JsonException ex)
         {

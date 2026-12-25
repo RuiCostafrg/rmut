@@ -50,6 +50,9 @@ internal sealed class WarmExecution : IAsyncDisposable
     private bool usable;
     private bool canRunFirst = true;
 
+    /// <summary>True when the project cannot use the warm process at all, which some projects show only after a while.</summary>
+    public bool Unsupported => host.Unsupported is not null;
+
     private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log)
     {
         this.expectedTests = expectedTests;

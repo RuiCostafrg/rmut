@@ -16,11 +16,13 @@ internal static class Server
             ? new Reply(CompileStatus.Unsupported, reason) : new Reply(CompileStatus.Emitted)));
         while (compiler is not null && Console.ReadLine() is { } line)
         {
-            var request = JsonSerializer.Deserialize<CompileRequest>(line)!;
-            Send(Guarded(() => compiler.Compile(request)));
+            if (line.StartsWith(CopiesRequest.Prefix, StringComparison.Ordinal))
+                Send(compiler.CompileCopies(JsonSerializer.Deserialize<CopiesRequest>(line.AsSpan(CopiesRequest.Prefix.Length))!));
+            else
+                Send(Guarded(() => compiler.Compile(JsonSerializer.Deserialize<CompileRequest>(line)!)));
         }
 
-        void Send(Reply reply)
+        void Send<T>(T reply)
         {
             replies.WriteLine(JsonSerializer.Serialize(reply));
             replies.Flush();

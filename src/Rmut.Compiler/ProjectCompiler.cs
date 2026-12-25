@@ -26,6 +26,18 @@ internal sealed class ProjectCompiler
 
     private const string FailedAnalyzer = "AD0001";
 
+    // These are errors in every .NET project. A copy cannot hide one of them:
+    // - NU1605 is about packages.
+    // - SYSLIB0011 and CA2252 are about the obsolete or preview APIs that a body uses. A copy uses the same ones, and the
+    //   method around it has no attribute that would allow them.
+    // - CA1856 is about an attribute of a parameter, and a method with such an attribute gets no copy.
+    // - The others are about the declarations of marshalling types and interfaces, which mutants with a copy do not change.
+    // The analyzers also check the assembly with the copies, so a copy that one of them rejects is left out.
+    private static readonly HashSet<string> HarmlessWithCopies = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "NU1605", "SYSLIB0011", "CA1856", "CA2252", "SYSLIB1055", "SYSLIB1056", "SYSLIB1057", "SYSLIB1058", "SYSLIB1060", "SYSLIB1061", "SYSLIB1090"
+    };
+
     private readonly CSharpCommandLineArguments arguments;
     private readonly CSharpCompilation original;
     private readonly Dictionary<string, SyntaxTree> trees;
@@ -33,14 +45,16 @@ internal sealed class ProjectCompiler
     private readonly EmitOptions emitOptions;
     private readonly AnalyzerOptions analyzerOptions;
     private readonly ImmutableArray<DiagnosticAnalyzer> analyzers;
+    private readonly string? noCopies;
     private GeneratorDriver? generators;
     private Files expected = new([], [], [], []);
 
     private sealed record Files(byte[] Assembly, byte[] Symbols, byte[] Reference, byte[] Documentation);
 
     private ProjectCompiler(CSharpCommandLineArguments arguments, CSharpCompilation original, HashSet<string> frameworkAssemblies,
-        AnalyzerOptions analyzerOptions, ImmutableArray<DiagnosticAnalyzer> analyzers, GeneratorDriver? generators)
+        AnalyzerOptions analyzerOptions, ImmutableArray<DiagnosticAnalyzer> analyzers, GeneratorDriver? generators, string? noCopies)
     {
+        this.noCopies = noCopies;
         this.arguments = arguments;
         this.original = original;
         this.frameworkAssemblies = frameworkAssemblies;
@@ -100,7 +114,7 @@ internal sealed class ProjectCompiler
 
         var additional = arguments.AdditionalFiles.Select(file => (AdditionalText)new AdditionalFile(file.Path,
             Read(arguments, file.Path))).ToImmutableArray();
-        var problem = SelectAnalyzers(arguments, configFiles, packs, directory, out var analyzers, out var generators);
+        var problem = SelectAnalyzers(arguments, configFiles, packs, directory, out var analyzers, out var generators, out var noCopies);
         if (problem is not null)
             return problem;
 
@@ -110,7 +124,7 @@ internal sealed class ProjectCompiler
             .Select(reference => Path.GetFileNameWithoutExtension(reference.FilePath!))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidate = new ProjectCompiler(arguments, original, framework, new AnalyzerOptions(additional, configFiles),
-            analyzers, driver);
+            analyzers, driver, noCopies);
         problem = candidate.VerifyOriginal();
         if (problem is null)
             compiler = candidate;
@@ -120,7 +134,7 @@ internal sealed class ProjectCompiler
     /// <summary>Compiles the unchanged project and compares every file with the one that MSBuild left.</summary>
     private string? VerifyOriginal()
     {
-        var reply = Emit(original, out var files);
+        var reply = Emit(original, out var files, out _);
         if (files is null)
             return $"The original project does not compile in memory. {reply.Detail}";
         foreach (var (name, path, content) in new[]
@@ -145,7 +159,7 @@ internal sealed class ProjectCompiler
         if (arguments.AdditionalFiles.Any(file => file.Path == request.Source))
             return new Reply(CompileStatus.Unsupported, "Analyzers also read this file.");
 
-        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source, request.Content)), out var files);
+        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source, request.Content)), out var files, out _);
         if (files is null)
             return reply;
         // Other projects compile against the reference assembly. It holds everything that they can copy into their own
@@ -163,9 +177,82 @@ internal sealed class ProjectCompiler
         return reply;
     }
 
-    private Reply Emit(Compilation compilation, out Files? files)
+    /// <summary>Compiles many mutants into one assembly, each as a copy of the method that it changes.</summary>
+    public CopiesReply CompileCopies(CopiesRequest request)
+    {
+        CopiesReply None(string reason) => new(reason, []);
+        if (noCopies is not null)
+            return None(noCopies);
+        try
+        {
+            var copies = new MethodCopies(original, trees, request.Selector);
+            foreach (var mutant in request.Mutants)
+            {
+                if (arguments.AdditionalFiles.Any(file => file.Path == mutant.Source))
+                    copies.Refused[mutant.Id] = "Analyzers also read this file.";
+                else
+                    copies.Add(mutant.Id, mutant.Source, ReadTree(arguments, mutant.Source, mutant.Content));
+            }
+            var checkedLibraries = false;
+            // The compiler reports some errors only when there are no others. Each round leaves out the copies that caused one.
+            for (var round = 0; round < 8 && copies.Count != 0; round++)
+            {
+                var compilation = copies.Build();
+                var reply = Emit(compilation, out var files, out var errors);
+                if (files is null)
+                {
+                    if (errors.Length == 0)
+                        return None(reply.Detail!);
+                    if (copies.Drop(errors) is { } other)
+                        return None($"The project does not compile with copies. {other}");
+                    continue;
+                }
+                var changed = copies.DropThoseThatSeeTheirName(compilation);
+                if (!checkedLibraries)
+                {
+                    checkedLibraries = true;
+                    changed |= DropThoseThatNeedALibrary(copies);
+                }
+                if (changed)
+                    continue;
+                if (!UsedLibraries(files.Assembly).SetEquals(UsedLibraries(expected.Assembly)))
+                    return None("The copies change which libraries the assembly uses.");
+                File.WriteAllBytes(request.Assembly, files.Assembly);
+                File.WriteAllBytes(request.Symbols, files.Symbols);
+                return new CopiesReply(null, copies.Refused);
+            }
+            return None(copies.Count == 0 ? "No mutant can have a copy." : "The copies do not compile together.");
+        }
+        catch (Exception ex)
+        {
+            return None($"{ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
+    /// MSBuild copies only the libraries that the assembly uses. A mutant could remove the last use of one, and a method
+    /// copy would hide that. Drops the mutants of each member without which the assembly uses fewer libraries.
+    /// </summary>
+    private bool DropThoseThatNeedALibrary(MethodCopies copies)
+    {
+        var used = UsedLibraries(expected.Assembly);
+        bool Same(CSharpCompilation compilation) => Emit(compilation, out var files, out _).Status == CompileStatus.Emitted &&
+            UsedLibraries(files!.Assembly).SetEquals(used);
+        if (used.Count == 0 || Same(copies.WithoutBodies()))
+            return false;
+        var dropped = false;
+        foreach (var (path, member) in copies.MutatedMembers.Where(member => !Same(copies.WithoutBodies(member.Path, member.Member))))
+        {
+            copies.DropMember(path, member, "The method may hold the only use of a library.");
+            dropped = true;
+        }
+        return dropped;
+    }
+
+    private Reply Emit(Compilation compilation, out Files? files, out Diagnostic[] errors)
     {
         files = null;
+        errors = [];
         EmbeddedText[] generated = [];
         if (generators is not null)
         {
@@ -187,7 +274,7 @@ internal sealed class ProjectCompiler
             manifestContents: null, iconInIcoFormat: null);
         var emitted = compilation.Emit(assembly, symbols, arguments.DocumentationPath is null ? null : documentation,
             version, options: emitOptions, embeddedTexts: generated, metadataPEStream: reference);
-        var errors = emitted.Diagnostics.Where(Stops).ToArray();
+        errors = [.. emitted.Diagnostics.Where(Stops)];
         if (!emitted.Success || errors.Length != 0)
         {
             // Project settings decide whether a warning stops the build, so a normal build has to confirm those.
@@ -204,7 +291,8 @@ internal sealed class ProjectCompiler
             var found = analysis.GetAnalyzerDiagnosticsAsync().GetAwaiter().GetResult();
             if (failure is not null)
                 return new Reply(CompileStatus.Unsupported, $"A code analyzer failed: {failure.Message}");
-            if (found.FirstOrDefault(Stops) is { } finding)
+            errors = [.. found.Where(Stops)];
+            if (errors.FirstOrDefault() is { } finding)
                 return new Reply(CompileStatus.Unsupported, $"A code analyzer reported an error: {finding}");
         }
 
@@ -219,8 +307,9 @@ internal sealed class ProjectCompiler
     /// Finds the analyzers that can stop a build. The others only print warnings, which do not change an outcome.
     /// </summary>
     private static string? SelectAnalyzers(CSharpCommandLineArguments arguments, ConfigFiles config, string packs, string directory,
-        out ImmutableArray<DiagnosticAnalyzer> analyzers, out ISourceGenerator[] generators)
+        out ImmutableArray<DiagnosticAnalyzer> analyzers, out ISourceGenerator[] generators, out string? noCopies)
     {
+        noCopies = null;
         analyzers = [];
         generators = [];
         var warningsStop = arguments.CompilationOptions.GeneralDiagnosticOption == ReportDiagnostic.Error;
@@ -262,6 +351,14 @@ internal sealed class ProjectCompiler
                 return $"The code analyzer {library} could not be loaded: {failure}";
         }
         analyzers = selected.ToImmutable();
+        // The compiler and most analyzers report something else when the code of a method is in a method of another name.
+        if (raised is null || warningsStop || raised.Concat(options.Where(option => StopsBuild(option.Value)).Select(option => option.Key))
+                .Any(rule => !HarmlessWithCopies.Contains(rule)))
+            noCopies = "The project treats a warning as an error.";
+        else if (selected.SelectMany(analyzer => analyzer.SupportedDiagnostics).Where(CanStop).Select(rule => rule.Id).Distinct()
+                .Where(rule => !HarmlessWithCopies.Contains(rule)).Order().ToArray() is
+                { Length: > 0 } rules)
+            noCopies = $"These analyzer rules can stop the build: {string.Join(", ", rules)}.";
         generators = [.. found];
         return null;
     }

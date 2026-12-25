@@ -185,6 +185,38 @@ installed for the user, for properties that read a file and for build steps defi
 extra MSBuild logger does either. The option needs the .NET 10 SDK or later, and cannot be combined with switched execution or the outcome
 cache.
 
+### Many mutants in one assembly
+
+`--mutant-build method-copies` goes one step further than `in-memory`. It is off by default, and it needs
+`--test-host warm`. Rmut compiles the project once with a copy of each method for every mutant in it. An environment
+variable selects the mutant, so most mutants need no compile of their own.
+
+**The assembly that the tests run is then not the one that a normal build makes.** With `in-memory`, the original
+assembly is byte for byte the normal one. With method copies, tests can see these differences:
+
+- extra private methods such as `Add__rmut12`, an extra internal class `RmutSwitch`, and other names for the types that the
+  compiler makes for lambdas
+- another method name, and one more call, in the stack trace of a mutant. The line numbers stay the same.
+- an environment variable whose name starts with `RMUT_MUTANT_`
+- the original source file on disk, also while a mutant runs
+- another size and speed of each mutated method
+
+Rmut guards against these differences:
+
+- The assembly with no mutant selected must pass the full suite, with as many tests as the original, before any mutant
+  counts. If it does not, every mutant gets its own compile, as with `in-memory`.
+- Only ordinary methods, operators, conversions and instance constructors of classes and structs get copies. Every other
+  mutant gets its own compile, and the log gives the reason. Examples are properties, field initializers, async methods, iterators, static
+  constructors, methods with an attribute other than `MethodImpl`, methods that contain `#if`, and methods that read the stack or ask for the name of their
+  caller. A method elsewhere that reads the stack when a copy calls it is not noticed.
+- A copy that does not compile is left out, and the mutant's own compile decides whether it is a build failure.
+- A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra call can
+  use up the stack earlier.
+- A project that treats warnings as errors, or that has an active analyzer rule that can stop the build, gets no copies. The
+  few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with the copies against them.
+
+Tests compare method copies with normal builds. The [proof](verification/README.md) does not cover them.
+
 ## Verify a local package
 
 Run these commands from the repository root with the .NET 10 SDK, Cargo, a C compiler, Bash, and jq.
