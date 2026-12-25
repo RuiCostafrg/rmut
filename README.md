@@ -85,11 +85,11 @@ and only when one file is mutated, the test class named after that file runs fir
 the full suite decides, so this order only saves time. With xUnit v2, Rmut looks for these first
 tests only in their own classes, because listing every test takes longer than running a few. They
 must first pass that way without a mutant. A project with its own xUnit test framework, or with
-an `xunit.runner.json` setting that Rmut does not know, lists every test. After every 50
-kills, and after the last mutant, Rmut runs the unchanged tests once more in that process. If they
-do not pass, it starts over without the warm host. If the process ended before such a check, Rmut
-runs the mutants that were killed since the last one again. State that .NET itself keeps, and files outside the workspace copy, can still pass from
-one mutant to the next. See
+an `xunit.runner.json` setting that Rmut does not know, lists every test. After every 50 kills, and
+after the last mutant, Rmut runs the unchanged tests once more in that process. If they do not
+pass, it starts over without the warm host. If the process ends before such a check, the mutants
+killed since the last check run again. State that .NET itself keeps, and files outside the
+workspace copy, can still pass from one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
 name still works.
 
