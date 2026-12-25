@@ -68,6 +68,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private readonly bool useWarmHost;
+    private readonly int killsPerControl;
     private int executedTests;
     private WarmExecution? warm;
     private readonly bool splitBuild;
@@ -116,6 +117,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (extraBaselineThread)
             execution += ":extra-baseline-thread";
         useWarmHost = options.WarmTestHost;
+        killsPerControl = options.KillsPerControl;
         if (useWarmHost)
             execution += ":warm";
         mutateFile = options.MutateFile is { } file ? Path.GetFullPath(file) : null;
@@ -906,7 +908,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return;
         }
         warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
-            log, cancellation, source);
+            log, cancellation, source, killsPerControl);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -1133,7 +1135,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile);
+        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile, killsPerControl);
         return warm is not null;
     }
 
