@@ -19,7 +19,7 @@ internal static partial class InMemoryBuildGuard
         "CheckForUnsupportedWinMDReferences", "CheckIfPackageReferenceShouldBeFrameworkReference",
         "CombineTargetFrameworkInfoProperties", "CombineXmlElements", "ConvertToAbsolutePath", "Copy",
         "CopyRefAssembly", "CreateAppHost", "CreateCSharpManifestResourceName", "Csc", "Delete", "FindAppConfigFile",
-        "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
+        "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateResource", "GenerateMSBuildEditorConfig",
         "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask",
         "GetFrameworkPath", "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask",
         "GetProjectReferencesFromAssetsFileTask", "GetProjectTargetFrameworksTask",

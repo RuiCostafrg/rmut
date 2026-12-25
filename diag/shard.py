@@ -25,6 +25,7 @@ if shard == "copies":
     text = (out / "copies.log").read_text()
     reasons = {}
     for reason in re.findall(r"^No method copy for \w+\. ([^.:\n]*)", text, re.M): reasons[reason] = reasons.get(reason, 0) + 1
+    if not re.search(r"^Method copies ready", text, re.M): sys.exit("No method copies were made, so this run compares nothing.")
     print("copies used", len(re.findall(r"^Method copy \w{64}$", text, re.M)), "not used", len(re.findall("^Method copy not used", text, re.M)), reasons)
 else:
     share, shares = map(int, shard.split("of"))

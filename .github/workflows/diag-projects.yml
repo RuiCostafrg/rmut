@@ -11,8 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        project: [noda]
-        shard: [copies, 0of7, 1of7, 2of7, 3of7, 4of7, 5of7, 6of7]
+        project: [fluent, noda]
+        shard: [copies]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -59,7 +59,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        filter: [MembersThatACopyWouldChange]
+        filter: [MembersThatACopyWouldChange, MethodCopiesMatchNormalBuilds, ThePackageOfTheBuild, ProjectsWhereCopies, ATestThatNeverEnds, WarmHostRunsMutantsBuiltInMemory]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
