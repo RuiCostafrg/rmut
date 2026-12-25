@@ -171,7 +171,8 @@ public sealed partial class MutationRunnerTests
         [
             "The constructor is static.", "The change is not inside a method.", "The method is async.", "The method is an iterator.",
             "The method has an attribute that the copy would lack.", "The method uses StackTrace.", "The method uses GetCurrentMethod.",
-            "The method calls one that asks for the name, file or line of its caller.", null, "The method contains a directive such as #if.", null
+            "The method calls one that asks for the name, file or line of its caller.",
+            "The method has an attribute that the copy would lack.", "The method contains a directive such as #if.", null
         ];
         // The string that a mutant of "+" changes is covered by the same reasons.
         foreach (var (line, reason) in new[] { 6, 7, 8, 9, 10, 12, 13, 14, 15, 19, 22 }.Zip(reasons))
