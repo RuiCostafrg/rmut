@@ -32,7 +32,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         SyntaxKind.NewKeyword, SyntaxKind.ReadOnlyKeyword
     ];
 
-    private sealed record Mutant(string Id, int Number, string Path, int Member, BaseMethodDeclarationSyntax Changed);
+    private sealed record Mutant(string Id, int Number, string Path, int Member, BlockSyntax Body);
 
     private readonly Dictionary<int, Mutant> mutants = [];
     private readonly Dictionary<string, MemberDeclarationSyntax[]> members = new(StringComparer.Ordinal);
@@ -74,7 +74,9 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             return reason;
 
         var number = mutants.Count + Refused.Count + 1;
-        mutants.Add(number, new Mutant(id, number, path, at, now));
+        // Capture the line while the method still belongs to the changed tree. The new block
+        // has no parent, so keeping it does not keep the entire file alive for each mutant.
+        mutants.Add(number, new Mutant(id, number, path, at, Body(now)));
         return null;
     }
 
@@ -214,7 +216,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             foreach (var version in versions)
             {
                 body = IfStatement(ParseExpression($"global::{Switch}.Active == {version.Number}"),
-                    Body(version.Changed).WithAdditionalAnnotations(new SyntaxAnnotation(Mark, $"{version.Number}")),
+                    version.Body.WithAdditionalAnnotations(new SyntaxAnnotation(Mark, $"{version.Number}")),
                     ElseClause(Token(SyntaxKind.ElseKeyword).WithTrailingTrivia(Space), body));
             }
             yield return constructor.WithExpressionBody(null).WithSemicolonToken(default).WithBody(Block(body)).WithAdditionalAnnotations(member);
@@ -252,7 +254,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             .WithTypeParameterList(ordinary?.TypeParameterList)
             .WithParameterList(method.ParameterList.WithParameters(SeparatedList(parameters, method.ParameterList.Parameters.GetSeparators())))
             .WithConstraintClauses(ordinary?.ConstraintClauses ?? default)
-            .WithBody(Body(version.Changed))
+            .WithBody(version.Body)
             .WithAdditionalAnnotations(new SyntaxAnnotation(Mark, $"{version.Number}"));
     }
 
