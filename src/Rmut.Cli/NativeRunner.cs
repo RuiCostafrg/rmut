@@ -35,10 +35,26 @@ internal static class NativeRunner
     private sealed record Prepare(InstrumentedFile[] Files) : Request;
     private sealed record EvaluateSwitchedBatch(string[] Ids) : Request;
     private sealed record EvaluateSwitched(string Id) : Request;
-    private sealed record Announce(string Id, int Index, string MutatedSource) : Request;
-    private sealed record Evaluate(string Id, int Index, string MutatedSource) : Request;
+    private sealed record Announce(string Id, [property: JsonRequired] int Index, SourceEdit Edit) : Request;
+    private sealed record Evaluate(string Id, [property: JsonRequired] int Index, SourceEdit Edit) : Request;
     private sealed record Log(string Text) : Request;
     private sealed record Finish(RunReport Report) : Request;
+
+    internal sealed record SourceEdit(
+        [property: JsonRequired] int Offset, [property: JsonRequired] int Length, string Replacement)
+    {
+        public string Apply(string source)
+        {
+            if (Replacement is null || (uint)Offset > (uint)source.Length ||
+                (uint)Length > (uint)(source.Length - Offset) ||
+                SplitsPair(Offset) || SplitsPair(Offset + Length))
+                throw new IOException("Invalid source edit from the Rust engine.");
+
+            return string.Concat(source.AsSpan(0, Offset), Replacement, source.AsSpan(Offset + Length));
+
+            bool SplitsPair(int position) => position < source.Length && char.IsLowSurrogate(source[position]);
+        }
+    }
 
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
@@ -139,7 +155,7 @@ internal static class NativeRunner
         try
         {
             // Each line is one request. Only requests that invoke the SDK receive a reply.
-            var sourceCount = 0;
+            IReadOnlyList<SourceFile> originals = [];
             while (await engine.StandardOutput.ReadLineAsync(cancellation) is { } line)
             {
                 var request = JsonSerializer.Deserialize<Request>(line, Protocol);
@@ -156,7 +172,7 @@ internal static class NativeRunner
                         var sources = await session.DiscoverAsync(cancellation);
                         if (session.UsedCapturedDiscovery)
                             log("Captured source discovery used.");
-                        sourceCount = sources.Paths.Count;
+                        originals = sources.Paths;
                         await ReplyAsync(sources);
                         break;
                     case ReuseSwitched reuse when reuse.Ids is { Length: > 0 } &&
@@ -166,7 +182,7 @@ internal static class NativeRunner
                         await ReplyAsync(outcomes);
                         break;
                     case Prepare preparation when preparation.Files is { Length: > 0 } &&
-                        preparation.Files.All(file => file is not null && (uint)file.Index < (uint)sourceCount &&
+                        preparation.Files.All(file => file is not null && (uint)file.Index < (uint)originals.Count &&
                             file.Content is not null):
                         var ready = await session.PrepareSwitchedAsync(preparation.Files, cancellation);
                         if (session.UsedCompilerReplay)
@@ -192,12 +208,14 @@ internal static class NativeRunner
                         break;
                     // Mutants that will probably be evaluated, so that they can be compiled together.
                     case Announce mutant when mutant.Id is { Length: 64 } &&
-                        (uint)mutant.Index < (uint)sourceCount && mutant.MutatedSource is not null:
-                        await session.AnnounceMutantAsync(mutant.Id, mutant.Index, mutant.MutatedSource, cancellation);
+                        (uint)mutant.Index < (uint)originals.Count && mutant.Edit is not null:
+                        await session.AnnounceMutantAsync(mutant.Id, mutant.Index,
+                            mutant.Edit.Apply(originals[mutant.Index].Content), cancellation);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
-                        (uint)evaluation.Index < (uint)sourceCount &&
-                        evaluation.MutatedSource is not null:
+                        (uint)evaluation.Index < (uint)originals.Count &&
+                        evaluation.Edit is not null:
+                        var mutatedSource = evaluation.Edit.Apply(originals[evaluation.Index].Content);
                         var key = evaluation.Id;
                         if (session.TryReuse(key, out var reused))
                         {
@@ -207,7 +225,7 @@ internal static class NativeRunner
                             break;
                         }
                         var result = await session.EvaluateMutantAsync(evaluation.Id,
-                            evaluation.Index, evaluation.MutatedSource, cancellation);
+                            evaluation.Index, mutatedSource, cancellation);
                         session.Remember(key, result);
                         await ReplyAsync(result);
                         break;
