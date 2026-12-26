@@ -31,10 +31,10 @@ internal sealed class RunRecord(string directory, string manifest, string config
     }
 
     /// <summary>
-    /// Returns the source files that changed since the last complete run, or null when every file has to be tested.
+    /// Returns changed source paths in ordinal order for binary search, or null when every file has to be tested.
     /// </summary>
     /// <param name="onlyProduction">Whether the production project is the only one that compiles this source file.</param>
-    public async Task<IReadOnlyList<string>?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
+    public async Task<string[]?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
         IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {
         try
@@ -68,7 +68,7 @@ internal sealed class RunRecord(string directory, string manifest, string config
             return TestAll(ex.Message);
         }
 
-        IReadOnlyList<string>? TestAll(string reason)
+        string[]? TestAll(string reason)
         {
             log?.Invoke($"Testing every file: {reason.TrimEnd('.')}.");
             return null;
