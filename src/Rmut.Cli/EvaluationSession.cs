@@ -327,10 +327,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (Trial.Has("compare") && runRecord.Guess(inputSnapshot!, cancellation) is { } guess)
             {
                 changedSources = guess;
-                comparing = Task.Run(() => runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation), cancellation);
+                comparing = Task.Run(() => runRecord.FindBeforeBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation), cancellation);
             }
             else
-                changedSources = await runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation);
+                changedSources = await runRecord.FindBeforeBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation);
             log?.Invoke(FormattableString.Invariant($"Trial, compared: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
             if (changedSources is not null)
             {
@@ -1064,6 +1064,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(timeout);
         await host.StartAsync(cancellation, deadline.Token);
+        // The first run compiles most of the code that every later one uses. Its result does not count.
+        if (Trial.Has("warmup") && host.Unsupported is null)
+            await host.RunAsync(new Dictionary<string, string>(), cancellation: cancellation);
         log?.Invoke("Trial, the warm process waits.");
         return host;
     }

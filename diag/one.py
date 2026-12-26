@@ -19,8 +19,9 @@ FILE = "src/SmartEnum/ThrowHelper.cs"
 COPIES = ["--discovery", "stryker", "--mutant-build", "method-copies", "--test-host", "warm"]
 RECORD = [*COPIES, "--since-last-run", str(kept), "--cache-inputs", str(out / "inputs.json")]
 # The options are in a file, because a variable would change the environment that the record compares.
-VARIANTS = {"one after another": "", "compare+host": "compare host", "compare+host+baseline": "compare host baseline",
-            "all, analyzers on": "compare host baseline analyzers"}
+VARIANTS = {"one after another": "", "compare+baseline": "compare host baseline",
+            "compare+host+warmup": "compare host warmup", "all": "compare host warmup baseline",
+            "all, analyzers on": "compare host warmup baseline analyzers"}
 OPTIONS = Path(tempfile.gettempdir()) / "rmut-trial-options"
 TRACE = out / "trace.txt"
 run.ENV["RMUT_TRIAL_TRACE"] = str(TRACE)
@@ -48,7 +49,7 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
     r["phases"] = {k: float(v) for k, v in re.findall(r"^(Trial, [\w ]+|In-memory build ready|Method copies ready.*?|In-memory build compiled.*?|Original baseline test): ([0-9.]+) s$", log, re.M)}
     r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in report["mutants"] if m["outcome"] != "ignored")
     if "seed" not in directory.name:
-        if "Trial, build failures reused: True" not in log or "Repeating it alone" in log: sys.exit(f"Not as planned\n{log[:4000]}")
+        if "Trial, build failures reused: True" not in log or "Repeating it alone" in log: raise ValueError(f"Not as planned\n{log[:2500]}")
         r["records"] = rmut_records(report, work)
         partial = report.get("partial") or sys.exit(f"Not a partial run\n{log[-4000:]}")
         if partial["changedFiles"] != [FILE]: sys.exit(str(partial))
@@ -104,7 +105,12 @@ for i in range(REPEAT + 1):
             r = stryker_run(name)
             if i: (others if name == "matched" else defaults).append(r)
             continue
-        r, log = once(name, out / f"{i}-{list(VARIANTS).index(name)}")
+        if name not in results: continue
+        try: r, log = once(name, out / f"{i}-{list(VARIANTS).index(name)}")
+        except ValueError as error:
+            # The other variants still give numbers.
+            print("FAILED", name, "in round", i, error, flush=True); del results[name]
+            continue
         if i: results[name].append(r)
         if i == 0: print("LOG", name, *[l[:200] for l in log.splitlines() if not re.match(r"^(Warm|Method copy|Mutant)", l)][:45], sep="\n    ", flush=True)
 for name, rows in results.items():
@@ -112,7 +118,7 @@ for name, rows in results.items():
     print(f"RMUT {name:36} {med(rows, 'elapsed_seconds'):6.2f} s (max {max(r['elapsed_seconds'] for r in rows):.2f})", *([] if QUICK else [f"cpu {med(rows, 'cpu_seconds'):6.2f}, peak {med(rows, 'peak_memory_bytes') / MB:4.0f} MB (max {max(r['peak_memory_bytes'] for r in rows) / MB:.0f})"]), counts, "same each time", all(r["outcomes"] == rows[0]["outcomes"] for r in rows), flush=True)
 for name, rows in results.items(): print("PHASES", name, {k: round(statistics.median(r["phases"].get(k, 0) for r in rows), 2) for k in rows[0]["phases"]})
 print("SAME OUTCOMES in all variants:", len({str(rows[0]["outcomes"]) for rows in results.values()}) == 1)
-for i, name in enumerate(VARIANTS):
+for i, name in enumerate(results):
     directory = out / f"p-{i}"
     once(name, directory, profile=True)
     print("TRACE", name, (directory / "tool-trace.log").read_text(), sep="\n")
@@ -140,3 +146,4 @@ for name, mine in results.items():
     tested = lambda rows: {k: v["outcome"] for k, v in rows.items() if k[0] == FILE and v["outcome"] in ("killed", "survived")}
     print("PARITY", name, f"build failures {len(failures(own))} and {len(failures(theirs))} of Stryker, same mutants", failures(own) == failures(theirs), "only Rmut", sorted(failures(own) - failures(theirs)),
           "only Stryker", [(k, own.get(k, {}).get("outcome")) for k in sorted(failures(theirs) - failures(own))], "| edited file same", tested(own) == tested(theirs), len(tested(own)))
+if len(results) < len(VARIANTS): sys.exit("A variant failed.")
