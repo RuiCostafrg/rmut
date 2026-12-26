@@ -7,7 +7,8 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 internal sealed record ProjectArtifactOptions(string Directory, string InputsPath);
 
 /// <param name="Configuration">The options that the user gave. A run can start over with others.</param>
-internal sealed record RunRecordOptions(string Directory, string InputsPath, string? Configuration = null);
+/// <param name="ReuseBuild">Whether to keep the original build too, and to start from the one of the last run.</param>
+internal sealed record RunRecordOptions(string Directory, string InputsPath, string? Configuration = null, bool ReuseBuild = false);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
@@ -31,7 +32,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run" or "--last-build" or "--original-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -72,10 +73,6 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         if (projectCompiler is not ("standalone" or "private-server") || (projectCompiler == "private-server" && !reuse))
             return false;
 
-        var originalBuild = paths.GetValueOrDefault("--switched-original-build", "normal");
-        if (originalBuild is not ("normal" or "without-analyzers") || (originalBuild == "without-analyzers" && !reuse))
-            return false;
-
         // The artifacts are valid only when nothing except this one file changed.
         if (artifacts is not null && (!reuse || !paths.ContainsKey("--mutate-file")))
             return false;
@@ -84,6 +81,18 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var mutantBuild = paths.GetValueOrDefault("--mutant-build", "msbuild");
         var inMemory = mutantBuild is "in-memory" or "method-copies";
         if ((mutantBuild != "msbuild" && !inMemory) || (inMemory && (execution != "fresh" || cache is not null)))
+            return false;
+
+        // The second is the older name.
+        if (paths.ContainsKey("--original-build") && paths.ContainsKey("--switched-original-build"))
+            return false;
+        var originalBuild = paths.GetValueOrDefault("--original-build") ?? paths.GetValueOrDefault("--switched-original-build", "normal");
+        if (originalBuild is not ("normal" or "without-analyzers") || (originalBuild == "without-analyzers" && !reuse && !inMemory))
+            return false;
+
+        // Only these mutant builds keep a copy of the original build.
+        var lastBuild = paths.GetValueOrDefault("--last-build", "ignore");
+        if (lastBuild is not ("ignore" or "reuse") || (lastBuild == "reuse" && (record is null || !inMemory)))
             return false;
 
         var compiler = paths.GetValueOrDefault("--switched-compiler", "standalone");
@@ -155,7 +164,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             projectBuild == "reuse-baseline", projectCompiler == "private-server", originalBuild == "without-analyzers",
             artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!),
             inMemory, mutantBuild == "method-copies",
-            RunRecord: record is null ? null : new RunRecordOptions(record, inputs!));
+            RunRecord: record is null ? null : new RunRecordOptions(record, inputs!, ReuseBuild: lastBuild == "reuse"));
         return true;
     }
 }

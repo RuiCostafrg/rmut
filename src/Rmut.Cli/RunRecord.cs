@@ -7,27 +7,84 @@ namespace Rmut.Cli;
 /// <summary>What a partial run tested.</summary>
 internal sealed record PartialRun(IReadOnlyList<string> ChangedFiles, int UntestedMutants);
 
+/// <summary>The original build of the last run.</summary>
+/// <param name="Root">The directory with the sources and everything that the build wrote.</param>
+/// <param name="Sources">The source files that only the mutated project compiles, relative to the root.</param>
+internal sealed record LastBuild(string Root, string[] Sources, BuildRecord Record);
+
 /// <summary>
 /// The inputs of the last complete run, so that the next one can test only the source files that changed since then.
+/// It can also keep the build of that run.
 /// </summary>
-internal sealed class RunRecord(string directory, string manifest, string configuration, string? report, Action<string>? log)
+internal sealed class RunRecord : IDisposable
 {
     /// <param name="Report">The JSON report that the run wrote after it read its inputs, relative to the workspace.</param>
-    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report);
+    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null);
+
+    /// <param name="Content">The hash of every file of the build.</param>
+    private sealed record KeptBuild(string Content, string[] Sources, BuildRecord Record);
     private static readonly JsonSerializerOptions Protocol = JsonSerializerOptions.Web;
 
-    private readonly string path = Path.Combine(directory, "run.json");
+    private readonly string directory;
+    private readonly string manifest;
+    private readonly string configuration;
+    private readonly string? report;
+    private readonly Action<string>? log;
+    private readonly string path;
+    private FileStream? lease;
     private Entry? current;
 
-    public static RunRecord Open(string directory, string manifest, string root, string configuration, string? report, Action<string>? log)
+    private string BuildPath => Path.Combine(directory, "build");
+
+    /// <summary>
+    /// Where the original projects are built, or null when builds are not kept. The path is always the same, because a
+    /// build contains it.
+    /// </summary>
+    public string? BuildRoot { get; private set; }
+
+    private RunRecord(string directory, string manifest, string configuration, string? report, Action<string>? log)
     {
-        directory = Path.GetFullPath(directory);
+        this.directory = directory;
+        this.manifest = manifest;
+        this.configuration = configuration;
+        this.report = report;
+        this.log = log;
+        path = Path.Combine(directory, "run.json");
+    }
+
+    public static RunRecord Open(string directory, string manifest, string root, string configuration, string? report, Action<string>? log,
+        bool keepBuild = false)
+    {
+        directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         if (Workspace.Contains(root, directory) || Workspace.Contains(directory, root))
             throw new IOException("The run record must be separate from the input workspace.");
         Directory.CreateDirectory(directory);
         var version = typeof(RunRecord).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        return new RunRecord(directory, Path.GetFullPath(manifest), $"{version}:{configuration}",
+        var record = new RunRecord(directory, Path.GetFullPath(manifest), $"{version}:{configuration}",
             report is null ? null : RelativePath(root, Path.GetFullPath(report)), log);
+        if (keepBuild)
+            record.ReserveBuildRoot();
+        return record;
+    }
+
+    private void ReserveBuildRoot()
+    {
+        var root = ProjectBuildArtifacts.BuildRootOf(directory);
+        try
+        {
+            lease = File.Open(Path.Combine(directory, ProjectBuildArtifacts.LockName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+            // Only a run that was stopped by force leaves this directory, because the lock is ours now.
+            if (new DirectoryInfo(root) is { Exists: true, LinkTarget: null })
+                Directory.Delete(root, recursive: true);
+            if (Path.Exists(root))
+                throw new IOException($"{root} is in the way.");
+            BuildRoot = root;
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            Dispose();
+            log?.Invoke($"The last build is not used and this one is not kept: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -37,53 +94,91 @@ internal sealed class RunRecord(string directory, string manifest, string config
     public async Task<IReadOnlyList<string>?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
         IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {
+        var (changed, refusal) = await CompareAsync(Read(), inputs, artifactsRoot, testProject, sources, onlyProduction, timeout, cancellation);
+        if (changed is null)
+            log?.Invoke($"Testing every file: {refusal}.");
+        return changed;
+    }
+
+    /// <summary>
+    /// Returns the build of the last run and the source files that changed since then, or null when the projects have
+    /// to be built from the start.
+    /// </summary>
+    /// <param name="testProject">The project in the inputs, because nothing is in the build directory yet.</param>
+    public async Task<(LastBuild Build, IReadOnlyList<string> Changed)?> FindLastBuildAsync(Workspace inputs, string testProject,
+        TimeSpan timeout, CancellationToken cancellation)
+    {
+        if (BuildRoot is null)
+            return null;
+        var previous = Read();
+        if (previous?.Build is not { Content: not null, Sources: { } sources, Record: { } record } kept)
+            return Refuse("there is no usable build of an earlier run");
         try
         {
-            if (inputs.SkippedLinks)
-                return TestAll("the workspace contains links");
-            string? refusal = null;
-            var environment = await ProjectBuildArtifacts.FingerprintInputsAsync("rmut-run-record-v1", configuration, manifest, "",
-                artifactsRoot, testProject, timeout, cancellation, reason => refusal = reason);
-            if (environment is null)
-                return TestAll(refusal!);
-            current = new Entry(environment, FingerprintFiles(inputs.Root, cancellation), report);
-
-            if (Read() is not { } previous)
-                return TestAll("there is no usable record of an earlier run");
-            if (previous.Environment != environment)
-                return TestAll("the options, the environment, the SDK, a package or an external input changed");
-
-            var changed = previous.Files.Keys.Union(current.Files.Keys)
-                .Where(file => file != previous.Report && previous.Files.GetValueOrDefault(file) != current.Files.GetValueOrDefault(file))
-                .Order(StringComparer.Ordinal).ToArray();
-            // Always case-sensitive, because the caller looks up these names. A project can name a file with other casing.
-            var compiled = sources.ToHashSet(StringComparer.Ordinal);
-            // A deleted source file can change the meaning of the others.
-            return changed.FirstOrDefault(file => !current.Files.ContainsKey(file) || !compiled.Contains(file) || !onlyProduction(file)) is { } other
-                ? TestAll($"{other} changed, and it is not a source file of only the mutated project")
-                : changed;
+            if (!Directory.Exists(BuildPath) || ProjectBuildArtifacts.FingerprintTree(BuildPath, cancellation) != kept.Content)
+                return Refuse("the kept build is missing or changed");
         }
         catch (Exception ex) when (Unavailable(ex))
         {
-            return TestAll(ex.Message);
+            return Refuse(ex.Message.TrimEnd('.'));
         }
+        var (changed, refusal) = await CompareAsync(previous, inputs, BuildPath, testProject, sources, _ => true, timeout, cancellation);
+        return changed is null ? Refuse(refusal!) : (new LastBuild(BuildPath, sources, record), changed);
 
-        IReadOnlyList<string>? TestAll(string reason)
+        (LastBuild, IReadOnlyList<string>)? Refuse(string reason)
         {
-            log?.Invoke($"Testing every file: {reason.TrimEnd('.')}.");
+            log?.Invoke($"Not reusing the last build: {reason}.");
             return null;
         }
     }
 
+    private async Task<(IReadOnlyList<string>? Changed, string? Refusal)> CompareAsync(Entry? previous, Workspace inputs, string artifactsRoot,
+        string testProject, IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
+    {
+        try
+        {
+            if (inputs.SkippedLinks)
+                return (null, "the workspace contains links");
+            string? refusal = null;
+            var environment = await ProjectBuildArtifacts.FingerprintInputsAsync("rmut-run-record-v1", configuration, manifest, "",
+                artifactsRoot, testProject, timeout, cancellation, reason => refusal = reason);
+            if (environment is null)
+                return (null, refusal);
+            var files = FingerprintFiles(inputs.Root, cancellation);
+            current = new Entry(environment, files, report);
+
+            if (previous is null)
+                return (null, "there is no usable record of an earlier run");
+            if (previous.Environment != environment)
+                return (null, "the options, the environment, the SDK, a package or an external input changed");
+
+            var changed = previous.Files.Keys.Union(files.Keys)
+                .Where(file => file != previous.Report && previous.Files.GetValueOrDefault(file) != files.GetValueOrDefault(file))
+                .Order(StringComparer.Ordinal).ToArray();
+            // Always case-sensitive, because the caller looks up these names. A project can name a file with other casing.
+            var compiled = sources.ToHashSet(StringComparer.Ordinal);
+            // A deleted source file can change the meaning of the others.
+            return changed.FirstOrDefault(file => !files.ContainsKey(file) || !compiled.Contains(file) || !onlyProduction(file)) is { } other
+                ? (null, $"{other} changed, and it is not a source file of only the mutated project")
+                : (changed, null);
+        }
+        catch (Exception ex) when (Unavailable(ex))
+        {
+            return (null, ex.Message.TrimEnd('.'));
+        }
+    }
+
     /// <summary>Keeps the inputs of this run. Does nothing when they could not be determined.</summary>
-    public void Save()
+    public void Save(LastBuild? build = null)
     {
         if (current is null)
             return;
         var temporary = Path.Combine(directory, $"run-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllText(temporary, JsonSerializer.Serialize(current, Protocol));
+            // If the run stops between these steps, the hash in the record does not match the build.
+            var entry = current with { Build = BuildRoot is null || build is null ? null : Keep(build) };
+            File.WriteAllText(temporary, JsonSerializer.Serialize(entry, Protocol));
             File.Move(temporary, path, overwrite: true);
         }
         catch (Exception ex) when (Unavailable(ex))
@@ -94,6 +189,19 @@ internal sealed class RunRecord(string directory, string manifest, string config
         {
             File.Delete(temporary);
         }
+    }
+
+    private KeptBuild Keep(LastBuild build)
+    {
+        var staging = BuildPath + "-new";
+        if (Directory.Exists(staging))
+            Directory.Delete(staging, recursive: true);
+        _ = new Workspace(build.Root, CancellationToken.None, includeBuildOutputs: true, destination: staging);
+        var content = ProjectBuildArtifacts.FingerprintTree(staging, CancellationToken.None);
+        if (Directory.Exists(BuildPath))
+            Directory.Delete(BuildPath, recursive: true);
+        Directory.Move(staging, BuildPath);
+        return new KeptBuild(content, build.Sources, build.Record);
     }
 
     private Entry? Read()
@@ -120,4 +228,10 @@ internal sealed class RunRecord(string directory, string manifest, string config
 
     private static bool Unavailable(Exception exception) => exception is IOException or UnauthorizedAccessException or
         JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or Win32Exception;
+
+    public void Dispose()
+    {
+        lease?.Dispose();
+        lease = null;
+    }
 }

@@ -68,6 +68,21 @@ Know this before you use it:
 - It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
   tests every file.
 
+### Reusing the last build
+
+Two more options make a run after an edit faster. Both are off by default, and they work with `--mutant-build in-memory`
+or `method-copies`.
+
+- `--last-build reuse` needs `--since-last-run`. Rmut also keeps the original build in that directory, and the next run
+  lets MSBuild compile only what the edit changed. It does so only if a partial run is possible and no file of the kept
+  build changed. In any other case it builds from the start and logs the reason. The kept build takes as much
+  disk space as the workspace with its `bin` and `obj` directories.
+- `--original-build without-analyzers` does not run code analyzers in the original build. Read
+  [what that means](#reusing-the-project-build) before you use it.
+
+Neither option needs the other. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
+again, so a floating package version stays the same until a full build.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used
@@ -145,14 +160,15 @@ short of threads can pass, so Rmut would miss that failure. Tests can also see t
 
 These options are for projects that must be built and tested through their project file.
 They work with `--execution switched` and without `--switched-test-assembly`. All are off by default.
+`--original-build` also works with `--mutant-build in-memory` or `method-copies`.
 
 - `--switched-project-build reuse-baseline` lets MSBuild build the instrumented source on top of the original
   build, so it compiles only what changed. Rmut checks that the tests use the new assembly. If they
   do not, it builds in a clean copy and logs the reason. `--test-host warm` works with this option too.
 - `--switched-project-compiler private-server` lets the original build share one compiler process, which
   Rmut stops before the tests run.
-- `--switched-original-build without-analyzers` builds the original projects without code analyzers and
-  on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
+- `--original-build without-analyzers` (older name `--switched-original-build`) builds the original projects
+  without code analyzers and on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
   project with more than 150 source files, because it never gives memory back.
 - `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
   `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing

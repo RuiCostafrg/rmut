@@ -20,8 +20,8 @@ internal sealed class ProjectCompiler
     {
         "additionalfile", "analyzer", "analyzerconfig", "checked", "checksumalgorithm", "debug", "define", "deterministic",
         "doc", "errorreport", "features", "filealign", "fullpaths", "highentropyva", "langversion", "noconfig", "nostdlib",
-        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "target",
-        "unsafe", "utf8output", "warn", "warnaserror"
+        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "skipanalyzers",
+        "target", "unsafe", "utf8output", "warn", "warnaserror"
     };
 
     private const string FailedAnalyzer = "AD0001";

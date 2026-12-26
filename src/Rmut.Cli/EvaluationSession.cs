@@ -41,6 +41,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? projectBuildSnapshot;
     private readonly RunRecord? runRecord;
     private IReadOnlyList<string>? changedSources;
+    private string[] compiledSources = [];
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -143,7 +144,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (options.RunRecord is { } record)
             runRecord = RunRecord.Open(record.Directory, record.InputsPath, root,
-                $"{project}:{testProject}:{record.Configuration}", options.Json, log);
+                $"{project}:{testProject}:{record.Configuration}", options.Json, log, record.ReuseBuild);
         if (cache is not null || options.ProjectArtifacts is not null || runRecord is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -155,11 +156,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (projectArtifacts is null)
                     log?.Invoke("Project build artifacts unavailable. The directory cannot be used, or another run is using it.");
             }
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot);
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot ?? runRecord?.BuildRoot);
         }
         catch
         {
             projectArtifacts?.Dispose();
+            runRecord?.Dispose();
             inputSnapshot?.Dispose();
             throw;
         }
@@ -342,6 +344,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (projectArtifacts is not null && await TryBuildFromSeedAsync(projectArtifacts, privateProject, cancellation) is { } seeded)
             return seeded;
+        if (runRecord is not null && await TryBuildFromLastRunAsync(runRecord, privateProject, cancellation) is { } reused)
+            return reused;
         if (skipOriginalAnalyzers && await TryBuildWithoutAnalyzersAsync(privateProject, cancellation) is { } reduced)
             return reduced;
         return useProjectCompilerServer
@@ -353,6 +357,69 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
         baselineWorkspace.RestoreSnapshot(clean);
+    }
+
+    /// <summary>
+    /// Lets MSBuild compile only the project with the edited files on top of the build of the last run. Returns null,
+    /// with a clean workspace, when the projects have to be built from the start.
+    /// </summary>
+    private async Task<RunResult?> TryBuildFromLastRunAsync(RunRecord runs, string privateProject, CancellationToken cancellation)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (await runs.FindLastBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation) is not var (last, changed))
+            return null;
+        log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        var skipAnalyzers = skipOriginalAnalyzers && OriginalBuildGuard.CheckInputs(inputSnapshot!.Root) is null &&
+            OriginalBuildGuard.CheckPackages(last.Root, privateProject) is null;
+        string? refusal;
+        try
+        {
+            baselineWorkspace.RestoreSnapshot(new Workspace(last.Root, cancellation, includeBuildOutputs: true));
+            // A new file, unlike a copy, has the time of now. MSBuild compiles only what is newer than its assembly.
+            foreach (var file in changed)
+                await File.WriteAllBytesAsync(Path.Combine(baselineWorkspace.Root, file),
+                    await File.ReadAllBytesAsync(Path.Combine(inputSnapshot!.Root, file), cancellation), cancellation);
+            refusal = await BuildChangesAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            refusal = ex.Message;
+        }
+        if (refusal is null)
+        {
+            changedSources = changed;
+            log?.Invoke($"The build of the last run was reused. {changed.Count} source files changed.");
+            return new RunResult(Outcome.Passed);
+        }
+        RestoreCleanBaseline(cancellation);
+        log?.Invoke($"Not reusing the last build: {refusal}");
+        return null;
+
+        async Task<string?> BuildChangesAsync()
+        {
+            var record = last.Record;
+            if (changed.Count != 0)
+            {
+                if (skipAnalyzers)
+                    log?.Invoke(AnalyzersOffMessage);
+                var build = await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers, restored: true);
+                if (skipAnalyzers)
+                    OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
+                if (build.Outcome != Outcome.Passed)
+                    return $"The build failed. {build.Details}";
+                // The build must have compiled the edited project once and given its assembly to the tests.
+                var output = (await ReadCompilerInputsAsync(baselineWorkspace.Map(InputPath(project)), cancellation))?.Output;
+                if (output is null || await QueryTestTargetAsync(privateProject, cancellation) is not { } testTarget)
+                    return "The build did not record one compile of the production project.";
+                var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(output));
+                if (!File.Exists(output) || !File.Exists(dependency) || !await SameContentAsync(output, dependency, cancellation))
+                    return "The tests do not use the assembly that the build compiled.";
+                // MSBuild skipped the steps whose inputs did not change, but they still belong to this build.
+                record = record with { Production = buildRecord!.Production, Steps = [.. record.Steps.Union(buildRecord.Steps)] };
+            }
+            await File.WriteAllTextAsync(compilerInputs + ".result", JsonSerializer.Serialize(record), cancellation);
+            return null;
+        }
     }
 
     private const string AnalyzersOffMessage = "Original build: code analyzers off, one MSBuild node.";
@@ -514,9 +581,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     /// <summary>Builds the original projects and records how the production project was compiled.</summary>
     private async Task<RunResult> BuildRecordingInputsAsync(string privateProject, CancellationToken cancellation,
-        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null)
+        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null, bool restored = false)
     {
-        string[] options = [.. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
+        string[] options = [.. restored ? ["--no-restore"] : Array.Empty<string>(),
+            .. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
             .. targets is null ? Array.Empty<string>() : [targets.BuildArgument]];
         // An earlier build in this run may have left its own record.
         File.Delete(compilerInputs + ".result");
@@ -723,7 +791,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
-        if (result.Outcome == Outcome.Passed && runRecord is not null)
+        // A reused build already needed this comparison.
+        if (result.Outcome == Outcome.Passed && runRecord is not null && changedSources is null)
         {
             var started = Stopwatch.GetTimestamp();
             changedSources = await runRecord.FindChangedSourcesAsync(inputSnapshot!, baselineWorkspace.Root,
@@ -732,6 +801,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 timeout, cancellation);
             log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         }
+        compiledSources = paths;
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -772,12 +842,27 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
-        runRecord.Save();
+        runRecord.Save(FindBuildToKeep());
         if (changedSources is null)
             return report;
         var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });
         log?.Invoke($"Partial run: {untested} mutants in unchanged files were not tested.");
         return report with { Partial = new PartialRun(changedSources, untested) };
+    }
+
+    /// <summary>Returns the original build of this run when the next one can safely start from it.</summary>
+    private LastBuild? FindBuildToKeep()
+    {
+        if (runRecord?.BuildRoot is null)
+            return null;
+        string? refusal = null;
+        if (buildRecord is not { } record || projectBuildSnapshot is not { SkippedLinks: false } snapshot)
+            refusal = "It could not be copied or recorded completely.";
+        // A step that Rmut does not know could give another result when it runs on top of an earlier build.
+        else if ((refusal = InMemoryBuildGuard.CheckSteps(record, snapshot.Root)) is null)
+            return new LastBuild(snapshot.Root, [.. compiledSources.Where(file => !InMemoryBuildGuard.IsSharedSource(record, file)).Select(DisplayPath)], record);
+        log?.Invoke($"The original build is not kept. {refusal}");
+        return null;
     }
 
     public async Task<RunResult> EvaluateMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
@@ -1214,6 +1299,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         // The lease protects the fixed build path, so it is released after the workspace there is deleted.
         using var artifactLease = projectArtifacts;
+        using var recordLease = runRecord;
         using var snapshot = inputSnapshot;
         using var projectSnapshot = projectBuildSnapshot;
         using var baseline = baselineWorkspace;

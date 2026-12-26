@@ -49,6 +49,118 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheBuildOfTheLastRunIsReusedOnlyWhenItIsIntact(bool skipAnalyzers)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        using var storage = new TemporaryDirectory();
+        fixture.Add("prod/Other.cs", OtherSource);
+        fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1827.severity = error\n");
+        var build = Path.Combine(storage.Directory.FullName, "record", "build");
+        const string Reused = "The build of the last run was reused. 1 source files changed.";
+        const string AnalyzersOff = "Original build: code analyzers off, one MSBuild node.";
+
+        var (first, log) = await RunAsync();
+        Assert.Contains("Not reusing the last build: there is no usable build of an earlier run.", log);
+        Assert.Equal(skipAnalyzers, log.Contains(AnalyzersOff));
+        Assert.True(Directory.Exists(build), string.Join('\n', log));
+
+        // Only a build of the edited file contains the added mutant.
+        fixture.Replace("prod/Calculator.cs", Source + "\npublic static class Added { public static int Value() => 4 - 3; }\n");
+        var (edited, editLog) = await RunAsync();
+        Assert.Contains(Reused, editLog);
+        Assert.Equal(skipAnalyzers, editLog.Contains(AnalyzersOff));
+        Assert.Equal(["prod/Calculator.cs"], edited.Partial?.ChangedFiles);
+        Assert.Contains(edited.Mutants, mutant => mutant is { Original: "-", Outcome: Outcome.Survived });
+        Assert.Equal(first.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Select(Identity),
+            edited.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs" && mutant.Original != "-").Select(Identity));
+
+        // The hash does not cover the times. MSBuild would then skip the changed file.
+        var later = DateTime.UtcNow.AddHours(1);
+        foreach (var file in Directory.EnumerateFiles(build, "*", SearchOption.AllDirectories))
+            File.SetLastWriteTimeUtc(file, later);
+        await ExpectFullBuildAsync("// 1", "The build did not record one compile of the production project.");
+
+        File.AppendAllText(Directory.EnumerateFiles(build, "Calculator.dll", SearchOption.AllDirectories).First(), "damaged");
+        await ExpectFullBuildAsync("// 2", "the kept build is missing or changed.");
+
+        Directory.Delete(build, recursive: true);
+        await ExpectFullBuildAsync("// 3", "the kept build is missing or changed.");
+
+        // An analyzer rejects this edit.
+        fixture.Replace("prod/Other.cs", OtherSource + "public static class Counted { public static bool Any(System.Collections.Generic.IEnumerable<int> items) => System.Linq.Enumerable.Count(items) > 0; }\n");
+        var (rejected, rejectedLog) = await RunAsync();
+        Assert.True((skipAnalyzers ? Outcome.Passed : Outcome.BuildFailed) == rejected.Baseline.Outcome, string.Join('\n', rejectedLog));
+        Assert.Equal(skipAnalyzers, rejectedLog.Contains(Reused));
+
+        async Task ExpectFullBuildAsync(string comment, string reason)
+        {
+            fixture.Replace("prod/Calculator.cs", fixture.Read("prod/Calculator.cs") + comment + "\n");
+            var (report, lines) = await RunAsync();
+            Assert.True(lines.Contains($"Not reusing the last build: {reason}"), string.Join('\n', lines));
+            Assert.DoesNotContain(Reused, lines);
+            Assert.Equal(edited.Mutants.Select(Identity), report.Mutants.Select(Identity));
+            Assert.Equal(["prod/Calculator.cs"], report.Partial?.ChangedFiles);
+        }
+
+        async Task<(RunReport, List<string>)> RunAsync()
+        {
+            var lines = new List<string>();
+            return (await fixture.RunRecordedAsync(storage.Directory, lines.Add, copies: true, reuseBuild: true, skipAnalyzers: skipAnalyzers), lines);
+        }
+    }
+
+    [Fact]
+    public async Task TheLastBuildIsComparedBeforeTheBuildDirectoryIsFilled()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var storage = new TemporaryDirectory();
+        string Create(string name) => Directory.CreateDirectory(Path.Combine(storage.Directory.FullName, name)).FullName;
+        var (input, build, directory) = (Create("input"), Create("build"), Path.Combine(storage.Directory.FullName, "record"));
+        var manifest = Path.Combine(storage.Directory.FullName, "inputs.json");
+        File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
+        File.WriteAllText(Path.Combine(build, "project.assets.json"), """{ "packageFolders": {}, "libraries": {} }""");
+        foreach (var file in new[] { "A.cs", "Tests.cs", "Tests.csproj" })
+            File.WriteAllText(Path.Combine(input, file), "1");
+
+        using (var record = Open())
+        {
+            Assert.Null(await FindAsync(record));
+            // Another run may not use the same build directory at the same time.
+            using (var other = Open())
+                Assert.Null(other.BuildRoot);
+            using var inputs = new Workspace(input, default);
+            await record.FindChangedSourcesAsync(inputs, build, Path.Combine(input, "Tests.csproj"), ["A.cs"], _ => true, TimeSpan.FromMinutes(1), default);
+            record.Save(new LastBuild(build, ["A.cs"], new BuildRecord("", [], [], [], [], [])));
+        }
+
+        using (var record = Open())
+        {
+            // Nothing is there yet. The comparison must not need it.
+            Assert.False(Path.Exists(record.BuildRoot));
+            Assert.Equal([], (await FindAsync(record))?.Changed);
+            File.WriteAllText(Path.Combine(input, "A.cs"), "2");
+            Assert.Equal(["A.cs"], (await FindAsync(record))?.Changed);
+            File.WriteAllText(Path.Combine(input, "Tests.cs"), "2");
+            Assert.Null(await FindAsync(record));
+            File.WriteAllText(Path.Combine(input, "Tests.cs"), "1");
+            Assert.NotNull(await FindAsync(record));
+            File.WriteAllText(Path.Combine(directory, "build", "extra"), "");
+            Assert.Null(await FindAsync(record));
+        }
+
+        RunRecord Open() => RunRecord.Open(directory, manifest, input, "", null, null, keepBuild: true);
+
+        async Task<(LastBuild Build, IReadOnlyList<string> Changed)?> FindAsync(RunRecord record)
+        {
+            using var inputs = new Workspace(input, default);
+            return await record.FindLastBuildAsync(inputs, inputs.Map(Path.Combine(input, "Tests.csproj")), TimeSpan.FromMinutes(1), default);
+        }
+    }
+
     [Fact]
     public async Task AChangedFileThatTheTestsAlsoCompileTestsEveryFile()
     {
@@ -162,13 +274,14 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false)
+        public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false,
+            bool reuseBuild = false, bool skipAnalyzers = false)
         {
             var manifest = Path.Combine(storage.FullName, "inputs.json");
             File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
             return NativeRunner.RunAsync(options with
             {
-                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest),
+                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild), SkipOriginalAnalyzers = skipAnalyzers,
                 Switched = switched, ReuseProjectBuild = switched,
                 BuildMutantsInMemory = copies, WarmTestHost = copies, MethodCopies = copies
             }, TimeSpan.FromMinutes(2), log, default);
