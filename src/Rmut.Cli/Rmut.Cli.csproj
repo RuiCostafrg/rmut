@@ -18,7 +18,7 @@
     <!-- The baseline SDK supplies the logger's runtime assembly. Keep the version of the first .NET 10 SDK, or older SDKs
          cannot load the logger. -->
     <PackageReference Include="Microsoft.Build.Framework" Version="18.0.2" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.13.0" />
     <InternalsVisibleTo Include="Rmut.Cli.Tests" />
     <ProjectReference Include="../Rmut.TestHost/Rmut.TestHost.csproj" />
     <ProjectReference Include="../Rmut.Compiler/Rmut.Compiler.csproj" />
