@@ -32,11 +32,12 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
     command = [str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
     os.environ.pop("RMUT_TRIAL_ANALYZERS", None); run.ENV.pop("RMUT_TRIAL_ANALYZERS", None)
     if name.endswith("on"): run.ENV["RMUT_TRIAL_ANALYZERS"] = "1"
-    r = run.execute(command, work, directory / "tool.log", 1200, cgroup, profile=profile)
+    r = run.execute(command, work, directory / "tool.log", 400, cgroup, profile=profile)
     log = (directory / "tool.log").read_text()
     report = json.loads((directory / "rmut.json").read_text())
     bad = [m["id"][:8] for m in report["mutants"] if m["outcome"] in ("runnerError", "timedOut")]
     if report.get("error") or report["baseline"]["outcome"] != "passed" or bad != ([CRASHES] if "seed" in directory.name else []): sys.exit(f"{name} failed {bad}\n{log[-4000:]}")
+    if "Method copies ready" not in log: sys.exit(f"No method copies\n{log[:4000]}")
     r["phases"] = {k: float(v) for k, v in re.findall(r"^(Trial, \w+|In-memory build ready|Method copies ready.*?|In-memory build compiled.*?|Original baseline test): ([0-9.]+) s$", log, re.M)}
     r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in report["mutants"] if m["outcome"] != "ignored")
     if "kept" in name and "seed" not in directory.name:
