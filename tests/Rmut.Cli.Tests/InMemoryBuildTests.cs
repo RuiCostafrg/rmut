@@ -213,6 +213,64 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task TestAssembliesWithAnotherNameAreFound()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());",
+            "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("<PropertyGroup>",
+            "<PropertyGroup><AssemblyName>Renamed</AssemblyName><OutputPath>elsewhere/</OutputPath>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, warm: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        AssertLogged(log, "Test assembly known from the original build.");
+        AssertLogged(log, $"Warm execution {mutant.Id}");
+    }
+
+    [Fact]
+    public void OnlyABuildThatNamesOneTestAssemblyIsTrusted()
+    {
+        var record = new BuildRecord("", [], [], [], [], new()
+        {
+            ["one"] = ["/a/Tests.dll"],
+            ["none"] = [],
+            ["several"] = ["/a/net9.0/Tests.dll", "/a/net10.0/Tests.dll"]
+        });
+
+        Assert.Equal("/a/Tests.dll", record.OutputOf("one"));
+        Assert.All(["none", "several", "missing"], project => Assert.Null(record.OutputOf(project)));
+    }
+
+    [Fact]
+    public async Task TestProjectsForSeveralFrameworksUseTheChosenOne()
+    {
+        using var outside = OutsideTheTestBuild();
+        // Only the tests for .NET 10 can kill the mutant.
+        using var fixture = new Fixture("""
+            #if NET10_0
+                    Assert.Equal(5, Calculator.Tested());
+            #endif
+            """, "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Replace("prod/Calculator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>
+            """);
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("<PropertyGroup>",
+            "<PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: false, log.Add, testFramework: "net10.0");
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        AssertLogged(log, "MSBuild reused baseline build for switched project.");
+    }
+
+    [Fact]
     public async Task ProjectsThatCannotBeReproducedAreRefused()
     {
         using var outside = OutsideTheTestBuild();
@@ -261,7 +319,7 @@ public sealed partial class MutationRunnerTests
         using var directory = new TemporaryDirectory();
         var root = directory.Directory.FullName;
         File.WriteAllText(Path.Combine(root, "Directory.Build.props"), content);
-        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], [], []);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], [], [], []);
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSteps(record, root) is null);
     }
@@ -286,7 +344,7 @@ public sealed partial class MutationRunnerTests
         var values = settings.Split('|').Select(setting => setting.Split('=', 2)).ToDictionary(setting => setting[0], setting => setting[1]);
         if (values.TryGetValue("Directory.Build.rsp", out var options))
             File.WriteAllText(Path.Combine(root, "Directory.Build.rsp"), options);
-        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", arguments.Split(' '), [])], [], [], [values]);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", arguments.Split(' '), [])], [], [], [values], []);
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSettings(record, root) is null);
         Assert.NotNull(InMemoryBuildGuard.CheckSettings(record with { Settings = [] }, root));
@@ -300,7 +358,7 @@ public sealed partial class MutationRunnerTests
     public void SourcesOfAnotherCompileAreFound(string argument, bool shared)
     {
         var root = Path.GetTempPath();
-        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], [], []);
+        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], [], [], []);
 
         Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
     }

@@ -496,7 +496,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<string?> QueryTestTargetAsync(string privateProject, CancellationToken cancellation)
     {
         // The original build may have named the test assembly, which saves starting MSBuild only to ask.
-        if (recordedTestTarget is { } recorded && Path.IsPathFullyQualified(recorded) &&
+        if ((recordedTestTarget ?? buildRecord?.OutputOf(privateProject)) is { } recorded && Path.IsPathFullyQualified(recorded) &&
             Workspace.Contains(baselineWorkspace.Root, recorded))
         {
             log?.Invoke("Test assembly known from the original build.");
