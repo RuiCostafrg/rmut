@@ -6,7 +6,8 @@ internal sealed record OutcomeCacheOptions(string CachePath, string InputsPath, 
 
 internal sealed record ProjectArtifactOptions(string Directory, string InputsPath);
 
-internal sealed record RunRecordOptions(string Directory, string InputsPath);
+/// <param name="Configuration">The options that the user gave. A run can start over with others.</param>
+internal sealed record RunRecordOptions(string Directory, string InputsPath, string? Configuration = null);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
@@ -16,6 +17,11 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
     bool BuildMutantsInMemory = false, bool MethodCopies = false, int KillsPerControl = WarmExecution.DefaultKillsPerControl,
     RunRecordOptions? RunRecord = null)
 {
+    /// <summary>Every option, also those added later, except the name of the report.</summary>
+    public RunOptions WithRecordedConfiguration() => RunRecord is { Configuration: null } record
+        ? this with { RunRecord = record with { Configuration = (this with { Json = null }).ToString() } }
+        : this;
+
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
     {
         options = null;

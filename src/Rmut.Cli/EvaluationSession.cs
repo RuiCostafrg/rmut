@@ -143,7 +143,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (options.RunRecord is { } record)
             runRecord = RunRecord.Open(record.Directory, record.InputsPath, root,
-                $"{execution}:{options.StrykerDiscovery}:{testFramework}:{project}:{testProject}", log);
+                $"{project}:{testProject}:{record.Configuration}", options.Json, log);
         if (cache is not null || options.ProjectArtifacts is not null || runRecord is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try

@@ -10,22 +10,24 @@ internal sealed record PartialRun(IReadOnlyList<string> ChangedFiles, int Untest
 /// <summary>
 /// The inputs of the last complete run, so that the next one can test only the source files that changed since then.
 /// </summary>
-internal sealed class RunRecord(string directory, string manifest, string configuration, Action<string>? log)
+internal sealed class RunRecord(string directory, string manifest, string configuration, string? report, Action<string>? log)
 {
-    private sealed record Entry(string Environment, Dictionary<string, string> Files);
+    /// <param name="Report">The JSON report that the run wrote after it read its inputs, relative to the workspace.</param>
+    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report);
     private static readonly JsonSerializerOptions Protocol = JsonSerializerOptions.Web;
 
     private readonly string path = Path.Combine(directory, "run.json");
     private Entry? current;
 
-    public static RunRecord Open(string directory, string manifest, string root, string configuration, Action<string>? log)
+    public static RunRecord Open(string directory, string manifest, string root, string configuration, string? report, Action<string>? log)
     {
         directory = Path.GetFullPath(directory);
         if (Workspace.Contains(root, directory) || Workspace.Contains(directory, root))
             throw new IOException("The run record must be separate from the input workspace.");
         Directory.CreateDirectory(directory);
         var version = typeof(RunRecord).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-        return new RunRecord(directory, Path.GetFullPath(manifest), $"{version}:{configuration}", log);
+        return new RunRecord(directory, Path.GetFullPath(manifest), $"{version}:{configuration}",
+            report is null ? null : RelativePath(root, Path.GetFullPath(report)), log);
     }
 
     /// <summary>
@@ -44,7 +46,7 @@ internal sealed class RunRecord(string directory, string manifest, string config
                 artifactsRoot, testProject, timeout, cancellation, reason => refusal = reason);
             if (environment is null)
                 return TestAll(refusal!);
-            current = new Entry(environment, FingerprintFiles(inputs.Root, cancellation));
+            current = new Entry(environment, FingerprintFiles(inputs.Root, cancellation), report);
 
             if (Read() is not { } previous)
                 return TestAll("there is no usable record of an earlier run");
@@ -52,9 +54,10 @@ internal sealed class RunRecord(string directory, string manifest, string config
                 return TestAll("the options, the environment, the SDK, a package or an external input changed");
 
             var changed = previous.Files.Keys.Union(current.Files.Keys)
-                .Where(file => previous.Files.GetValueOrDefault(file) != current.Files.GetValueOrDefault(file))
+                .Where(file => file != previous.Report && previous.Files.GetValueOrDefault(file) != current.Files.GetValueOrDefault(file))
                 .Order(StringComparer.Ordinal).ToArray();
-            var compiled = sources.ToHashSet(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+            // Always case-sensitive, because the caller looks up these names. A project can name a file with other casing.
+            var compiled = sources.ToHashSet(StringComparer.Ordinal);
             // A deleted source file can change the meaning of the others.
             return changed.FirstOrDefault(file => !current.Files.ContainsKey(file) || !compiled.Contains(file) || !onlyProduction(file)) is { } other
                 ? TestAll($"{other} changed, and it is not a source file of only the mutated project")
@@ -108,9 +111,12 @@ internal sealed class RunRecord(string directory, string manifest, string config
 
     private static Dictionary<string, string> FingerprintFiles(string root, CancellationToken cancellation) =>
         Directory.EnumerateFileSystemEntries(root, "*", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = 0 })
-            .ToDictionary(entry => Path.GetRelativePath(root, entry).Replace(Path.DirectorySeparatorChar, '/'),
+            .ToDictionary(entry => RelativePath(root, entry),
                 entry => Directory.Exists(entry) ? "directory" : ProjectBuildArtifacts.FingerprintTree(entry, cancellation),
                 StringComparer.Ordinal);
+
+    private static string RelativePath(string root, string path) =>
+        Path.GetRelativePath(root, path).Replace(Path.DirectorySeparatorChar, '/');
 
     private static bool Unavailable(Exception exception) => exception is IOException or UnauthorizedAccessException or
         JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or Win32Exception;

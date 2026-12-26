@@ -50,7 +50,8 @@ tests the mutants of those files. The mutants of the other files are reported as
 and the JSON report, under `partial`, say that it was a partial run, which files changed and how many mutants were not
 tested. Rmut tests every file, and logs the reason, when anything else changed: a test, a project file, any other file
 of the workspace, a source file that another project also compiles, a deleted source file, a package, the SDK, an
-environment variable, an external input, an option or the version of Rmut.
+environment variable, an external input, an option or the version of Rmut. The report that the last run wrote with
+`--json` does not count as a change, even inside the workspace. Deleting an older report there does.
 
 Know this before you use it:
 

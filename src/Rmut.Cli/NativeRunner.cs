@@ -43,6 +43,7 @@ internal static class NativeRunner
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
     {
+        options = options.WithRecordedConfiguration();
         var assembly = typeof(NativeRunner).Assembly;
         var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "RmutNativeRid").Value;

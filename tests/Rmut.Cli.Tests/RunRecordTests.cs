@@ -107,6 +107,11 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(["B.cs", "C.cs"], await FindAsync(save: true, sources: ["A.cs", "B.cs", "C.cs"]));
         Assert.Equal([], await FindAsync(sources: ["A.cs", "B.cs", "C.cs"]));
 
+        // The project can name a file with other casing than the disk.
+        Write("A.cs", "2");
+        Assert.Null(await FindAsync(sources: ["a.cs", "B.cs", "C.cs"]));
+        Write("A.cs", "1");
+
         await ExpectEveryFileAsync(() => Write("Tests.cs", "2"), () => Write("Tests.cs", "1"));
         await ExpectEveryFileAsync(() => Write("Tests.csproj", "2"), () => Write("Tests.csproj", "1"));
         await ExpectEveryFileAsync(() => Write("global.json", "{}"), () => File.Delete(Path.Combine(input, "global.json")));
@@ -115,6 +120,15 @@ public sealed partial class MutationRunnerTests
         using (new Variables(("RMUT_RECORD_TEST", "1")))
             Assert.Null(await FindAsync());
         Assert.Null(await FindAsync(configuration: "other"));
+
+        // The last run wrote its report into the workspace. A new run needs another name or the file deleted.
+        Assert.NotNull(await FindAsync(save: true, sources: ["A.cs", "B.cs", "C.cs"], report: "first.json"));
+        Write("first.json", "{}");
+        Assert.Equal([], await FindAsync(sources: ["A.cs", "B.cs", "C.cs"], report: "second.json"));
+        await ExpectEveryFileAsync(() => Write("other.json", "{}"), () => File.Delete(Path.Combine(input, "other.json")));
+        File.Delete(Path.Combine(input, "first.json"));
+        Assert.Equal([], await FindAsync(sources: ["A.cs", "B.cs", "C.cs"], report: "first.json"));
+
         await ExpectEveryFileAsync(() => File.WriteAllText(manifest, """{ "complete": false, "externalInputs": [] }"""),
             () => File.WriteAllText(manifest, """{ "complete": true, "externalInputs": ["external.txt"] }"""));
         File.WriteAllText(Path.Combine(storage.Directory.FullName, "record", "run.json"), "{");
@@ -130,10 +144,11 @@ public sealed partial class MutationRunnerTests
             Assert.Equal([], await FindAsync(sources: ["A.cs", "B.cs", "C.cs"]));
         }
 
-        async Task<IReadOnlyList<string>?> FindAsync(bool save = false, string configuration = "", string[]? sources = null)
+        async Task<IReadOnlyList<string>?> FindAsync(bool save = false, string configuration = "", string[]? sources = null, string? report = null)
         {
             using var inputs = new Workspace(input, default);
-            var record = RunRecord.Open(Path.Combine(storage.Directory.FullName, "record"), manifest, input, configuration, null);
+            var record = RunRecord.Open(Path.Combine(storage.Directory.FullName, "record"), manifest, input, configuration,
+                report is null ? null : Path.Combine(input, report), null);
             var changed = await record.FindChangedSourcesAsync(inputs, build, Path.Combine(build, "Tests.csproj"),
                 sources ?? ["A.cs", "B.cs"], _ => true, TimeSpan.FromMinutes(1), default);
             if (save)
