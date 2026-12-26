@@ -22,7 +22,9 @@ public sealed class XunitWarmHostTests() : WarmTestHostTests("XunitTests")
         Assert.Equal(1, host.Starts);
     }
 }
-public sealed class NUnitWarmHostTests() : WarmTestHostTests("NUnitTests")
+public sealed class NUnitWarmHostTests() : NUnitWarmHostTestsBase("NUnitTests");
+public sealed class NUnit4WarmHostTests() : NUnitWarmHostTestsBase("NUnit4Tests");
+public abstract class NUnitWarmHostTestsBase(string fixture) : WarmTestHostTests(fixture)
 {
     [Fact]
     public async Task FindsASelectedTestWithANameOfItsOwn()
