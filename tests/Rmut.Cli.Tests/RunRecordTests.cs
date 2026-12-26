@@ -33,6 +33,9 @@ public sealed partial class MutationRunnerTests
         var untested = edited.Mutants.Where(mutant => mutant.Path == "prod/Other.cs").ToArray();
         Assert.NotEmpty(untested);
         Assert.All(untested, mutant => Assert.Equal((Outcome.Ignored, "This file did not change since the last run."), (mutant.Outcome, mutant.Details)));
+        if (!switched)
+            Assert.All(edited.Mutants.Except(untested), mutant =>
+                Assert.True(editLog.Contains($"Method copy {mutant.Id}") || editLog.Contains($"In-memory build {mutant.Id}"), string.Join('\n', editLog)));
         Assert.Equal(["prod/Calculator.cs"], edited.Partial?.ChangedFiles);
         Assert.Equal(untested.Length, edited.Partial?.UntestedMutants);
         AssertLogged(editLog, $"Partial run: {untested.Length} mutants in unchanged files were not tested.");

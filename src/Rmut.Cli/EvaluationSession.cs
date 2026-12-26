@@ -804,7 +804,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             if (await PrepareInMemoryAsync(cancellation) is { } mutants)
-                await mutants.AddAsync(id, baselineWorkspace.Map(originals[index]), mutatedSource, cancellation);
+                await mutants.AddAsync(id, baselineWorkspace.Map(InputPath(originals[index])), mutatedSource, cancellation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -853,7 +853,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (await PrepareInMemoryAsync(cancellation) is not { } mutants)
                 return null;
 
-            await mutants.AddAsync(id, baselineWorkspace.Map(source), mutatedSource, cancellation);
+            await mutants.AddAsync(id, baselineWorkspace.Map(InputPath(source)), mutatedSource, cancellation);
             if (await mutants.HasCopyAsync(id, cancellation))
             {
                 if (!warmInMemoryDecided)
@@ -893,7 +893,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 mutants.TestsRan();
-                result = await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             }
             if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut || Crashed(result))
             {
@@ -938,7 +938,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (!useWarmHost)
             return;
-        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(testProject), cancellation) is not { } target)
+        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation) is not { } target)
         {
             log?.Invoke("Warm execution unavailable. The test assembly is unknown.");
             return;
