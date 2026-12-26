@@ -49,7 +49,7 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
 for i, name in enumerate(VARIANTS):
     if "kept" not in name: continue
     fresh(out / "input", edit=False)
-    rmut_run(name, out / f"seed-{i}", cgroup=None)
+    rmut_run(name, out / f"seed-{i}")  # The shell of the cgroup launcher sets PWD, which Rmut compares.
     subprocess.run(["cp", "-a", kept, out / f"kept-{i}"], check=True)
 
 def once(name, directory, **options):
