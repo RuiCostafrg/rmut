@@ -103,12 +103,12 @@ enum Request<'a> {
     Announce {
         id: &'a str,
         index: usize,
-        mutated_source: String,
+        edit: discovery::SourceEdit,
     },
     Evaluate {
         id: String,
         index: usize,
-        mutated_source: String,
+        edit: discovery::SourceEdit,
     },
     Log {
         text: String,
@@ -299,7 +299,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     host.send(Request::Announce {
                         id: &mutant.id,
                         index,
-                        mutated_source: mutant.apply(&source.content),
+                        edit: mutant.edit(&source.content),
                     })?;
                 }
             }
@@ -349,7 +349,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 None => host.call(Request::Evaluate {
                     id: mutant.id.clone(),
                     index,
-                    mutated_source: mutant.apply(&source.content),
+                    edit: mutant.edit(&source.content),
                 })?,
             };
             result.outcome = match result.outcome {

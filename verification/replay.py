@@ -44,9 +44,10 @@ def tokens(text):
     return found
 
 
-def drive(source, baseline="passed", outcome="testFailed", deferred=False):
+def drive(source, baseline="passed", outcome="testFailed", deferred=False, active=None):
     """Play the .NET host. Return the evaluated sources and the final report."""
     edits = []
+    announced = []
     with subprocess.Popen([ENGINE], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as engine:
         for line in engine.stdout:
             request = json.loads(line)
@@ -60,10 +61,20 @@ def drive(source, baseline="passed", outcome="testFailed", deferred=False):
                     reply = {"outcome": baseline, "details": None}
                 case "sources":
                     reply = {"result": {"outcome": "passed", "details": None},
-                             "paths": [{"path": "A.cs", "content": source}],
-                             "selector": None, "switchedCache": False}
-                case "evaluate":
-                    edits.append(request["mutatedSource"])
+                             "paths": [{"path": "A.cs", "content": source, "activeContent": active}],
+                             "selector": None, "switchedCache": False,
+                             "announceMutants": True, "strykerDiscovery": active is not None}
+                case "announce" | "evaluate":
+                    edit = request["edit"]
+                    original = source.encode("utf-16-le")
+                    start = 2 * edit["offset"]
+                    end = start + 2 * edit["length"]
+                    assert 0 <= start <= end <= len(original)
+                    text = original[:start].decode("utf-16-le") + edit["replacement"] + original[end:].decode("utf-16-le")
+                    if request["command"] == "announce":
+                        announced.append(text)
+                        continue
+                    edits.append(text)
                     reply = {"outcome": outcome, "details": None}
                 case "log":
                     continue
@@ -78,6 +89,7 @@ def drive(source, baseline="passed", outcome="testFailed", deferred=False):
         else:
             raise AssertionError(f"no report for {source!r}")
     assert engine.returncode == 0, source
+    assert announced == edits, source
     return edits, report
 
 
@@ -130,6 +142,16 @@ def main():
     assert {operator for _, operator, _ in checked} == set(REPLACEMENTS)
     for case in [("a!", "!=", "b"), ("a", "-", "+b"), ("a", "+", "-b"), ("a", "*", "/* c */b")]:
         assert case in checked, f"{case} was not exercised"
+
+    # The inactive prefix occupies more UTF-16 units when masked to preserve UTF-8 positions.
+    hidden = "#if FALSE\r\n😀é\r\n#endif\r\n"
+    body = "{ /* 😀 */ return 42; }"
+    code = "class C { int M() " + body + " int N(int x) => x+-1; }"
+    source = hidden + code
+    edits, report = drive(source, active=" " * len(hidden.encode()) + code)
+    assert edits == [source.replace("+-", "- -"), source.replace("+-", "+ +"),
+                     source.replace(body, "{ return default; }")]
+    assert next(m for m in report["mutants"] if m["original"] == body)["replacement"] == "{}"
 
     source = PREFIX + "a + b" + SUFFIX
     verdicts = {"passed": "survived", "testFailed": "killed", "buildFailed": "buildFailed",
