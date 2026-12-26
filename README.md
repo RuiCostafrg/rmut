@@ -20,6 +20,10 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 Add `--json report.json` to save the baseline and individual mutant outcomes.
 
+The exit code is 0 when every mutant was killed, survived or ignored. It is 1 when the baseline or the run failed, and also
+when any mutant could not be built, timed out or ended with a runner error, even if the run finished. The report says
+which mutants those are. It is 2 for options that Rmut does not accept, and 130 when you cancel the run.
+
 Rmut reads the production compiler inputs from the baseline test build when that
 build runs on a .NET 10 or newer SDK and compiles the production project once.
 It then mutates only code that is active under the build's `#if` symbols, includes

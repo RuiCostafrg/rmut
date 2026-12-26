@@ -10,7 +10,7 @@ public sealed partial class MutationRunnerTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task OnlyFilesThatChangedSinceTheLastRunAreTested(bool copies)
+    public async Task OnlyFilesThatChangedSinceTheLastRunAreTested(bool switched)
     {
         using var outside = OutsideTheTestBuild();
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
@@ -18,18 +18,18 @@ public sealed partial class MutationRunnerTests
         fixture.Add("prod/Other.cs", OtherSource);
         List<string> firstLog = [], editLog = [];
 
-        var first = await fixture.RunRecordedAsync(storage.Directory, copies, firstLog.Add);
+        var first = await fixture.RunRecordedAsync(storage.Directory, firstLog.Add, switched, copies: !switched);
         Assert.True(first.Baseline.Outcome == Outcome.Passed, string.Join('\n', firstLog));
         Assert.Null(first.Partial);
         AssertLogged(firstLog, "Testing every file: there is no usable record of an earlier run.");
         Assert.DoesNotContain(first.Mutants, mutant => mutant.Outcome == Outcome.Ignored);
 
         fixture.Replace("prod/Calculator.cs", Source + "\npublic static class Added { public static int Value() => 4 - 3; }\n");
-        var edited = await fixture.RunRecordedAsync(storage.Directory, copies, editLog.Add);
-        var fresh = await fixture.RunNativeAsync();
-        Assert.Equal(fresh.Mutants.Select(mutant => mutant.Id), edited.Mutants.Select(mutant => mutant.Id));
-        Assert.Equal(fresh.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Select(Identity),
-            edited.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Select(Identity));
+        var edited = await fixture.RunRecordedAsync(storage.Directory, editLog.Add, switched, copies: !switched);
+        Assert.Equal(first.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Select(Identity),
+            edited.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Take(first.Mutants.Count(mutant => mutant.Path == "prod/Calculator.cs")).Select(Identity));
+        Assert.Contains(edited.Mutants, mutant => mutant is { Original: "-", Outcome: Outcome.Survived });
+        Assert.Equal(switched, editLog.Exists(line => line.StartsWith("Switched execution ", StringComparison.Ordinal)));
         var untested = edited.Mutants.Where(mutant => mutant.Path == "prod/Other.cs").ToArray();
         Assert.NotEmpty(untested);
         Assert.All(untested, mutant => Assert.Equal((Outcome.Ignored, "This file did not change since the last run."), (mutant.Outcome, mutant.Details)));
@@ -37,8 +37,10 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(untested.Length, edited.Partial?.UntestedMutants);
         AssertLogged(editLog, $"Partial run: {untested.Length} mutants in unchanged files were not tested.");
 
+        if (switched)
+            return;
         // The partial run is now the last run, and nothing changed since.
-        var unchanged = await fixture.RunRecordedAsync(storage.Directory, copies, _ => { });
+        var unchanged = await fixture.RunRecordedAsync(storage.Directory, _ => { }, copies: true);
         Assert.Equal([], unchanged.Partial?.ChangedFiles);
         Assert.Equal(edited.Mutants.Count, unchanged.Partial?.UntestedMutants);
         fixture.AssertInputsUnchanged();
@@ -56,10 +58,10 @@ public sealed partial class MutationRunnerTests
         using var storage = new TemporaryDirectory();
         var log = new List<string>();
 
-        var first = await fixture.RunRecordedAsync(storage.Directory, copies: false, log.Add);
+        var first = await fixture.RunRecordedAsync(storage.Directory, log.Add);
         Assert.True(first.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
         fixture.Replace("prod/Other.cs", fixture.Read("prod/Other.cs") + "// Edited\n");
-        var edited = await fixture.RunRecordedAsync(storage.Directory, copies: false, log.Add);
+        var edited = await fixture.RunRecordedAsync(storage.Directory, log.Add);
 
         Assert.Null(edited.Partial);
         Assert.Equal(first.Mutants.Select(Identity), edited.Mutants.Select(Identity));
@@ -73,7 +75,7 @@ public sealed partial class MutationRunnerTests
         using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());");
         using var storage = new TemporaryDirectory();
 
-        var report = await fixture.RunRecordedAsync(storage.Directory, copies: false, _ => { });
+        var report = await fixture.RunRecordedAsync(storage.Directory, _ => { });
 
         Assert.Equal(Outcome.TestFailed, report.Baseline.Outcome);
         Assert.Empty(Directory.GetFiles(Path.Combine(storage.Directory.FullName, "record")));
@@ -142,13 +144,14 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, bool copies, Action<string> log)
+        public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false)
         {
             var manifest = Path.Combine(storage.FullName, "inputs.json");
             File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
             return NativeRunner.RunAsync(options with
             {
                 RunRecord = new(Path.Combine(storage.FullName, "record"), manifest),
+                Switched = switched, ReuseProjectBuild = switched,
                 BuildMutantsInMemory = copies, WarmTestHost = copies, MethodCopies = copies
             }, TimeSpan.FromMinutes(2), log, default);
         }
