@@ -20,6 +20,10 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 Add `--json report.json` to save the baseline and individual mutant outcomes.
 
+The exit code is 0 when every mutant was killed, survived or ignored. It is 1 when the baseline or the run failed, and also
+when any mutant could not be built, timed out or ended with a runner error, even if the run finished. The report says
+which mutants those are. It is 2 for options that Rmut does not accept, and 130 when you cancel the run.
+
 Rmut reads the production compiler inputs from the baseline test build when that
 build runs on a .NET 10 or newer SDK and compiles the production project once.
 It then mutates only code that is active under the build's `#if` symbols, includes
@@ -34,6 +38,35 @@ source. If the test project targets several frameworks, choose one with
 `--test-framework net10.0`. The production project may target several frameworks
 too, and Rmut mutates the target that this test build uses. `--test-framework`
 cannot be combined with `--outcome-cache` or `--switched-compiler private-server-replay`.
+
+### Testing only what changed
+
+`--since-last-run DIRECTORY --cache-inputs MANIFEST` tests only the source files that changed since the last run. It is
+off by default. Rmut keeps a record of the inputs of each run that finished in that directory, which must be outside the
+workspace. The [manifest](#reuse-mutation-outcomes) lists every external input. The first run tests everything.
+
+In the next run, Rmut compares every input with the record. If only source files of the mutated project changed, it
+tests the mutants of those files. The mutants of the other files are reported as `ignored` with the reason. The console
+and the JSON report, under `partial`, say that it was a partial run, which files changed and how many mutants were not
+tested. Rmut tests every file, and logs the reason, when anything else changed: a test, a project file, any other file
+of the workspace, a source file that another project also compiles, a deleted source file, a package, the SDK, an
+environment variable, an external input, an option or the version of Rmut. The report that the last run wrote with
+`--json` does not count as a change, even inside the workspace. Deleting an older report there does.
+
+Know this before you use it:
+
+- **An edit can change the outcome of a mutant in a file that did not change.** A partial run does not find that. Delete
+  the directory to test everything again.
+- The outcomes of earlier runs are not repeated in the report, and that includes build failures and survivors.
+- Rmut cannot tell a mutated project's source file from one that a test reads as data. List such a test's inputs as
+  external inputs, or do not use the option.
+- **Any changed environment variable makes Rmut test every file.** Variables such as `PWD`, `SHLVL` or a terminal's
+  session number can differ between ordinary runs. In GitHub Actions, `GITHUB_RUN_ID` and similar variables differ in
+  every run, so there the option tests every file each time. To keep the environment the same, start Rmut with only the
+  variables that your build and tests need, for example `env -i PATH="$PATH" HOME="$HOME" rmut run …` on Linux.
+  Add `DOTNET_ROOT` if .NET is not in its default directory.
+- It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
+  tests every file.
 
 ### Discovery modes
 

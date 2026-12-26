@@ -86,7 +86,40 @@ public sealed class RunOptionsTests
         }
     }
 
+    [Fact]
+    public void ReadsTheRecordOfTheLastRun()
+    {
+        Assert.True(RunOptions.TryParse($"{Required} --since-last-run d --cache-inputs i".Split(' '), out var options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, RunRecord: new("d", "i")), options);
+    }
+
     [Theory]
+    [InlineData(" --mutant-build in-memory")]
+    [InlineData(" --mutant-build method-copies --test-host warm")]
+    [InlineData(" --discovery stryker")]
+    [InlineData(" --test-framework net10.0")]
+    [InlineData(" --execution switched")]
+    public void ARecordBelongsToTheOptionsOfItsRun(string other)
+    {
+        var first = Configuration("");
+        Assert.NotNull(first);
+        Assert.Equal(first, Configuration(" --json report.json"));
+        Assert.NotEqual(first, Configuration(other));
+
+        static string? Configuration(string more)
+        {
+            Assert.True(RunOptions.TryParse($"{Required} --since-last-run d --cache-inputs i{more}".Split(' '), out var options));
+            var recorded = options.WithRecordedConfiguration();
+            // A run that starts over with other options still belongs to the options that the user gave.
+            Assert.Equal(recorded.RunRecord, (recorded with { WarmTestHost = false, MethodCopies = false }).WithRecordedConfiguration().RunRecord);
+            return recorded.RunRecord?.Configuration;
+        }
+    }
+
+    [Theory]
+    [InlineData(Required + " --since-last-run d")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --mutate-file A.cs")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --outcome-cache c")]
     [InlineData(Required + " --mutant-build other")]
     [InlineData(Required + " --mutant-build method-copies")]
     [InlineData(Reuse + " --mutant-build method-copies --test-host warm")]

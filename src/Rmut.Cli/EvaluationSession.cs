@@ -10,7 +10,8 @@ using Rmut.Compiler;
 
 namespace Rmut.Cli;
 
-internal sealed record SourceFile(string Path, string Content, string? ActiveContent);
+/// <param name="Skipped">Why no mutant of this file is tested, or null when they are tested.</param>
+internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null);
 internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
@@ -38,6 +39,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool skipOriginalAnalyzers;
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
+    private readonly RunRecord? runRecord;
+    private IReadOnlyList<string>? changedSources;
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -138,7 +141,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
         buildMutantsInMemory = options.BuildMutantsInMemory;
         copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
-        if (cache is not null || options.ProjectArtifacts is not null)
+        if (options.RunRecord is { } record)
+            runRecord = RunRecord.Open(record.Directory, record.InputsPath, root,
+                $"{project}:{testProject}:{record.Configuration}", options.Json, log);
+        if (cache is not null || options.ProjectArtifacts is not null || runRecord is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
         {
@@ -717,6 +723,15 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
+        if (result.Outcome == Outcome.Passed && runRecord is not null)
+        {
+            var started = Stopwatch.GetTimestamp();
+            changedSources = await runRecord.FindChangedSourcesAsync(inputSnapshot!, baselineWorkspace.Root,
+                baselineWorkspace.Map(InputPath(testProject)), paths.Select(DisplayPath),
+                file => buildRecord is { } record && !InMemoryBuildGuard.IsSharedSource(record, Path.GetFullPath(file, baselineWorkspace.Root)),
+                timeout, cancellation);
+            log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        }
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -729,19 +744,40 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 !File.Exists(InputPath(originalPath)))
                 continue;
 
-            var displayPath = relativePath.Replace(Path.DirectorySeparatorChar, '/');
+            var displayPath = DisplayPath(source);
             var content = await File.ReadAllTextAsync(InputPath(originalPath), cancellation);
             if (SourceProjection.IsGenerated(source, content))
                 continue;
 
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
-                compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation)));
+                compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
+                changedSources?.Contains(displayPath) == false ? UnchangedFile : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
+        if (changedSources is not null)
+            log?.Invoke($"Partial run: {changedSources.Count} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
+    }
+
+    private const string UnchangedFile = "This file did not change since the last run.";
+
+    private string DisplayPath(string source) =>
+        Path.GetRelativePath(baselineWorkspace.Root, source).Replace(Path.DirectorySeparatorChar, '/');
+
+    /// <summary>Records the inputs of a run that ended with a report, and says in the report whether it was a partial run.</summary>
+    public RunReport Complete(RunReport report)
+    {
+        if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
+            return report;
+        runRecord.Save();
+        if (changedSources is null)
+            return report;
+        var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });
+        log?.Invoke($"Partial run: {untested} mutants in unchanged files were not tested.");
+        return report with { Partial = new PartialRun(changedSources, untested) };
     }
 
     public async Task<RunResult> EvaluateMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
@@ -768,7 +804,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         try
         {
             if (await PrepareInMemoryAsync(cancellation) is { } mutants)
-                await mutants.AddAsync(id, baselineWorkspace.Map(originals[index]), mutatedSource, cancellation);
+                await mutants.AddAsync(id, baselineWorkspace.Map(InputPath(originals[index])), mutatedSource, cancellation);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
@@ -817,7 +853,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (await PrepareInMemoryAsync(cancellation) is not { } mutants)
                 return null;
 
-            await mutants.AddAsync(id, baselineWorkspace.Map(source), mutatedSource, cancellation);
+            await mutants.AddAsync(id, baselineWorkspace.Map(InputPath(source)), mutatedSource, cancellation);
             if (await mutants.HasCopyAsync(id, cancellation))
             {
                 if (!warmInMemoryDecided)
@@ -857,7 +893,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 mutants.TestsRan();
-                result = await TestAsync(baselineWorkspace.Map(testProject), cancellation);
+                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
             }
             if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut || Crashed(result))
             {
@@ -902,7 +938,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (!useWarmHost)
             return;
-        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(testProject), cancellation) is not { } target)
+        if (snapshot.SkippedLinks || await QueryTestTargetAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation) is not { } target)
         {
             log?.Invoke("Warm execution unavailable. The test assembly is unknown.");
             return;
