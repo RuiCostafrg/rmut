@@ -35,6 +35,7 @@ internal sealed class HostLoop
 
         var (loop, unsupported) = Create(testAssembly, root);
         await Protocol.WriteAsync(replies, new HostReady(unsupported));
+        Trial.Mark("host ready");
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
             var result = loop.Run(request.Environment, request.Run, request.Files);
@@ -49,7 +50,9 @@ internal sealed class HostLoop
         try
         {
             var framework = new FrameworkContext(testAssembly);
+            Trial.Mark("host context");
             var (runner, unsupported) = TestRunners.Find(testAssembly, framework);
+            Trial.Mark("host runner found");
             StoppedRun.Install();
             return runner is null
                 ? (null, unsupported)
@@ -64,6 +67,7 @@ internal sealed class HostLoop
 
     private WarmResult Run(Dictionary<string, string> environment, WarmRun run, Dictionary<string, string> files)
     {
+        Trial.Mark("run asked");
         try
         {
             var paths = placed.Place(files);
@@ -81,8 +85,10 @@ internal sealed class HostLoop
         foreach (var (name, value) in environment)
             Environment.SetEnvironmentVariable(name, value);
 
+        Trial.Mark("run placed");
         StoppedRun.End();
         var (result, context, isolated, unsafeCode, other) = RunOnce(run);
+        Trial.Mark($"run tests done {result.Passed} passed {result.Failed} failed");
         if (other is not null)
         {
             var problem = $"The run loaded another {other} than the one put in place.";
@@ -109,6 +115,7 @@ internal sealed class HostLoop
         // the code of the mutant is gone, but they may have changed the process after the first check.
         if (retired is null && run.StopAtFirstFailure && result.Failed > 0)
             retired = state.Restore();
+        Trial.Mark("run restored");
         return result with { Retired = retired };
     }
 

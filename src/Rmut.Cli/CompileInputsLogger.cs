@@ -13,8 +13,9 @@ internal sealed record BuildStep(string Task, string File, string? Assembly = nu
 /// <param name="Settings">
 /// The values of <see cref="CompileInputsLogger.SettingNames"/>, once for each time that MSBuild loaded the production project.
 /// </param>
+/// <param name="Outputs">The assemblies that each project would build, one for each target framework that MSBuild loaded.</param>
 internal sealed record BuildRecord(string Sdk, CompilerInputs[] Production, CompilerInputs[] Others, BuildStep[] Steps,
-    Dictionary<string, string>[] Settings);
+    Dictionary<string, string>[] Settings, Dictionary<string, string[]> Outputs);
 
 // Runs inside the SDK's MSBuild process during the baseline build.
 public sealed class CompileInputsLogger : ILogger
@@ -29,6 +30,7 @@ public sealed class CompileInputsLogger : ILogger
     private readonly Dictionary<BuildEventContext, Capture> compilations = [];
     private readonly HashSet<BuildStep> steps = [];
     private readonly List<Dictionary<string, string>> settings = [];
+    private readonly HashSet<(string Project, string Path)> outputs = [];
     private string request = "";
     private string production = "";
 
@@ -46,8 +48,13 @@ public sealed class CompileInputsLogger : ILogger
         // These are the final values, whether a project, a package, the environment or a response file set them.
         eventSource.AnyEventRaised += (_, raised) =>
         {
-            if (raised is ProjectEvaluationFinishedEventArgs { Properties: { } properties, ProjectFile: { } file } && IsProduction(file))
-                settings.Add(ReadSettings(properties));
+            if (raised is not ProjectEvaluationFinishedEventArgs { Properties: { } properties, ProjectFile: { } file })
+                return;
+            if (IsProduction(file))
+                settings.Add(ReadSettings(properties, SettingNames));
+            // A project for several target frameworks is also loaded without one, and then names no assembly.
+            if (ReadSettings(properties, ["TargetPath"]).Values.SingleOrDefault() is { Length: > 0 } path)
+                outputs.Add((file, path));
         };
         eventSource.MessageRaised += (_, message) =>
         {
@@ -75,18 +82,20 @@ public sealed class CompileInputsLogger : ILogger
         {
             steps.UnionWith(restore.Steps);
             settings.AddRange(restore.Settings);
+            outputs.UnionWith(restore.Outputs.SelectMany(output => output.Value, (output, path) => (output.Key, path)));
         }
         var compiles = compilations.Values
             .Select(capture => new CompilerInputs(capture.Project, capture.Arguments, capture.GeneratedSources))
             .ToLookup(compile => IsProduction(compile.Project));
         File.WriteAllText(result, JsonSerializer.Serialize(new BuildRecord(AppContext.BaseDirectory,
-            [.. compiles[true]], [.. compiles[false]], [.. steps], [.. settings])));
+            [.. compiles[true]], [.. compiles[false]], [.. steps], [.. settings],
+            outputs.GroupBy(output => output.Project).ToDictionary(group => group.Key, group => group.Select(output => output.Path).ToArray()))));
     }
 
     private bool IsProduction(string project) => string.Equals(project, production,
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
-    private static Dictionary<string, string> ReadSettings(IEnumerable properties)
+    private static Dictionary<string, string> ReadSettings(IEnumerable properties, string[] names)
     {
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var property in properties)
@@ -97,7 +106,7 @@ public sealed class CompileInputsLogger : ILogger
                 : (Read(property, "Name") ?? Read(property, "Key"), Read(property, "EvaluatedValue") ?? Read(property, "Value"));
             if (name is null)
                 throw new LoggerException("The properties of the project could not be read.");
-            if (SettingNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+            if (names.Contains(name, StringComparer.OrdinalIgnoreCase))
                 values[name] = value ?? "";
         }
         return values;

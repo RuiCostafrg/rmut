@@ -58,18 +58,20 @@ internal sealed class WarmExecution : IAsyncDisposable
     public bool Unsupported => host.Unsupported is not null;
 
     private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log,
-        int killsPerControl)
+        int killsPerControl, WarmTestHost? prestarted)
     {
         this.killsPerControl = killsPerControl;
         this.expectedTests = expectedTests;
         this.select = select;
         this.log = log;
-        host = new WarmTestHost(cancellation =>
-        {
-            var copy = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
-            return new WarmWorkspace(copy.Root, copy.Map(testAssembly), copy);
-        }, timeout);
+        host = prestarted ?? NewHost(template, testAssembly, timeout);
     }
+
+    public static WarmTestHost NewHost(Workspace template, string testAssembly, TimeSpan timeout) => new(cancellation =>
+    {
+        var copy = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
+        return new WarmWorkspace(copy.Root, copy.Map(testAssembly), copy);
+    }, timeout);
 
     /// <summary>Selects mutants that are all in the same build, each with its own value of one environment variable.</summary>
     public static SelectMutant BySwitch(string selector) => (id, _) =>
@@ -81,9 +83,9 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// </summary>
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, SelectMutant select,
         int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null,
-        int killsPerControl = DefaultKillsPerControl)
+        int killsPerControl = DefaultKillsPerControl, WarmTestHost? prestarted = null)
     {
-        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl);
+        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl, prestarted);
         try
         {
             var control = await execution.SelectAndRunAsync(null, new WarmRun(), cancellation);

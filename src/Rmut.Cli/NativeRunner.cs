@@ -43,6 +43,13 @@ internal static class NativeRunner
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
     {
+        var output = log;
+        log = text =>
+        {
+            Rmut.TestHost.Trial.Mark(text.Split('\n')[0][..Math.Min(110, text.Split('\n')[0].Length)]);
+            output(text);
+        };
+        log($"Trial, started: {Rmut.TestHost.Trial.Now.ToString("F6", System.Globalization.CultureInfo.InvariantCulture)} s");
         var assembly = typeof(NativeRunner).Assembly;
         var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
             .Single(attribute => attribute.Key == "RmutNativeRid").Value;
@@ -219,7 +226,7 @@ internal static class NativeRunner
                         cancellation.ThrowIfCancellationRequested();
                         if (engine.ExitCode != 0)
                             throw new IOException($"The Rust engine exited with code {engine.ExitCode}.");
-                        var validatedBaseline = await session.ValidateDeferredBaselineAsync(cancellation);
+                        var validatedBaseline = await session.ValidateDeferredBaselineAsync(cancellation, final: true);
                         return validatedBaseline is { Outcome: not Outcome.Passed }
                             ? new RunReport(validatedBaseline, [])
                             : finish.Report;

@@ -7,10 +7,12 @@ using Rmut.TestHost;
 switch (args)
 {
     case ["--serve", var pipeName, var root, var testAssembly]:
+        Trial.Mark("host main");
         await using (var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {
             await pipe.ConnectAsync(10_000);
+            Trial.Mark("host connected");
             using var reader = new StreamReader(pipe, leaveOpen: true);
             await using var writer = new StreamWriter(pipe, leaveOpen: true);
             await HostLoop.ServeAsync(testAssembly, root, reader, writer);

@@ -135,6 +135,16 @@ internal sealed class ProjectCompiler
         return problem;
     }
 
+    /// <summary>TRIAL: a hash of everything that the project declares, private members too, without the bodies.</summary>
+    public string? Declarations()
+    {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var stream = new MemoryStream();
+        var emitted = original.Emit(stream, options: new EmitOptions(metadataOnly: true, includePrivateMembers: true));
+        return emitted.Success ? Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream.ToArray())) +
+            FormattableString.Invariant($" {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalSeconds:F6}") : null;
+    }
+
     /// <summary>Compiles the unchanged project and compares every file with the one that MSBuild left.</summary>
     private string? VerifyOriginal()
     {

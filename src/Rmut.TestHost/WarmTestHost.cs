@@ -46,15 +46,12 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
         {
             if (current is null)
             {
-                Starts++;
-                current = HostProcess.Start(createWorkspace(cancellation));
-                await current.ConnectAsync(deadline.Token);
-                Unsupported = (await current.ReceiveAsync<HostReady>(deadline.Token)).Unsupported;
+                await StartAsync(cancellation, deadline.Token);
                 if (Unsupported is not null)
                     return result = new WarmResult(WarmOutcome.Unknown, Detail: Unsupported, Retired: Unsupported);
             }
 
-            await current.SendAsync(new HostRequest(new(environment), run ?? new WarmRun(), new(files ?? new Dictionary<string, string>())), deadline.Token);
+            await current!.SendAsync(new HostRequest(new(environment), run ?? new WarmRun(), new(files ?? new Dictionary<string, string>())), deadline.Token);
             result = await current.ReceiveAsync<WarmResult>(deadline.Token);
             if (result.Unsupported)
                 Unsupported = result.Detail;
@@ -74,6 +71,15 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             if (result is null or { Retired: not null })
                 await StopAsync();
         }
+    }
+
+    /// <summary>TRIAL: starts the process before the first run needs it.</summary>
+    public async Task StartAsync(CancellationToken cancellation, CancellationToken deadline)
+    {
+        Starts++;
+        current = HostProcess.Start(createWorkspace(cancellation));
+        await current.ConnectAsync(deadline);
+        Unsupported = (await current.ReceiveAsync<HostReady>(deadline)).Unsupported;
     }
 
     public async ValueTask DisposeAsync() => await StopAsync();

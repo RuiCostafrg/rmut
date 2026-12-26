@@ -32,6 +32,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         project = new OpenRequest(Path.Combine(record.Sdk, "Roslyn", "bincore"), Path.GetDirectoryName(compile.Project)!, compile.Arguments);
     }
 
+    public string? Declarations { get; private set; }
+
     public bool CompilerRuns => process is not null;
 
     /// <summary>
@@ -42,6 +44,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     {
         process = StartProcess();
         var reply = await AskAsync<Reply>(process, JsonSerializer.Serialize(project), cancellation);
+        if (reply.Status == CompileStatus.Emitted)
+            Declarations = reply.Detail;
         return reply.Status == CompileStatus.Emitted ? null : reply.Detail;
     }
 

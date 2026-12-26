@@ -48,6 +48,7 @@ jobs:
           name: measure-${{ matrix.copy }}
           path: |
             ${{ runner.temp }}/m/*/tool.log
+            ${{ runner.temp }}/m/*/tool-trace.log
             ${{ runner.temp }}/m/*/result.json
             ${{ runner.temp }}/m/*/rmut.json
             ${{ runner.temp }}/m/*/memory.jsonl

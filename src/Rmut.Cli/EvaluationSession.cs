@@ -7,6 +7,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Microsoft.CodeAnalysis.CSharp;
 using Rmut.Compiler;
+using Rmut.TestHost;
 
 namespace Rmut.Cli;
 
@@ -42,6 +43,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly RunRecord? runRecord;
     private IReadOnlyList<string>? changedSources;
     private string[] recordSources = [];
+    private Task<RunResult>? overlapped;
+    private RunResult? confirmed;
+    private Task<WarmTestHost?>? prestarted;
+    private string? declarations;
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -315,10 +320,17 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     private async Task<RunResult> EvaluateOriginalAsync(string privateProject, CancellationToken cancellation)
     {
+        Task<IReadOnlyList<string>?>? comparing = null;
         if (runRecord is not null)
         {
             var begun = Stopwatch.GetTimestamp();
-            changedSources = await runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation);
+            if (Trial.Has("compare") && runRecord.Guess(inputSnapshot!, cancellation) is { } guess)
+            {
+                changedSources = guess;
+                comparing = Task.Run(() => runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation), cancellation);
+            }
+            else
+                changedSources = await runRecord.FindBeforeBuildAsync(inputSnapshot!, privateProject, timeout, cancellation);
             log?.Invoke(FormattableString.Invariant($"Trial, compared: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
             if (changedSources is not null)
             {
@@ -331,7 +343,14 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
         var beginBuild = Stopwatch.GetTimestamp();
         var build = changedSources is null ? await BuildOriginalAsync(privateProject, cancellation)
-            : await BuildRecordingInputsAsync(privateProject, cancellation, reuse: true, skipAnalyzers: Environment.GetEnvironmentVariable("RMUT_TRIAL_ANALYZERS") is null);
+            : await BuildRecordingInputsAsync(privateProject, cancellation, reuse: true, skipAnalyzers: !Trial.Has("analyzers"));
+        if (comparing is not null && (await comparing is not { } actual || !actual.SequenceEqual(changedSources!)))
+        {
+            log?.Invoke("Trial, the comparison refused the reused build. Building again.");
+            changedSources = null;
+            RestoreCleanBaseline(cancellation);
+            build = await BuildOriginalAsync(privateProject, cancellation);
+        }
         log?.Invoke(FormattableString.Invariant($"Trial, built: {Stopwatch.GetElapsedTime(beginBuild).TotalSeconds:F6} s"));
         if (build.Outcome != Outcome.Passed)
             return build;
@@ -356,10 +375,39 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
             ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
             : null;
+        if (runRecord is not null && buildMutantsInMemory && Trial.Has("baseline"))
+        {
+            overlapped = Task.Run(() => TestInCopyAsync(privateProject, cancellation), cancellation);
+            return new RunResult(Outcome.Passed);
+        }
         var result = await TestAsync(privateProject, cancellation);
         if (result.Outcome == Outcome.Passed)
             seed?.Commit();
         return result;
+    }
+
+    /// <summary>TRIAL: the tests of the original code in a copy, so that the compiler can use the workspace meanwhile.</summary>
+    private async Task<RunResult> TestInCopyAsync(string privateProject, CancellationToken cancellation)
+    {
+        var started = Stopwatch.GetTimestamp();
+        using var copy = new Workspace(projectBuildSnapshot!.Root, cancellation, includeBuildOutputs: true);
+        var result = await TestAsync(Path.Combine(copy.Root, Path.GetRelativePath(baselineWorkspace.Root, privateProject)), cancellation);
+        log?.Invoke(FormattableString.Invariant($"Trial, overlapped baseline: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        return result;
+    }
+
+    private async Task<RunResult> ConfirmOverlappedAsync(CancellationToken cancellation)
+    {
+        if (confirmed is not null)
+            return confirmed;
+        var result = await overlapped!;
+        if (result.Outcome != Outcome.Passed)
+        {
+            log?.Invoke($"Baseline: {result.Outcome} while other work ran. Repeating it alone.");
+            result = await TestInCopyAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+        }
+        log?.Invoke($"Baseline: {result.Outcome}");
+        return confirmed = result;
     }
 
     private async Task<RunResult> BuildOriginalAsync(string privateProject, CancellationToken cancellation)
@@ -520,7 +568,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<string?> QueryTestTargetAsync(string privateProject, CancellationToken cancellation)
     {
         // The original build may have named the test assembly, which saves starting MSBuild only to ask.
-        if (recordedTestTarget is { } recorded && Path.IsPathFullyQualified(recorded) &&
+        var known = recordedTestTarget ?? (buildRecord?.Outputs.GetValueOrDefault(privateProject) is [var output] ? output : null);
+        if (known is { } recorded && Path.IsPathFullyQualified(recorded) &&
             Workspace.Contains(baselineWorkspace.Root, recorded))
         {
             log?.Invoke("Test assembly known from the original build.");
@@ -588,10 +637,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     public bool RetryWithFreshExecution { get; private set; }
 
-    public bool BaselineDeferred => baselinePending || deferredBaseline is not null;
+    public bool BaselineDeferred => overlapped is not null || baselinePending || deferredBaseline is not null;
 
-    public async Task<RunResult?> ValidateDeferredBaselineAsync(CancellationToken cancellation)
+    public async Task<RunResult?> ValidateDeferredBaselineAsync(CancellationToken cancellation, bool final = false)
     {
+        // The engine goes on, and the result is awaited before the first mutant is tested.
+        if (overlapped is not null)
+            return final ? await ConfirmOverlappedAsync(cancellation) : new RunResult(Outcome.Passed);
         await CompleteCacheValidationAsync();
         if (!baselinePending)
             return deferredBaseline;
@@ -757,6 +809,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 timeout, cancellation);
             log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         }
+        var reuseFailures = false;
+        if (runRecord is not null && buildMutantsInMemory)
+        {
+            if (Trial.Has("host") && changedSources is { Count: > 0 })
+                prestarted = Task.Run(() => PrestartAsync(cancellation), cancellation);
+            var compiled = await PrepareInMemoryAsync(cancellation);
+            var parts = inMemoryBuild?.Declarations?.Split(' ');
+            declarations = parts?[0];
+            log?.Invoke($"Trial, declarations hashed: {parts?[1]} s");
+            reuseFailures = compiled is not null && declarations is not null && declarations == runRecord.Declarations &&
+                changedSources?.Any(file => File.ReadAllText(Path.Combine(inputSnapshot!.Root, file)).Contains("global using", StringComparison.Ordinal)) == false;
+            log?.Invoke($"Trial, build failures reused: {reuseFailures}");
+        }
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -778,7 +843,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
                 changedSources?.Contains(displayPath) == false ? UnchangedFile : null,
-                changedSources?.Contains(displayPath) == false ? runRecord!.Failures : null));
+                reuseFailures && changedSources?.Contains(displayPath) == false ? runRecord!.Failures : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
@@ -799,7 +864,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
         var begun = Stopwatch.GetTimestamp();
-        runRecord.Save(recordSources, report.Mutants.Where(mutant => mutant.Outcome == Outcome.BuildFailed).ToDictionary(mutant => mutant.Id, mutant => mutant.Details ?? ""));
+        runRecord.Save(recordSources, report.Mutants.Where(mutant => mutant.Outcome == Outcome.BuildFailed).ToDictionary(mutant => mutant.Id, mutant => mutant.Details ?? ""), declarations);
         log?.Invoke(FormattableString.Invariant($"Trial, saved: {Stopwatch.GetElapsedTime(begun).TotalSeconds:F6} s"));
         if (changedSources is null)
             return report;
@@ -813,6 +878,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         cancellation.ThrowIfCancellationRequested();
         if (buildMutantsInMemory && await EvaluateInMemoryAsync(id, originals[index], mutatedSource, cancellation) is { } result)
             return result;
+        if (overlapped is not null && (await ConfirmOverlappedAsync(cancellation)).Outcome != Outcome.Passed)
+            return new RunResult(Outcome.RunnerError, "The original tests did not pass.");
         try
         {
             using var workspace = new Workspace(inputSnapshot?.Root ?? root, cancellation);
@@ -882,7 +949,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return null;
 
             await mutants.AddAsync(id, baselineWorkspace.Map(InputPath(source)), mutatedSource, cancellation);
-            if (await mutants.HasCopyAsync(id, cancellation))
+            var hasCopy = await mutants.HasCopyAsync(id, cancellation);
+            if (overlapped is not null && (await ConfirmOverlappedAsync(cancellation)).Outcome != Outcome.Passed)
+                return new RunResult(Outcome.RunnerError, "The original tests did not pass.");
+            if (hasCopy)
             {
                 if (!warmInMemoryDecided)
                     await StartWarmWithCopiesAsync(projectBuildSnapshot!, mutants, source, cancellation);
@@ -972,7 +1042,30 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return;
         }
         warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
-            log, cancellation, source, killsPerControl);
+            log, cancellation, source, killsPerControl, await TakePrestartedAsync());
+    }
+
+    private async Task<WarmTestHost?> TakePrestartedAsync()
+    {
+        var started = prestarted;
+        prestarted = null;
+        return started is null ? null : await started;
+    }
+
+    /// <summary>TRIAL: starts the warm process while the mutants are compiled, once the tests of the original code passed.</summary>
+    private async Task<WarmTestHost?> PrestartAsync(CancellationToken cancellation)
+    {
+        if (overlapped is not null && (await overlapped).Outcome != Outcome.Passed)
+            return null;
+        var project = baselineWorkspace.Map(InputPath(testProject));
+        if (buildRecord?.Outputs.GetValueOrDefault(project) is not [var target] || projectBuildSnapshot is not { } snapshot)
+            return null;
+        var host = WarmExecution.NewHost(snapshot, Path.Combine(snapshot.Root, Path.GetRelativePath(baselineWorkspace.Root, target)), timeout);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(timeout);
+        await host.StartAsync(cancellation, deadline.Token);
+        log?.Invoke("Trial, the warm process waits.");
+        return host;
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
