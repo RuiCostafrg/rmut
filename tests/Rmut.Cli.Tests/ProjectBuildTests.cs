@@ -463,9 +463,10 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log, bool warm = false) =>
+        public Task<RunReport> RunReusedAsync(bool skipAnalyzers, bool compilerServer, Action<string> log, bool warm = false,
+            string? testFramework = null) =>
             NativeRunner.RunAsync(options with { Switched = true, ReuseProjectBuild = true, WarmTestHost = warm,
-                UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers },
+                UseProjectCompilerServer = compilerServer, SkipOriginalAnalyzers = skipAnalyzers, TestFramework = testFramework },
                 TimeSpan.FromMinutes(2), log, default);
 
         public Task<RunReport> RunStrykerAsync(bool switched, Action<string> log) =>
