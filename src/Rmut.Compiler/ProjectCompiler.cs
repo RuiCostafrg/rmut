@@ -135,6 +135,18 @@ internal sealed class ProjectCompiler
         return problem;
     }
 
+    /// <summary>
+    /// Returns the hash of what the original project declares, or null when the project treats a warning as an error.
+    /// </summary>
+    public string? HashDeclarations()
+    {
+        if (noCopies is not null)
+            return null;
+        Compilation compilation = original;
+        generators?.RunGeneratorsAndUpdateCompilation(original, out compilation, out _);
+        return Declarations.Hash(original.SyntaxTrees, compilation);
+    }
+
     /// <summary>Compiles the unchanged project and compares every file with the one that MSBuild left.</summary>
     private string? VerifyOriginal()
     {

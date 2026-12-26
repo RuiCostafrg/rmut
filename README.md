@@ -70,7 +70,7 @@ Know this before you use it:
 
 ### Reusing the last build
 
-Two more options make a run after an edit faster. Both are off by default, and they work with `--mutant-build in-memory`
+Three more options help with a run after an edit. All are off by default, and they work with `--mutant-build in-memory`
 or `method-copies`.
 
 - `--last-build reuse` needs `--since-last-run`. Rmut also keeps the original build in that directory, and the next run
@@ -80,7 +80,14 @@ or `method-copies`.
 - `--original-build without-analyzers` does not run code analyzers in the original build. Read
   [what that means](#reusing-the-project-build) before you use it.
 
-Neither option needs the other. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
+- `--last-build-failures reuse` needs `--since-last-run`. Mutants of unchanged files that did not compile in the last run
+  are reported as build failures again, with `"reused": true` in the JSON report, and not as `ignored`. Rmut does this
+  only if the edit changed nothing except the bodies of methods and properties, because anything else, such as a
+  signature, a constant, an attribute or a `global using`, can decide whether another file compiles. The project
+  must also not treat warnings as errors, apart from the two that the SDK always does. As in a full run, build failures
+  set the exit code to 1.
+
+None of these options needs the others. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
 again, so a floating package version stays the same until a full build.
 
 ### Discovery modes

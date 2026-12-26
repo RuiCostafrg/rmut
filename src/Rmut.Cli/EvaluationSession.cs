@@ -11,7 +11,8 @@ using Rmut.Compiler;
 namespace Rmut.Cli;
 
 /// <param name="Skipped">Why no mutant of this file is tested, or null when they are tested.</param>
-internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null);
+/// <param name="Failures">The errors of the mutants that do not compile, by ID, when the last run already found them.</param>
+internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null, Dictionary<string, string>? Failures = null);
 internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
@@ -42,6 +43,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly RunRecord? runRecord;
     private IReadOnlyList<string>? changedSources;
     private string[] compiledSources = [];
+    private readonly bool reuseFailures;
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -143,8 +145,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (options.RunRecord is { } record)
+        {
+            reuseFailures = record.ReuseFailures;
             runRecord = RunRecord.Open(record.Directory, record.InputsPath, root,
                 $"{project}:{testProject}:{record.Configuration}", options.Json, log, record.ReuseBuild);
+        }
         if (cache is not null || options.ProjectArtifacts is not null || runRecord is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -802,6 +807,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         }
         compiledSources = paths;
+        var failures = reuseFailures && result.Outcome == Outcome.Passed ? await FindLastFailuresAsync(cancellation) : null;
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -822,7 +828,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
-                changedSources?.Contains(displayPath) == false ? UnchangedFile : null));
+                changedSources?.Contains(displayPath) == false ? UnchangedFile : null,
+                changedSources?.Contains(displayPath) == false ? failures : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
@@ -830,6 +837,33 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (changedSources is not null)
             log?.Invoke($"Partial run: {changedSources.Count} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
+    }
+
+    /// <summary>
+    /// Returns the mutants that the compiler rejected in the last run, when it would reject them again. Their own files did
+    /// not change, so only the declarations of the changed files could make a difference.
+    /// </summary>
+    private async Task<Dictionary<string, string>?> FindLastFailuresAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            // The compiler process also hashes the declarations for the record of this run.
+            await PrepareInMemoryAsync(cancellation);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            await StopInMemoryAsync(ex);
+        }
+        if (changedSources is null)
+            return null;
+        var refusal = inMemoryBuild?.Declarations is not { } declarations ? "The declarations of the project cannot be compared."
+            : runRecord!.Failures is not { } last ? "The last run did not record them."
+            : last.Declarations != declarations ? "The edit changed what the project declares."
+            : null;
+        if (refusal is null)
+            return runRecord!.Failures!.Details;
+        log?.Invoke($"Not reusing build failures: {refusal}");
+        return null;
     }
 
     private const string UnchangedFile = "This file did not change since the last run.";
@@ -842,11 +876,22 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
-        runRecord.Save(FindBuildToKeep());
+        // Only an error of the C# compiler depends on nothing but the sources, the references and the options.
+        runRecord.Save(FindBuildToKeep(), inMemoryBuild?.Declarations is not { } declarations ? null
+            : new LastFailures(declarations, report.Mutants
+                .Where(mutant => mutant.Outcome == Outcome.BuildFailed && mutant.Details?.Contains("error CS", StringComparison.Ordinal) == true)
+                .ToDictionary(mutant => mutant.Id, mutant => mutant.Details!)));
         if (changedSources is null)
             return report;
+        report = report with
+        {
+            Mutants = [.. report.Mutants.Select(mutant => mutant.Outcome == Outcome.BuildFailed && !changedSources.Contains(mutant.Path)
+                ? mutant with { Reused = true } : mutant)]
+        };
         var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });
         log?.Invoke($"Partial run: {untested} mutants in unchanged files were not tested.");
+        if (report.Mutants.Count(mutant => mutant.Reused) is > 0 and var reused)
+            log?.Invoke($"Partial run: {reused} build failures in unchanged files were reused from the last run.");
         return report with { Partial = new PartialRun(changedSources, untested) };
     }
 
@@ -907,7 +952,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var refusal = "The original build did not record one compile of the production project.";
         if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
             (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
-                productionOutput ?? "", productionReference, timeout, cancellation);
+                productionOutput ?? "", productionReference, timeout, cancellation, reuseFailures);
         log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
             $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector);

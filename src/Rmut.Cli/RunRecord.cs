@@ -12,6 +12,11 @@ internal sealed record PartialRun(IReadOnlyList<string> ChangedFiles, int Untest
 /// <param name="Sources">The source files that only the mutated project compiles, relative to the root.</param>
 internal sealed record LastBuild(string Root, string[] Sources, BuildRecord Record);
 
+/// <summary>The mutants that the compiler rejected in a run.</summary>
+/// <param name="Declarations">The hash of what the project declared then.</param>
+/// <param name="Details">The errors, for the ID of each mutant.</param>
+internal sealed record LastFailures(string Declarations, Dictionary<string, string> Details);
+
 /// <summary>
 /// The inputs of the last complete run, so that the next one can test only the source files that changed since then.
 /// It can also keep the build of that run.
@@ -19,7 +24,8 @@ internal sealed record LastBuild(string Root, string[] Sources, BuildRecord Reco
 internal sealed class RunRecord : IDisposable
 {
     /// <param name="Report">The JSON report that the run wrote after it read its inputs, relative to the workspace.</param>
-    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null);
+    private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null,
+        LastFailures? Failures = null);
 
     /// <param name="Content">The hash of every file of the build.</param>
     private sealed record KeptBuild(string Content, string[] Sources, BuildRecord Record);
@@ -33,6 +39,9 @@ internal sealed class RunRecord : IDisposable
     private readonly string path;
     private FileStream? lease;
     private Entry? current;
+
+    /// <summary>The build failures of the run that the inputs were compared with.</summary>
+    public LastFailures? Failures { get; private set; }
 
     private string BuildPath => Path.Combine(directory, "build");
 
@@ -147,6 +156,8 @@ internal sealed class RunRecord : IDisposable
             var files = FingerprintFiles(inputs.Root, cancellation);
             current = new Entry(environment, files, report);
 
+            Failures = previous?.Failures;
+
             if (previous is null)
                 return (null, "there is no usable record of an earlier run");
             if (previous.Environment != environment)
@@ -169,7 +180,7 @@ internal sealed class RunRecord : IDisposable
     }
 
     /// <summary>Keeps the inputs of this run. Does nothing when they could not be determined.</summary>
-    public void Save(LastBuild? build = null)
+    public void Save(LastBuild? build = null, LastFailures? failures = null)
     {
         if (current is null)
             return;
@@ -177,7 +188,7 @@ internal sealed class RunRecord : IDisposable
         try
         {
             // If the run stops between these steps, the hash in the record does not match the build.
-            var entry = current with { Build = BuildRoot is null || build is null ? null : Keep(build) };
+            var entry = current with { Build = BuildRoot is null || build is null ? null : Keep(build), Failures = failures };
             File.WriteAllText(temporary, JsonSerializer.Serialize(entry, Protocol));
             File.Move(temporary, path, overwrite: true);
         }

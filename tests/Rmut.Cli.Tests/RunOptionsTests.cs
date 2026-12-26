@@ -93,6 +93,8 @@ public sealed class RunOptionsTests
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, RunRecord: new("d", "i")), options);
         Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --since-last-run d --cache-inputs i --last-build reuse".Split(' '), out options));
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, RunRecord: new("d", "i", ReuseBuild: true)), options);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --since-last-run d --cache-inputs i --last-build-failures reuse".Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, RunRecord: new("d", "i", ReuseFailures: true)), options);
         Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --original-build without-analyzers".Split(' '), out options));
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, SkipOriginalAnalyzers: true), options);
     }
@@ -104,6 +106,7 @@ public sealed class RunOptionsTests
     [InlineData(" --test-framework net10.0")]
     [InlineData(" --execution switched")]
     [InlineData(" --mutant-build in-memory --last-build reuse")]
+    [InlineData(" --mutant-build in-memory --last-build-failures reuse")]
     [InlineData(" --mutant-build in-memory --original-build without-analyzers")]
     public void ARecordBelongsToTheOptionsOfItsRun(string other)
     {
@@ -128,6 +131,9 @@ public sealed class RunOptionsTests
     [InlineData(Required + " --since-last-run d --cache-inputs i --outcome-cache c")]
     [InlineData(Required + " --since-last-run d --cache-inputs i --last-build reuse")]
     [InlineData(Required + " --mutant-build in-memory --last-build reuse")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --last-build-failures reuse")]
+    [InlineData(Required + " --mutant-build in-memory --last-build-failures reuse")]
+    [InlineData(Required + " --mutant-build in-memory --since-last-run d --cache-inputs i --last-build-failures other")]
     [InlineData(Required + " --mutant-build in-memory --since-last-run d --cache-inputs i --last-build other")]
     [InlineData(Required + " --original-build without-analyzers")]
     [InlineData(Reuse + " --original-build normal --switched-original-build normal")]

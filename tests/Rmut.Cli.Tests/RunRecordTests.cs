@@ -1,3 +1,6 @@
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Rmut.Compiler;
 using Xunit;
 
 namespace Rmut.Cli.Tests;
@@ -110,6 +113,93 @@ public sealed partial class MutationRunnerTests
         {
             var lines = new List<string>();
             return (await fixture.RunRecordedAsync(storage.Directory, lines.Add, copies: true, reuseBuild: true, skipAnalyzers: skipAnalyzers), lines);
+        }
+    }
+
+    [Fact]
+    public async Task BuildFailuresAreReusedUntilTheDeclarationsChange()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        using var storage = new TemporaryDirectory();
+        const string Edited = "global using System.Text;\npublic static class Edited { public static int Value() => 4 - 3; }\n";
+        fixture.Add("prod/Edited.cs", Edited);
+
+        var (first, log) = await RunAsync();
+        var failures = first.Mutants.Where(mutant => mutant is { Path: "prod/Calculator.cs", Outcome: Outcome.BuildFailed }).ToArray();
+        Assert.True(failures.Length != 0, string.Join('\n', log));
+        Assert.DoesNotContain(first.Mutants, mutant => mutant.Reused);
+
+        // Twice, because the second run reads what the first partial run recorded.
+        foreach (var body in new[] { "5 - 3", "6 - 3" })
+        {
+            fixture.Replace("prod/Edited.cs", Edited.Replace("4 - 3", body, StringComparison.Ordinal));
+            var (edited, _) = await RunAsync();
+            Assert.Equal(failures.Select(mutant => mutant with { Reused = true }), edited.Mutants.Where(mutant => mutant.Outcome == Outcome.BuildFailed));
+            Assert.All(edited.Mutants.Where(mutant => mutant is { Path: "prod/Calculator.cs", Reused: false }), mutant => Assert.Equal(Outcome.Ignored, mutant.Outcome));
+            Assert.Contains(edited.Mutants, mutant => mutant is { Path: "prod/Edited.cs", Outcome: Outcome.Survived });
+        }
+
+        fixture.Replace("prod/Edited.cs", Edited.Replace("global using System.Text;", "", StringComparison.Ordinal));
+        var (changed, changedLog) = await RunAsync();
+        Assert.Contains("Not reusing build failures: The edit changed what the project declares.", changedLog);
+        Assert.All(changed.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs"), mutant => Assert.Equal(Outcome.Ignored, mutant.Outcome));
+        Assert.Equal(["prod/Edited.cs"], changed.Partial?.ChangedFiles);
+
+        async Task<(RunReport, List<string>)> RunAsync()
+        {
+            var lines = new List<string>();
+            return (await fixture.RunRecordedAsync(storage.Directory, lines.Add, copies: true, reuseFailures: true), lines);
+        }
+    }
+
+    [Theory]
+    [InlineData("return 1;", "return 2 + Local(); int Local() => 3;", true)]
+    [InlineData("=> 4;", "{ get { return 5; } }", true)]
+    [InlineData("// comment", "// another", true)]
+    [InlineData("global using System.Text;", "", false)]
+    [InlineData("global using System.Text;", "global using System.Text; global using System.IO;", false)]
+    [InlineData("Limit = 1", "Limit = 2", false)]
+    [InlineData("private int Hidden(int value)", "private int Hidden(long value)", false)]
+    [InlineData("private int Hidden(int value)", "private int Hidden(int other)", false)]
+    [InlineData("AssemblyTitle(\"a\")", "AssemblyTitle(\"b\")", false)]
+    [InlineData("partial void Unused(int value);", "partial void Unused(long value);", false)]
+    [InlineData("string? Name", "string Name", false)]
+    [InlineData("class C", "sealed class C", false)]
+    public void OnlyMethodBodiesKeepTheDeclarations(string original, string edit, bool same)
+    {
+        const string Source = """
+            global using System.Text;
+            [assembly: System.Reflection.AssemblyTitle("a")]
+            // comment
+            public partial class C
+            {
+                private const int Limit = 1;
+                public string? Name = "";
+                public int Property => 4;
+                private int Hidden(int value) { return 1; }
+                partial void Unused(int value);
+            }
+            """;
+        Assert.Contains(original, Source, StringComparison.Ordinal);
+        var before = Hash(Source);
+        Assert.NotNull(before);
+
+        var after = Hash(Source.Replace(original, edit, StringComparison.Ordinal));
+
+        Assert.NotNull(after);
+        Assert.Equal(same, before == after);
+        Assert.Null(Hash(Source + "class C {"));
+
+        static string? Hash(string source)
+        {
+            var tree = CSharpSyntaxTree.ParseText(source);
+            var references = ((string)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES")!).Split(Path.PathSeparator)
+                .Where(path => Path.GetFileName(path) is "System.Private.CoreLib.dll" or "System.Runtime.dll")
+                .Select(path => MetadataReference.CreateFromFile(path));
+            var compilation = CSharpCompilation.Create("a", [tree], references, new CSharpCompilationOptions(
+                OutputKind.DynamicallyLinkedLibrary, deterministic: true, nullableContextOptions: NullableContextOptions.Enable));
+            return Declarations.Hash([tree], compilation);
         }
     }
 
@@ -275,13 +365,13 @@ public sealed partial class MutationRunnerTests
     private sealed partial class Fixture
     {
         public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false,
-            bool reuseBuild = false, bool skipAnalyzers = false)
+            bool reuseBuild = false, bool skipAnalyzers = false, bool reuseFailures = false)
         {
             var manifest = Path.Combine(storage.FullName, "inputs.json");
             File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
             return NativeRunner.RunAsync(options with
             {
-                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild), SkipOriginalAnalyzers = skipAnalyzers,
+                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild, ReuseFailures: reuseFailures), SkipOriginalAnalyzers = skipAnalyzers,
                 Switched = switched, ReuseProjectBuild = switched,
                 BuildMutantsInMemory = copies, WarmTestHost = copies, MethodCopies = copies
             }, TimeSpan.FromMinutes(2), log, default);

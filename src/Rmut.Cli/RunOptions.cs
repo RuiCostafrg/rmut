@@ -8,7 +8,9 @@ internal sealed record ProjectArtifactOptions(string Directory, string InputsPat
 
 /// <param name="Configuration">The options that the user gave. A run can start over with others.</param>
 /// <param name="ReuseBuild">Whether to keep the original build too, and to start from the one of the last run.</param>
-internal sealed record RunRecordOptions(string Directory, string InputsPath, string? Configuration = null, bool ReuseBuild = false);
+/// <param name="ReuseFailures">Whether to repeat the build failures of files that did not change since the last run.</param>
+internal sealed record RunRecordOptions(string Directory, string InputsPath, string? Configuration = null, bool ReuseBuild = false,
+    bool ReuseFailures = false);
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
@@ -32,7 +34,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run" or "--last-build" or "--original-build") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run" or "--last-build" or "--last-build-failures" or "--original-build") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -93,6 +95,10 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         // Only these mutant builds keep a copy of the original build.
         var lastBuild = paths.GetValueOrDefault("--last-build", "ignore");
         if (lastBuild is not ("ignore" or "reuse") || (lastBuild == "reuse" && (record is null || !inMemory)))
+            return false;
+
+        var lastFailures = paths.GetValueOrDefault("--last-build-failures", "ignore");
+        if (lastFailures is not ("ignore" or "reuse") || (lastFailures == "reuse" && (record is null || !inMemory)))
             return false;
 
         var compiler = paths.GetValueOrDefault("--switched-compiler", "standalone");
@@ -164,7 +170,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             projectBuild == "reuse-baseline", projectCompiler == "private-server", originalBuild == "without-analyzers",
             artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!),
             inMemory, mutantBuild == "method-copies",
-            RunRecord: record is null ? null : new RunRecordOptions(record, inputs!, ReuseBuild: lastBuild == "reuse"));
+            RunRecord: record is null ? null : new RunRecordOptions(record, inputs!, ReuseBuild: lastBuild == "reuse", ReuseFailures: lastFailures == "reuse"));
         return true;
     }
 }
