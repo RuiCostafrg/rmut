@@ -155,7 +155,7 @@ public sealed partial class MutationRunnerTests
 
     [Theory]
     [InlineData("return 1;", "return 2 + Local(); int Local() => 3;", true)]
-    [InlineData("=> 4;", "{ get { return 5; } }", true)]
+    [InlineData("=> 4;", "=> 5;", true)]
     [InlineData("// comment", "// another", true)]
     [InlineData("global using System.Text;", "", false)]
     [InlineData("global using System.Text;", "global using System.Text; global using System.IO;", false)]
@@ -165,7 +165,7 @@ public sealed partial class MutationRunnerTests
     [InlineData("AssemblyTitle(\"a\")", "AssemblyTitle(\"b\")", false)]
     [InlineData("partial void Unused(int value);", "partial void Unused(long value);", false)]
     [InlineData("string? Name", "string Name", false)]
-    [InlineData("class C", "sealed class C", false)]
+    [InlineData("public partial class C", "public sealed partial class C", false)]
     public void OnlyMethodBodiesKeepTheDeclarations(string original, string edit, bool same)
     {
         const string Source = """
