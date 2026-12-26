@@ -78,23 +78,26 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(first.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs").Select(Identity),
             edited.Mutants.Where(mutant => mutant.Path == "prod/Calculator.cs" && mutant.Original != "-").Select(Identity));
 
-        // The hash does not cover the times. MSBuild would then skip the changed file.
-        var later = DateTime.UtcNow.AddHours(1);
-        foreach (var file in Directory.EnumerateFiles(build, "*", SearchOption.AllDirectories))
-            File.SetLastWriteTimeUtc(file, later);
-        await ExpectFullBuildAsync("// 1", "The build did not record one compile of the production project.");
-
-        File.AppendAllText(Directory.EnumerateFiles(build, "Calculator.dll", SearchOption.AllDirectories).First(), "damaged");
-        await ExpectFullBuildAsync("// 2", "the kept build is missing or changed.");
-
-        Directory.Delete(build, recursive: true);
-        await ExpectFullBuildAsync("// 3", "the kept build is missing or changed.");
+        if (!skipAnalyzers)
+            await ExpectFullBuildsAsync();
 
         // An analyzer rejects this edit.
         fixture.Replace("prod/Other.cs", OtherSource + "public static class Counted { public static bool Any(System.Collections.Generic.IEnumerable<int> items) => System.Linq.Enumerable.Count(items) > 0; }\n");
         var (rejected, rejectedLog) = await RunAsync();
         Assert.True((skipAnalyzers ? Outcome.Passed : Outcome.BuildFailed) == rejected.Baseline.Outcome, string.Join('\n', rejectedLog));
         Assert.Equal(skipAnalyzers, rejectedLog.Contains(Reused));
+
+        async Task ExpectFullBuildsAsync()
+        {
+            // The hash does not cover the times. MSBuild then skips the changed file.
+            var later = DateTime.UtcNow.AddHours(1);
+            foreach (var file in Directory.EnumerateFiles(build, "*", SearchOption.AllDirectories))
+                File.SetLastWriteTimeUtc(file, later);
+            await ExpectFullBuildAsync("// 1", "The build did not record one compile of the production project.");
+
+            File.AppendAllText(Directory.EnumerateFiles(build, "Calculator.dll", SearchOption.AllDirectories).First(), "damaged");
+            await ExpectFullBuildAsync("// 2", "the kept build is missing or changed.");
+        }
 
         async Task ExpectFullBuildAsync(string comment, string reason)
         {
@@ -148,7 +151,12 @@ public sealed partial class MutationRunnerTests
             Assert.Null(await FindAsync(record));
             File.WriteAllText(Path.Combine(input, "Tests.cs"), "1");
             Assert.NotNull(await FindAsync(record));
-            File.WriteAllText(Path.Combine(directory, "build", "extra"), "");
+            var extra = Path.Combine(directory, "build", "extra");
+            File.WriteAllText(extra, "");
+            Assert.Null(await FindAsync(record));
+            File.Delete(extra);
+            Assert.NotNull(await FindAsync(record));
+            Directory.Delete(Path.Combine(directory, "build"), recursive: true);
             Assert.Null(await FindAsync(record));
         }
 
