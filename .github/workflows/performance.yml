@@ -16,6 +16,11 @@ on:
 permissions:
   contents: read
 
+# A new commit on a pull request cancels the run of the older commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # GitHub checks out a pull request as its merge into the target branch, so the
   # first parent is the exact code that the change is applied to. On main it is
