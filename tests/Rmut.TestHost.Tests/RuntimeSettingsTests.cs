@@ -58,5 +58,32 @@ public sealed class RuntimeSettingsTests : IDisposable
         Assert.Equal(content is not null, File.Exists(Original));
     }
 
+    [Theory]
+    [InlineData("{ }", 3)]
+    [InlineData("{ \"System.Runtime.TieredPGO\": true }", 3)]
+    [InlineData("{ \"System.Threading.ThreadPool.MinThreads\": 8 }", 8)]
+    [InlineData("{ \"System.Threading.ThreadPool.MaxThreads\": 2 }", null)]
+    public void SetsTheThreadPoolMinimumUnlessTheProjectConfiguresThePool(string properties, int? expected)
+    {
+        File.WriteAllText(Original, $$"""{ "runtimeOptions": { "configProperties": {{properties}} } }""");
+
+        using var settings = RuntimeSettings.Create(TestAssembly, 3);
+
+        var used = JsonNode.Parse(File.ReadAllText(settings.Path))!["runtimeOptions"]!["configProperties"]!;
+        Assert.Equal(expected, (int?)used["System.Threading.ThreadPool.MinThreads"]);
+    }
+
+    [Fact]
+    public void KeepsTheFileWithThePackageDirectoriesNextToTheChangedOne()
+    {
+        File.WriteAllText(Original, "{ \"runtimeOptions\": {} }");
+        File.WriteAllText(Path.Combine(directory.FullName, "Tests.runtimeconfig.dev.json"), "packages");
+
+        using var settings = RuntimeSettings.Create(TestAssembly, 3);
+
+        Assert.Contains("MinThreads\":3", File.ReadAllText(settings.Path));
+        Assert.Equal("packages", File.ReadAllText(Path.Combine(Path.GetDirectoryName(settings.Path)!, "Tests.runtimeconfig.dev.json")));
+    }
+
     public void Dispose() => directory.Delete(recursive: true);
 }

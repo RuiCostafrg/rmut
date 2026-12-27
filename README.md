@@ -68,6 +68,61 @@ Know this before you use it:
 - It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
   tests every file.
 
+### Reusing the last build
+
+Three more options help with a run after an edit. All are off by default, and they work with `--mutant-build in-memory`
+or `method-copies`.
+
+- `--last-build reuse` needs `--since-last-run`. Rmut also keeps the original build in that directory, and the next run
+  lets MSBuild compile only what the edit changed. It does so only if a partial run is possible and no file of the kept
+  build changed. In any other case it builds from the start and logs the reason. The kept build takes as much
+  disk space as the workspace with its `bin` and `obj` directories.
+- `--original-build without-analyzers` does not run code analyzers in the original build. Read
+  [what that means](#reusing-the-project-build) before you use it.
+- `--last-build-failures reuse` needs `--since-last-run`. Mutants of unchanged files that did not compile in the last run
+  are reported as build failures again, with `"reused": true` in the JSON report, and not as `ignored`. Rmut does this
+  only if the edit changed nothing except the bodies of methods and properties, because anything else, such as a
+  signature, a constant, an attribute or a `global using`, can decide whether another file compiles. The project
+  must also not treat warnings as errors, apart from the two that the SDK always does. As in a full run, build failures
+  set the exit code to 1.
+
+None of these options needs the others. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
+again, so a floating package version stays the same until a full build.
+
+The last build is reused only while [the environment stays the same](#testing-only-what-changed). Stryker.NET runs the
+analyzers in its build. If you skip them in Rmut, keep running them in your normal build.
+
+After an edit of one SmartEnum file, on six GitHub machines with two CPUs and five pairs of runs each, Rmut took this
+share of Stryker.NET 5.1.0's time and peak memory with the last build and its failures reused:
+
+| Analyzers | Time, medians of the machines | Time, worst pair | Peak memory |
+| --- | --- | --- | --- |
+| Skipped | 0.45 to 0.48 | 0.56 | 0.58 to 0.69 |
+| Run | 0.50 to 0.53 | 0.58 | 0.71 to 0.86 |
+
+The project aims for at most 0.50 of the time and 0.80 of the memory in every pair. With analyzers, runs miss the time
+limit, and on some machines the memory limit too.
+
+### One more thread for the tests
+
+`--test-threads extra` starts the test processes with one more thread pool thread than the CPUs they may use. Without it,
+the xUnit adapter can block every pool thread, and the tests then wait up to about a second until .NET adds another. That
+happens mostly on machines with few CPUs. The option is off by default. It works with `--mutant-build in-memory` or
+`method-copies`, where it covers `dotnet test` and the warm test process, and with `--switched-baseline direct`, where it
+covers the original baseline test and the warm test process. `--switched-baseline-threads` is the older name.
+
+**A test that fails only when the pool is short of threads can pass, and Rmut would then miss that failure.** Under
+`dotnet test`, tests can also see the `DOTNET_ThreadPool_ForceMinWorkerThreads` variable. Only the test processes get the
+setting. Rmut leaves a thread pool alone that you configure in the environment, in the test project's runtime
+configuration or in a `.runsettings` file of the workspace. If the baseline does not pass with the extra thread, Rmut
+starts over, and the whole second run uses the default. The console and the JSON report, under `testThreads`, say which
+setting the run used and why.
+
+After an edit of one SmartEnum file, on six GitHub machines with two CPUs and 30 pairs of runs, Rmut took 0.47 to 0.49 of
+Stryker.NET's time without this option and 0.40 to 0.43 with it (medians of each machine). The worst pair was 0.50 without
+it and 0.43 with it. Both used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
+the same extra thread.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used
@@ -131,28 +186,21 @@ instead of being in memory together. MSBuild then finishes the build and must ac
 date. If it does not, Rmut starts over with the normal build. The option needs
 `--switched-compiler private-server-replay --switched-replay-process before-baseline-test`.
 
-With `--switched-baseline direct`, `--switched-baseline-threads extra` starts the original
-baseline test with one more thread pool thread than the CPUs it may use. Without it, the
-xUnit adapter can block every pool thread, and the test then waits about 0.8 seconds
-for .NET to add another. The setting is off by default. It
-reaches only that baseline test process, and Rmut leaves your own thread pool settings
-alone. If the baseline does not pass with it, Rmut starts over without it and reports
-that second result. One risk remains: a test that fails only when the pool is
-short of threads can pass, so Rmut would miss that failure. Tests can also see the
-`DOTNET_ThreadPool_ForceMinWorkerThreads` variable.
+With `--switched-baseline direct`, you can also use [`--test-threads extra`](#one-more-thread-for-the-tests).
 
 ### Reusing the project build
 
 These options are for projects that must be built and tested through their project file.
 They work with `--execution switched` and without `--switched-test-assembly`. All are off by default.
+`--original-build` also works with `--mutant-build in-memory` or `method-copies`.
 
 - `--switched-project-build reuse-baseline` lets MSBuild build the instrumented source on top of the original
   build, so it compiles only what changed. Rmut checks that the tests use the new assembly. If they
   do not, it builds in a clean copy and logs the reason. `--test-host warm` works with this option too.
 - `--switched-project-compiler private-server` lets the original build share one compiler process, which
   Rmut stops before the tests run.
-- `--switched-original-build without-analyzers` builds the original projects without code analyzers and
-  on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
+- `--original-build without-analyzers` (older name `--switched-original-build`) builds the original projects
+  without code analyzers and on one MSBuild node. Together with the private compiler, Rmut also restarts that compiler after each
   project with more than 150 source files, because it never gives memory back.
 - `--project-build-artifacts DIRECTORY` keeps the original build for the next run. It needs `--mutate-file` and a
   `--cache-inputs` file that lists every external input. The next run reuses the build only if nothing
