@@ -124,15 +124,10 @@ configuration or in a `.runsettings` file of the workspace. If the baseline does
 starts over, and the whole second run uses the default. The console and the JSON report, under `testThreads`, say which
 setting the run used and why.
 
-After an edit of one SmartEnum file, Rmut took 0.42 to 0.43 of Stryker.NET 5.1.0's time (medians of each machine), and 0.45
-in the worst of 60 pairs. That was in two runs ([first](https://github.com/RuiCostafrg/rmut/actions/runs/52165857522),
-[second](https://github.com/RuiCostafrg/rmut/actions/runs/52165875309)) on six GitHub machines with two CPUs each. The
-peak memory was at most 0.71 of Stryker.NET's. Without this option, an earlier run gave 0.47 to 0.49, and 0.50 in the worst
-of 30 pairs. All these runs used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
+After an edit of one SmartEnum file, on six GitHub machines with two CPUs and 30 pairs of runs, Rmut took 0.47 to 0.49 of
+Stryker.NET's time without this option and 0.40 to 0.43 with it (medians of each machine). The worst pair was 0.50 without
+it and 0.43 with it. Both used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
 the same extra thread.
-
-Stryker.NET ran there without coverage analysis and without stopping at the first failure. With its default settings it is
-faster, and Rmut took 0.55 to 0.56 of its time. The edited file has 8 tested mutants, so other edits can give other ratios.
 
 ### Discovery modes
 
