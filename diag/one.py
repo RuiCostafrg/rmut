@@ -20,8 +20,8 @@ COPIES = ["--discovery", "stryker", "--mutant-build", "method-copies", "--test-h
 RECORD = [*COPIES, "--since-last-run", str(kept), "--cache-inputs", str(out / "inputs.json")]
 REUSE = [*RECORD, "--last-build", "reuse", "--last-build-failures", "reuse"]
 OFF = [*REUSE, "--original-build", "without-analyzers"]
-VARIANTS = {"without analyzers": OFF, "compare during build": OFF, "with analyzers": REUSE}
-TRIALS = ("compare during build",)
+VARIANTS = {"without analyzers": OFF, "one more thread": OFF, "one more thread, with analyzers": REUSE}
+TRIALS = ("one more thread", "one more thread, with analyzers")
 CRASHES = "7F473713"
 def fresh(source, edit=True):
     shutil.rmtree(box, ignore_errors=True)
@@ -33,7 +33,7 @@ def fresh(source, edit=True):
 
 def rmut_run(name, directory, *, cgroup=parent, profile=False):
     directory.mkdir(exist_ok=True)
-    command = [*(["env", "RMUT_TRIAL=compare"] if name in TRIALS else []), str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
+    command = [*(["env", "RMUT_TRIAL=threads"] if name in TRIALS else []), str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
     r = run.execute(command, work, directory / "tool.log", 400, cgroup, profile=profile)
     log = (directory / "tool.log").read_text()
     report = json.loads((directory / "rmut.json").read_text())
@@ -43,7 +43,7 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
     r["phases"] = {k: float(v) for k, v in re.findall(r"^(Run record compared|In-memory build ready|Method copies ready.*?|In-memory build compiled.*?|Original baseline test): ([0-9.]+) s$", log, re.M)}
     r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in report["mutants"] if m["outcome"] != "ignored")
     if "seed" not in directory.name:
-        if "The build of the last run was reused. 1 source files changed." not in log or "build failures in unchanged files were reused" not in log or ("code analyzers off" in log) != (name != "with analyzers"): raise ValueError(f"Not as planned\n{log[:2500]}")
+        if "The build of the last run was reused. 1 source files changed." not in log or "build failures in unchanged files were reused" not in log or ("code analyzers off" in log) != ("with analyzers" not in name): raise ValueError(f"Not as planned\n{log[:2500]}")
         r["records"] = rmut_records(report, work)
         partial = report.get("partial") or sys.exit(f"Not a partial run\n{log[-4000:]}")
         if partial["changedFiles"] != [FILE]: sys.exit(str(partial))

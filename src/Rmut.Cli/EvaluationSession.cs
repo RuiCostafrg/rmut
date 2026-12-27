@@ -1548,6 +1548,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             arguments = ["exec", plan.Console, plan.Assembly, "--logger:trx;LogFilePrefix=rm", $"--resultsdirectory:{results}",
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
+        // TRIAL: one more pool thread than CPUs, for dotnet test itself.
+        if (assembly is null && baseline is null && Environment.GetEnvironmentVariable("RMUT_TRIAL") == "threads")
+            arguments = [.. arguments, "--environment", $"{BaselineTestPlan.MinimumThreadsVariable}={Environment.ProcessorCount + 1:X}"];
         if (minimumThreads is { } minimum)
             arguments = [.. arguments, $"--environment:{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}"];
         if (selection is { } selector)

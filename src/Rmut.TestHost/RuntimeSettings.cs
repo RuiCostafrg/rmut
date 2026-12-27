@@ -37,6 +37,10 @@ internal sealed class RuntimeSettings : IDisposable
             if (properties.ContainsKey(Profiling))
                 return new RuntimeSettings(original, null);
             properties[Profiling] = false;
+            // TRIAL: a project that sets its own thread pool keeps it.
+            if (Environment.GetEnvironmentVariable("RMUT_TRIAL") == "threads" &&
+                !properties.Any(property => property.Key.StartsWith("System.Threading.ThreadPool.", StringComparison.Ordinal)))
+                properties["System.Threading.ThreadPool.MinThreads"] = Environment.ProcessorCount + 1;
 
             directory = Directory.CreateTempSubdirectory("rmut-runtime-");
             var path = System.IO.Path.Combine(directory.FullName, System.IO.Path.GetFileName(original));
