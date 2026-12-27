@@ -80,13 +80,23 @@ jobs:
           "$RUNNER_TEMP/actionlint"
 
   platforms:
+    # A new commit on a pull request cancels the long jobs of the older commit. This is not set for
+    # the whole workflow: `verify` always runs, so the new run would have to wait for the old `verify`.
+    concurrency:
+      group: platforms-${{ matrix.os }}-${{ matrix.half }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: ${{ matrix.os }}
     # The CLI tests build real projects one at a time and need over 30 minutes on a slow runner.
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-26]
+        # Hosted macOS runners are scarce, so pull requests and pushes to main skip macOS.
+        # The weekly run, manual runs and release tags include it. `verify` has the same condition.
+        os: >-
+          ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+          && '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]'
+          || '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-26"]') }}
         half: [first, second]
     defaults:
       run:
@@ -147,6 +157,9 @@ jobs:
           bash scripts/smoke-package.sh "$RUNNER_TEMP/rmut-feed" 0.0.0-ci
 
   coverage-tests:
+    concurrency:
+      group: coverage-tests-${{ matrix.part }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -208,6 +221,9 @@ jobs:
         run: python3 scripts/check-coverage.py "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
 
   mutation:
+    concurrency:
+      group: mutation-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -250,20 +266,23 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: jq -e 'length == 5 and all(. == "success")' <<< "$RESULTS"
       # The result of a matrix says nothing about a job that is missing from it.
-      - name: Require both halves of the tests on every platform and every coverage part
+      - name: Require both halves of the tests on every platform of this run and every coverage part
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: >-
             ["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)",
             "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
             "platforms (windows-2025, first)", "platforms (windows-2025, second)",
-            "platforms (macos-26, first)", "platforms (macos-26, second)",
             "coverage-tests (first)", "coverage-tests (second)",
             "coverage-tests (third)", "coverage-tests (fourth)"]
+          MACOS_JOBS: >-
+            ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+            && '[]' || '["platforms (macos-26, first)", "platforms (macos-26, second)"]' }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
-          jq -en --argjson jobs "$JOBS" --rawfile passed "$RUNNER_TEMP/passed" '$jobs - ($passed | split("\n")) == []'
+          jq -en --argjson jobs "$JOBS" --argjson macos "$MACOS_JOBS" --rawfile passed "$RUNNER_TEMP/passed" \
+            '($jobs + $macos) - ($passed | split("\n")) == []'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.ref_type == 'tag'
         with:
