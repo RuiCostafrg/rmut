@@ -281,9 +281,11 @@ The installed-package smoke test passed with .NET SDK 10.0.404, xUnit 2.9.3, and
 ## CI checks
 
 The required `verify` check joins workflow lint, NuGet advisory audit, line coverage,
-mutation testing, and build and installed-tool tests on Linux x64 and ARM64,
-macOS ARM64, and Windows x64. The advisory audit checks direct and transitive
-packages and also runs weekly. CI retains the Cobertura and Stryker.NET reports.
+mutation testing, and build and installed-tool tests on Linux x64 and ARM64 and
+Windows x64. Hosted macOS runners are scarce, so the macOS ARM64 tests run weekly,
+on manual runs and for every release tag, but not on pull requests or on `main`. A
+release is published only when they pass. The advisory audit checks direct and
+transitive packages and also runs weekly. CI retains the Cobertura and Stryker.NET reports.
 Stryker.NET 5.1.0 mutates the managed discovery engine, and the installed-tool
 fixture checks CLI behavior for one killed mutant and one survivor.
 
