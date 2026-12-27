@@ -59,7 +59,7 @@ public sealed partial class MutationRunnerTests
         using var storage = new TemporaryDirectory();
         fixture.Add("prod/Other.cs", OtherSource);
         fixture.Add("prod/.editorconfig", "[*.cs]\ndotnet_diagnostic.CA1827.severity = error\n");
-        var build = Path.Combine(storage.Directory.FullName, "record", "build");
+        var build = Path.Combine(storage.Directory.FullName, "record", "rmut-last-build");
         const string Reused = "The build of the last run was reused. 1 source files changed.";
         const string AnalyzersOff = "Original build: code analyzers off, one MSBuild node.";
 
@@ -151,12 +151,12 @@ public sealed partial class MutationRunnerTests
             Assert.Null(await FindAsync(record));
             File.WriteAllText(Path.Combine(input, "Tests.cs"), "1");
             Assert.NotNull(await FindAsync(record));
-            var extra = Path.Combine(directory, "build", "extra");
+            var extra = Path.Combine(directory, "rmut-last-build", "extra");
             File.WriteAllText(extra, "");
             Assert.Null(await FindAsync(record));
             File.Delete(extra);
             Assert.NotNull(await FindAsync(record));
-            Directory.Delete(Path.Combine(directory, "build"), recursive: true);
+            Directory.Delete(Path.Combine(directory, "rmut-last-build"), recursive: true);
             Assert.Null(await FindAsync(record));
         }
 
@@ -166,6 +166,55 @@ public sealed partial class MutationRunnerTests
         {
             using var inputs = new Workspace(input, default);
             return await record.FindLastBuildAsync(inputs, inputs.Map(Path.Combine(input, "Tests.csproj")), TimeSpan.FromMinutes(1), default);
+        }
+    }
+
+    [Theory]
+    [InlineData("rmut-last-build")]
+    [InlineData("rmut-last-build-new")]
+    public async Task ADirectoryThatRmutDidNotWriteIsNotReplacedByTheLastBuild(string name)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var storage = new TemporaryDirectory();
+        string Create(params string[] names) => Directory.CreateDirectory(Path.Combine([storage.Directory.FullName, .. names])).FullName;
+        var (input, build, taken) = (Create("input"), Create("output"), Create("record", name));
+        // A name as common as "build" can be the user's too.
+        var (foreign, other) = (Path.Combine(taken, "mine.txt"), Path.Combine(Create("record", "build"), "mine.txt"));
+        var kept = Path.Combine(storage.Directory.FullName, "record", "rmut-last-build");
+        var manifest = Path.Combine(storage.Directory.FullName, "inputs.json");
+        File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
+        File.WriteAllText(Path.Combine(build, "project.assets.json"), """{ "packageFolders": {}, "libraries": {} }""");
+        foreach (var file in new[] { Path.Combine(input, "A.cs"), Path.Combine(input, "Tests.csproj"), foreign, other })
+            File.WriteAllText(file, "1");
+
+        var log = await SaveAsync();
+        Assert.Contains($"The original build is not kept. {taken} is in the way, and Rmut did not write it.", log);
+        Assert.Equal("1", File.ReadAllText(foreign));
+        // The inputs are recorded all the same.
+        log = await SaveAsync();
+        Assert.DoesNotContain(log, line => line.StartsWith("Testing every file: ", StringComparison.Ordinal));
+        Assert.Equal("1", File.ReadAllText(foreign));
+
+        Directory.Delete(taken, recursive: true);
+        Assert.Empty(await SaveAsync());
+        Assert.True(File.Exists(Path.Combine(kept, "project.assets.json")));
+
+        // A run stopped after it had deleted the old build, and before it could save a record.
+        Directory.Move(kept, kept + "-new");
+        File.Delete(Path.Combine(storage.Directory.FullName, "record", "run.json"));
+        Assert.DoesNotContain(await SaveAsync(), line => line.Contains("in the way", StringComparison.Ordinal));
+        Assert.True(File.Exists(Path.Combine(kept, "project.assets.json")));
+        Assert.False(Path.Exists(kept + "-new"));
+        Assert.Equal("1", File.ReadAllText(other));
+
+        async Task<List<string>> SaveAsync()
+        {
+            var lines = new List<string>();
+            using var record = RunRecord.Open(Path.Combine(storage.Directory.FullName, "record"), manifest, input, "", null, lines.Add, keepBuild: true);
+            using var inputs = new Workspace(input, default);
+            await record.FindChangedSourcesAsync(inputs, build, Path.Combine(input, "Tests.csproj"), ["A.cs"], _ => true, TimeSpan.FromMinutes(1), default);
+            record.Save(new LastBuild(build, ["A.cs"], new BuildRecord("", [], [], [], [], [])));
+            return lines;
         }
     }
 

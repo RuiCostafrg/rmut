@@ -76,7 +76,9 @@ Two more options leave out build work in a run after an edit. Both are off by de
 - `--last-build reuse` needs `--since-last-run`. Rmut also keeps the original build in that directory, and the next run
   lets MSBuild compile only what the edit changed. It does so only if a partial run is possible and no file of the kept
   build changed. In any other case it builds from the start and logs the reason. The kept build takes as much
-  disk space as the workspace with its `bin` and `obj` directories.
+  disk space as the workspace with its `bin` and `obj` directories. Rmut writes and replaces it in `rmut-last-build`
+  inside that directory, briefly also in `rmut-last-build-new`, and marks both as its own with `rmut-last-build.owner`.
+  If one of them exists without that file, Rmut leaves it alone, does not keep the build and says so.
 - `--original-build without-analyzers` does not run code analyzers in the original build. Read
   [what that means](#reusing-the-project-build) before you use it.
 
