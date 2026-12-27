@@ -405,7 +405,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (refusal is null)
         {
             changedSources = changed;
-            log?.Invoke($"The build of the last run was reused. {changed.Count} source files changed.");
+            log?.Invoke($"The build of the last run was reused. {changed.Length} source files changed.");
             return new RunResult(Outcome.Passed);
         }
         RestoreCleanBaseline(cancellation);
@@ -415,7 +415,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         async Task<string?> BuildChangesAsync()
         {
             var record = last.Record;
-            if (changed.Count != 0)
+            if (changed.Length != 0)
             {
                 if (skipAnalyzers)
                     log?.Invoke(AnalyzersOffMessage);
