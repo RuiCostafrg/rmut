@@ -370,16 +370,47 @@ public sealed partial class MutationRunnerTests
         }
     }
 
+    [Fact]
+    public async Task TheRecordNamesTheThreadsThatTheTestsReallyUsed()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture($"Assert.Null(System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\")); Assert.Equal(5, Calculator.Tested());");
+        using var storage = new TemporaryDirectory();
+        const string Changed = "Testing every file: the tests of the last run had another thread pool.";
+
+        // The baseline fails with the extra thread, so this run and its record use the default.
+        var (first, log) = await RunAsync(extraThread: true);
+        Assert.True(first.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal("default", first.TestThreads?.Used);
+
+        fixture.Replace("prod/Calculator.cs", Source + "// 1\n");
+        Assert.Equal(["prod/Calculator.cs"], (await RunAsync(extraThread: false)).Report.Partial?.ChangedFiles);
+
+        // Tests that accept the extra thread use it, and then the default is another setting.
+        fixture.Replace("test/CalculatorTests.cs", fixture.Read("test/CalculatorTests.cs").Replace("Assert.Null(", "System.GC.KeepAlive("));
+        var (extra, _) = await RunAsync(extraThread: true);
+        Assert.Equal("extra", extra.TestThreads?.Used);
+        var (normal, lines) = await RunAsync(extraThread: false);
+        Assert.Null(normal.Partial);
+        Assert.Contains(Changed, lines);
+
+        async Task<(RunReport Report, List<string> Log)> RunAsync(bool extraThread)
+        {
+            var lines = new List<string>();
+            return (await fixture.RunRecordedAsync(storage.Directory, lines.Add, copies: true, extraThread: extraThread), lines);
+        }
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false,
-            bool reuseBuild = false, bool skipAnalyzers = false, bool reuseFailures = false)
+            bool reuseBuild = false, bool skipAnalyzers = false, bool reuseFailures = false, bool extraThread = false)
         {
             var manifest = Path.Combine(storage.FullName, "inputs.json");
             File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
             return NativeRunner.RunAsync(options with
             {
-                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild, ReuseFailures: reuseFailures), SkipOriginalAnalyzers = skipAnalyzers,
+                RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild, ReuseFailures: reuseFailures), SkipOriginalAnalyzers = skipAnalyzers, ExtraTestThread = extraThread,
                 Switched = switched, ReuseProjectBuild = switched,
                 BuildMutantsInMemory = copies, WarmTestHost = copies, MethodCopies = copies
             }, TimeSpan.FromMinutes(2), log, default);

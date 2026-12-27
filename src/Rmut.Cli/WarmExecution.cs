@@ -58,7 +58,7 @@ internal sealed class WarmExecution : IAsyncDisposable
     public bool Unsupported => host.Unsupported is not null;
 
     private WarmExecution(Workspace template, string testAssembly, SelectMutant select, int expectedTests, TimeSpan timeout, Action<string>? log,
-        int killsPerControl)
+        int killsPerControl, int? minimumThreads)
     {
         this.killsPerControl = killsPerControl;
         this.expectedTests = expectedTests;
@@ -68,7 +68,7 @@ internal sealed class WarmExecution : IAsyncDisposable
         {
             var copy = new Workspace(template.Root, cancellation, includeBuildOutputs: true);
             return new WarmWorkspace(copy.Root, copy.Map(testAssembly), copy);
-        }, timeout);
+        }, timeout, minimumThreads);
     }
 
     /// <summary>Selects mutants that are all in the same build, each with its own value of one environment variable.</summary>
@@ -81,9 +81,9 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// </summary>
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, SelectMutant select,
         int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null,
-        int killsPerControl = DefaultKillsPerControl)
+        int killsPerControl = DefaultKillsPerControl, int? minimumThreads = null)
     {
-        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl);
+        var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl, minimumThreads);
         try
         {
             var control = await execution.SelectAndRunAsync(null, new WarmRun(), cancellation);

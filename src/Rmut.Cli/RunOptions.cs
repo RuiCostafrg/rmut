@@ -14,15 +14,18 @@ internal sealed record RunRecordOptions(string Directory, string InputsPath, str
 
 internal sealed record RunOptions(string Project, string TestProject, string? Json, bool Switched = false,
     string? SwitchedTestAssembly = null, OutcomeCacheOptions? OutcomeCache = null, bool ReplayCompiler = false,
-    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraBaselineThread = false,
+    bool SeparateRestore = false, bool StandaloneReplay = false, bool ReplayBeforeBaselineTest = false, int SwitchedWorkers = 1, bool DirectBaseline = false, bool DirectSwitchedTests = false, bool StrykerDiscovery = false, bool WarmTestHost = false, bool SplitBuild = false, bool ExtraTestThread = false,
     string? MutateFile = null, string? TestFramework = null,
     bool ReuseProjectBuild = false, bool UseProjectCompilerServer = false, bool SkipOriginalAnalyzers = false, ProjectArtifactOptions? ProjectArtifacts = null,
     bool BuildMutantsInMemory = false, bool MethodCopies = false, int KillsPerControl = WarmExecution.DefaultKillsPerControl,
     RunRecordOptions? RunRecord = null)
 {
-    /// <summary>Every option, also those added later, except the name of the report.</summary>
+    /// <summary>
+    /// Every option, also those added later, except the name of the report. The threads of the tests are left out, because a
+    /// run can go back to the default. The record names the setting that was really used.
+    /// </summary>
     public RunOptions WithRecordedConfiguration() => RunRecord is { Configuration: null } record
-        ? this with { RunRecord = record with { Configuration = (this with { Json = null }).ToString() } }
+        ? this with { RunRecord = record with { Configuration = (this with { Json = null, ExtraTestThread = false }).ToString() } }
         : this;
 
     public static bool TryParse(string[] args, [NotNullWhen(true)] out RunOptions? options)
@@ -34,7 +37,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         var paths = new Dictionary<string, string>(StringComparer.Ordinal);
         for (var i = 1; i < args.Length; i += 2)
         {
-            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run" or "--last-build" or "--last-build-failures" or "--original-build") ||
+            if (args[i] is not ("--project" or "--test-project" or "--json" or "--execution" or "--switched-test-assembly" or "--discovery" or "--outcome-cache" or "--cache-inputs" or "--switched-compiler" or "--switched-restore" or "--switched-replay-process" or "--switched-workers" or "--switched-tests-isolated" or "--cache-attribution" or "--switched-baseline" or "--cache-validation" or "--switched-test-host" or "--test-host" or "--switched-build" or "--switched-baseline-threads" or "--mutate-file" or "--test-framework" or "--switched-project-build" or "--switched-project-compiler" or "--switched-original-build" or "--project-build-artifacts" or "--mutant-build" or "--since-last-run" or "--last-build" or "--last-build-failures" or "--original-build" or "--test-threads") ||
                 string.IsNullOrWhiteSpace(args[i + 1]) || args[i + 1].StartsWith("--") ||
                 !paths.TryAdd(args[i], args[i + 1]))
                 return false;
@@ -152,8 +155,11 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
             (baseline != "project" && compiler != "private-server-replay"))
             return false;
 
-        var baselineThreads = paths.GetValueOrDefault("--switched-baseline-threads", "default");
-        if (baselineThreads is not ("default" or "extra") || (baselineThreads == "extra" && baseline == "project"))
+        // The second is the older name.
+        if (paths.ContainsKey("--test-threads") && paths.ContainsKey("--switched-baseline-threads"))
+            return false;
+        var testThreads = paths.GetValueOrDefault("--test-threads") ?? paths.GetValueOrDefault("--switched-baseline-threads", "default");
+        if (testThreads is not ("default" or "extra") || (testThreads == "extra" && baseline == "project" && !inMemory))
             return false;
 
         // The outcome cache and compiler replay evaluate the test project without a framework.
@@ -165,7 +171,7 @@ internal sealed record RunOptions(string Project, string TestProject, string? Js
         options = new RunOptions(project, testProject, paths.GetValueOrDefault("--json"), execution == "switched", assembly,
             cache is null ? null : new OutcomeCacheOptions(cache, inputs!, attribution == "capture", validation == "overlap"), compiler == "private-server-replay",
             restore == "separate", replayProcess == "standalone", replayProcess == "before-baseline-test",
-            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", discovery == "stryker", testHost == "warm", build == "split", baselineThreads == "extra",
+            workers == "2" ? 2 : 1, baseline != "project", baseline == "direct-all", discovery == "stryker", testHost == "warm", build == "split", testThreads == "extra",
             paths.GetValueOrDefault("--mutate-file"), testFramework,
             projectBuild == "reuse-baseline", projectCompiler == "private-server", originalBuild == "without-analyzers",
             artifacts is null ? null : new ProjectArtifactOptions(artifacts, inputs!),

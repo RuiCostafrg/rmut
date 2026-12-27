@@ -80,7 +80,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool splitBuild;
     private bool finishPending;
     public bool SplitBuildMismatch { get; private set; }
-    private readonly bool extraBaselineThread;
+    private readonly bool extraTestThread;
+    // The minimum of the thread pool in every test process, or null for the default. The baseline decides it.
+    private int? testThreads;
+    private string? testThreadsRefusal;
     public bool BaselineNeedsDefaultThreads { get; private set; }
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
@@ -119,9 +122,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         splitBuild = options.SplitBuild;
         if (splitBuild)
             execution += ":split";
-        extraBaselineThread = options.ExtraBaselineThread;
-        if (extraBaselineThread)
-            execution += ":extra-baseline-thread";
+        extraTestThread = options.ExtraTestThread;
+        if (extraTestThread)
+            execution += ":extra-test-thread";
         useWarmHost = options.WarmTestHost;
         killsPerControl = options.KillsPerControl;
         if (useWarmHost)
@@ -246,7 +249,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (splitBuild && !splitReported)
             log?.Invoke($"Split build unavailable. {reason}");
-        if (extraBaselineThread)
+        if (extraTestThread)
             log?.Invoke("Baseline thread pool minimum unchanged.");
     }
 
@@ -339,7 +342,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
             ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
             : null;
-        var result = await TestAsync(privateProject, cancellation);
+        if (extraTestThread && buildMutantsInMemory)
+        {
+            (testThreads, testThreadsRefusal) = await QueryTestTargetAsync(privateProject, cancellation) is { } assembly
+                ? BaselineTestPlan.ExtraThreadMinimum(assembly, baselineWorkspace.Root) : (null, "The test assembly is unknown.");
+            log?.Invoke(testThreads is null
+                ? $"Test thread pool minimum unchanged. {testThreadsRefusal}"
+                : $"Test thread pool minimum: {testThreads}");
+        }
+        var result = await TestAsync(privateProject, cancellation, minimumThreads: testThreads);
+        BaselineNeedsDefaultThreads = testThreads is not null && result.Outcome != Outcome.Passed;
         if (result.Outcome == Outcome.Passed)
             seed?.Commit();
         return result;
@@ -620,14 +632,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
-        var threads = extraBaselineThread ? plan?.ExtraThreadMinimum() : null;
-        if (extraBaselineThread)
-            log?.Invoke(threads is null
+        if (extraTestThread)
+            (testThreads, testThreadsRefusal) = plan is not null
+                ? BaselineTestPlan.ExtraThreadMinimum(plan.Assembly) : (null, "The baseline test did not start directly.");
+        if (extraTestThread)
+            log?.Invoke(testThreads is null
                 ? "Baseline thread pool minimum unchanged."
-                : $"Baseline thread pool minimum: {threads}");
+                : $"Baseline thread pool minimum: {testThreads}");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: threads);
-        BaselineNeedsDefaultThreads = threads is not null && result.Outcome != Outcome.Passed;
+        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: testThreads);
+        BaselineNeedsDefaultThreads = testThreads is not null && result.Outcome != Outcome.Passed;
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -797,6 +811,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
         }
         // A reused build already needed this comparison.
+        // The build does not depend on the threads of the tests, so the last one stays in use.
+        if (result.Outcome == Outcome.Passed && runRecord?.UsesOtherTestThreads(testThreads) == true)
+            changedSources = null;
         if (result.Outcome == Outcome.Passed && runRecord is not null && changedSources is null)
         {
             var started = Stopwatch.GetTimestamp();
@@ -874,6 +891,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
     /// <summary>Records the inputs of a run that ended with a report, and says in the report whether it was a partial run.</summary>
     public RunReport Complete(RunReport report)
     {
+        if (extraTestThread)
+            report = report with
+            {
+                TestThreads = testThreads is { } minimum ? new TestThreads("extra", minimum)
+                    : new TestThreads("default", Reason: testThreadsRefusal ?? "This build cannot set it.")
+            };
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
         // Only an error of the C# compiler depends on nothing but the sources, the references and the options.
@@ -1023,7 +1046,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 mutants.TestsRan();
-                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation, minimumThreads: testThreads);
             }
             if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut || Crashed(result))
             {
@@ -1074,7 +1097,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return;
         }
         warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
-            log, cancellation, source, killsPerControl);
+            log, cancellation, source, killsPerControl, testThreads);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -1301,7 +1324,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile, killsPerControl);
+        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile, killsPerControl,
+            testThreads);
         return warm is not null;
     }
 
@@ -1445,7 +1469,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
         var build = await BuildAsync(testProject, cancellation);
-        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, minimumThreads: testThreads) : build;
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
@@ -1515,7 +1539,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct);
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, testThreads);
         var stage = selection is null ? "control" : "mutant";
         log?.Invoke(FormattableString.Invariant(
             $"Switched {stage} test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
@@ -1539,7 +1563,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         if (minimumThreads is { } minimum)
-            arguments = [.. arguments, $"--environment:{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}"];
+        {
+            var setting = $"{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}";
+            arguments = baseline is null ? [.. arguments, "--environment", setting] : [.. arguments, $"--environment:{setting}"];
+        }
         if (selection is { } selector)
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]

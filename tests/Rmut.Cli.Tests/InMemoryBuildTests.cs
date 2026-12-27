@@ -429,11 +429,86 @@ public sealed partial class MutationRunnerTests
         Assert.Empty(InMemoryBuildGuard.FindPackages(root, assembly));
     }
 
+    // Writes the process, the environment variable and the real minimum of the pool.
+    private static string RecordPool(string path) =>
+        "System.Threading.ThreadPool.GetMinThreads(out var workers, out _); " +
+        $"System.IO.File.AppendAllText({JsonSerializer.Serialize(path)}, $\"{{System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name}}|" +
+        $"{{System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\")}}|{{workers}}\\n\"); ";
+
+    [Fact]
+    public async Task AnExtraThreadReachesTheBaselineAndTheWarmProcess()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(5, Calculator.Tested());");
+        var normal = await fixture.RunInMemoryAsync(_ => { }, copies: true);
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith($"||{Environment.ProcessorCount}", line));
+        File.Delete(record);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        var minimum = Environment.ProcessorCount + 1;
+        var lines = File.ReadAllLines(record);
+        Assert.Equal($"testhost|{minimum:X}|{minimum}", lines[0]);
+        Assert.NotEmpty(lines[1..]);
+        Assert.All(lines[1..], line => Assert.Equal($"{WarmHost}||{minimum}", line));
+        Assert.Contains($"Test thread pool minimum: {minimum}", log);
+        Assert.Equal(new TestThreads("extra", minimum), report.TestThreads);
+        Assert.Null(normal.TestThreads);
+    }
+
+    [Fact]
+    public async Task TestsThatFailWithAnExtraThreadRunWithoutIt()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(System.Environment.ProcessorCount, workers); Assert.Equal(5, Calculator.Tested());");
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Single(log, StartedOver);
+        Assert.Equal(new TestThreads("default", Reason: "The baseline did not pass with an extra thread."), report.TestThreads);
+        Assert.All(File.ReadAllLines(record)[1..], line => Assert.EndsWith($"||{Environment.ProcessorCount}", line));
+    }
+
+    [Theory]
+    [InlineData("test.runsettings")]
+    [InlineData("test/runtimeconfig.template.json")]
+    public async Task AnExtraThreadLeavesTheProjectsOwnThreadPoolAlone(string file)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(5, Calculator.Tested());", additionalInputs: new Dictionary<string, string>
+        {
+            [file] = file.EndsWith("json", StringComparison.Ordinal)
+                ? "{ \"configProperties\": { \"System.Threading.ThreadPool.MinThreads\": 9 } }"
+                : $"<RunSettings><RunConfiguration><EnvironmentVariables><{ThreadsVariable}>9</{ThreadsVariable}></EnvironmentVariables></RunConfiguration></RunSettings>"
+        });
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains(log, line => line.StartsWith("Test thread pool minimum unchanged. ", StringComparison.Ordinal) && line.EndsWith(" configures the thread pool.", StringComparison.Ordinal));
+        Assert.Equal("default", report.TestThreads?.Used);
+        // The warm process does not read run settings files, so this one only shows that Rmut keeps its hands off.
+        var expected = file.EndsWith("json", StringComparison.Ordinal) ? 9 : Environment.ProcessorCount;
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith($"||{expected}", line));
+    }
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null,
-            string? testFramework = null) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, TestFramework = testFramework },
+            string? testFramework = null, bool extraThread = false) =>
+            NativeRunner.RunAsync(options with { ExtraTestThread = extraThread, BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, TestFramework = testFramework },
                 timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);

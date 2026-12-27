@@ -25,7 +25,7 @@ internal sealed class RunRecord : IDisposable
 {
     /// <param name="Report">The JSON report that the run wrote after it read its inputs, relative to the workspace.</param>
     private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null,
-        LastFailures? Failures = null);
+        LastFailures? Failures = null, int? TestThreads = null);
 
     /// <param name="Content">The hash of every file of the build.</param>
     private sealed record KeptBuild(string Content, string[] Sources, BuildRecord Record);
@@ -39,6 +39,7 @@ internal sealed class RunRecord : IDisposable
     private readonly string path;
     private FileStream? lease;
     private Entry? current;
+    private int? testThreads;
 
     /// <summary>The build failures of the run that the inputs were compared with.</summary>
     public LastFailures? Failures { get; private set; }
@@ -97,13 +98,27 @@ internal sealed class RunRecord : IDisposable
     }
 
     /// <summary>
+    /// Says whether the last run gave its test processes another thread pool. Call it when the baseline has shown which one
+    /// this run really uses.
+    /// </summary>
+    /// <param name="minimum">The minimum of the pool, or null for the default.</param>
+    public bool UsesOtherTestThreads(int? minimum)
+    {
+        testThreads = minimum;
+        return Read() is { } previous && previous.TestThreads != minimum;
+    }
+
+    /// <summary>
     /// Returns the source files that changed since the last complete run, or null when every file has to be tested.
     /// </summary>
     /// <param name="onlyProduction">Whether the production project is the only one that compiles this source file.</param>
     public async Task<IReadOnlyList<string>?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
         IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {
-        var (changed, refusal) = await CompareAsync(Read(), inputs, artifactsRoot, testProject, sources, onlyProduction, timeout, cancellation);
+        var previous = Read();
+        var (changed, refusal) = await CompareAsync(previous, inputs, artifactsRoot, testProject, sources, onlyProduction, timeout, cancellation);
+        if (changed is not null && previous?.TestThreads != testThreads)
+            (changed, refusal) = (null, "the tests of the last run had another thread pool");
         if (changed is null)
             log?.Invoke($"Testing every file: {refusal}.");
         return changed;
@@ -188,7 +203,7 @@ internal sealed class RunRecord : IDisposable
         try
         {
             // If the run stops between these steps, the hash in the record does not match the build.
-            var entry = current with { Build = BuildRoot is null || build is null ? null : Keep(build), Failures = failures };
+            var entry = current with { Build = BuildRoot is null || build is null ? null : Keep(build), Failures = failures, TestThreads = testThreads };
             File.WriteAllText(temporary, JsonSerializer.Serialize(entry, Protocol));
             File.Move(temporary, path, overwrite: true);
         }

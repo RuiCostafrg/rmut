@@ -90,6 +90,26 @@ or `method-copies`.
 None of these options needs the others. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
 again, so a floating package version stays the same until a full build.
 
+### One more thread for the tests
+
+`--test-threads extra` starts the test processes with one more thread pool thread than the CPUs they may use. Without it,
+the xUnit adapter can block every pool thread, and the tests then wait up to about a second until .NET adds another. That
+happens mostly on machines with few CPUs. The option is off by default. It works with `--mutant-build in-memory` or
+`method-copies`, where it covers `dotnet test` and the warm test process, and with `--switched-baseline direct`, where it
+covers the original baseline test and the warm test process. `--switched-baseline-threads` is the older name.
+
+**A test that fails only when the pool is short of threads can pass, and Rmut would then miss that failure.** Under
+`dotnet test`, tests can also see the `DOTNET_ThreadPool_ForceMinWorkerThreads` variable. Only the test processes get the
+setting. Rmut leaves a thread pool alone that you configure in the environment, in the test project's runtime
+configuration or in a `.runsettings` file of the workspace. If the baseline does not pass with the extra thread, Rmut
+starts over, and the whole second run uses the default. The console and the JSON report, under `testThreads`, say which
+setting the run used and why.
+
+After an edit of one SmartEnum file, on six GitHub machines with two CPUs and 30 pairs of runs, Rmut took 0.47 to 0.49 of
+Stryker.NET's time without this option and 0.40 to 0.43 with it (medians of each machine). The worst pair was 0.50 without
+it and 0.43 with it. Both used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
+the same extra thread.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used
@@ -153,15 +173,7 @@ instead of being in memory together. MSBuild then finishes the build and must ac
 date. If it does not, Rmut starts over with the normal build. The option needs
 `--switched-compiler private-server-replay --switched-replay-process before-baseline-test`.
 
-With `--switched-baseline direct`, `--switched-baseline-threads extra` starts the original
-baseline test with one more thread pool thread than the CPUs it may use. Without it, the
-xUnit adapter can block every pool thread, and the test then waits about 0.8 seconds
-for .NET to add another. The setting is off by default. It
-reaches only that baseline test process, and Rmut leaves your own thread pool settings
-alone. If the baseline does not pass with it, Rmut starts over without it and reports
-that second result. One risk remains: a test that fails only when the pool is
-short of threads can pass, so Rmut would miss that failure. Tests can also see the
-`DOTNET_ThreadPool_ForceMinWorkerThreads` variable.
+With `--switched-baseline direct`, you can also use [`--test-threads extra`](#one-more-thread-for-the-tests).
 
 ### Reusing the project build
 

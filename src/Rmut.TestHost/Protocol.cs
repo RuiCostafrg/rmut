@@ -36,7 +36,8 @@ public sealed record WarmResult(
 /// <param name="StopAtFirstFailure">Report a failure without running the remaining tests.</param>
 public sealed record WarmRun(IReadOnlyList<string>? Tests = null, bool StopAtFirstFailure = false);
 
-internal sealed record HostReady(string? Unsupported);
+/// <param name="MinimumThreads">The minimum of the thread pool that the process really has.</param>
+internal sealed record HostReady(string? Unsupported, int MinimumThreads);
 
 /// <param name="Files">Files to put into the working copy first. Each path inside the copy names the file with its content.</param>
 internal sealed record HostRequest(Dictionary<string, string> Environment, WarmRun Run, Dictionary<string, string> Files);

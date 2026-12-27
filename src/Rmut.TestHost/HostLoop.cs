@@ -34,7 +34,8 @@ internal sealed class HostLoop
         Console.SetError(TextWriter.Null);
 
         var (loop, unsupported) = Create(testAssembly, root);
-        await Protocol.WriteAsync(replies, new HostReady(unsupported));
+        ThreadPool.GetMinThreads(out var minimumThreads, out _);
+        await Protocol.WriteAsync(replies, new HostReady(unsupported, minimumThreads));
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
             var result = loop.Run(request.Environment, request.Run, request.Files);
