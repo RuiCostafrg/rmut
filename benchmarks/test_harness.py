@@ -1,9 +1,12 @@
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import tempfile
 import unittest
 from unittest import mock
 
+import conformance
 import run
 from reports import BLOCK_FILTER_REASON, differential, rmut_records, stryker_block_filter_audit, stryker_records
 from run import GATES, exit_code, missed_targets, summarize
@@ -114,6 +117,29 @@ class MemoryProfileTests(unittest.TestCase):
                 result = run.execute(["/bin/true"], folder, Path(folder) / "tool.log", 10, Path(folder), profile=True)
         self.assertEqual(result["exit_code"], 0)
         self.assertEqual(exited.count(True), 2)
+
+
+class ConformanceTests(unittest.TestCase):
+    def test_a_failed_comparison_is_reported_and_the_others_still_run(self):
+        started = []
+
+        def compare(workload, *_):
+            started.append(workload)
+            if workload == "switched-assembly":
+                raise AssertionError("different outcomes")
+
+        with (mock.patch.object(conformance, "compare", side_effect=compare),
+              contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+            failed = conformance.run_group("fresh", None, Path("out"), Path("stryker"), Path("rmut"))
+        self.assertEqual(started, list(conformance.GROUPS["fresh"]))
+        self.assertEqual(failed, ["switched-assembly"])
+
+    def test_the_workflow_runs_every_group_in_every_scenario(self):
+        workflow = (conformance.ROOT / ".github/workflows/stryker-conformance.yml").read_text()
+        groups = [group for group in conformance.GROUPS if group != "fresh"]
+        self.assertIn(f"        group: [{', '.join(groups)}]\n"
+                      f"        scenario: [{', '.join(conformance.SCENARIOS)}]\n"
+                      "        include:\n          - group: fresh\n", workflow)
 
 
 if __name__ == "__main__":

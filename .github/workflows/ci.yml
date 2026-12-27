@@ -80,6 +80,11 @@ jobs:
           "$RUNNER_TEMP/actionlint"
 
   platforms:
+    # A new commit on a pull request cancels the long jobs of the older commit. This is not set for
+    # the whole workflow: `verify` always runs, so the new run would have to wait for the old `verify`.
+    concurrency:
+      group: platforms-${{ matrix.os }}-${{ matrix.half }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: ${{ matrix.os }}
     # The CLI tests build real projects one at a time and need over 30 minutes on a slow runner.
     timeout-minutes: 60
@@ -152,6 +157,9 @@ jobs:
           bash scripts/smoke-package.sh "$RUNNER_TEMP/rmut-feed" 0.0.0-ci
 
   coverage-tests:
+    concurrency:
+      group: coverage-tests-${{ matrix.part }}-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:
@@ -213,6 +221,9 @@ jobs:
         run: python3 scripts/check-coverage.py "$RUNNER_TEMP/coverage" | tee -a "$GITHUB_STEP_SUMMARY"
 
   mutation:
+    concurrency:
+      group: mutation-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
