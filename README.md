@@ -83,6 +83,9 @@ or `method-copies`.
 Neither option needs the other. `--last-build reuse` alone still runs the analyzers. It also does not restore packages
 again, so a floating package version stays the same until a full build.
 
+The last build is reused only while [the environment stays the same](#testing-only-what-changed). Stryker.NET runs the
+analyzers in its build. If you skip them in Rmut, keep running them in your normal build.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used
