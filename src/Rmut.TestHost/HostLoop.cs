@@ -33,11 +33,15 @@ internal sealed class HostLoop
         Console.SetOut(TextWriter.Null);
         Console.SetError(TextWriter.Null);
 
+        PoolTrial.Start();
         var (loop, unsupported) = Create(testAssembly, root);
         await Protocol.WriteAsync(replies, new HostReady(unsupported));
         while (loop is not null && await Protocol.ReadAsync<HostRequest>(requests) is { } request)
         {
+            PoolTrial.Note(request.Run.Tests is null ? "run all tests" : "run some tests");
             var result = loop.Run(request.Environment, request.Run, request.Files);
+            PoolTrial.Note("end");
+            PoolTrial.Write();
             await Protocol.WriteAsync(replies, result);
             if (result.Retired is not null)
                 return;
