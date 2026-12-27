@@ -206,15 +206,17 @@ internal static class NativeRunner
                         RecordSwitched(evaluation.Id, switched);
                         await ReplyAsync(switched);
                         break;
+                    // Earlier engines sent mutatedSource. Never interpret a missing edit as a no-op.
+                    case Announce { Edit: null } or Evaluate { Edit: null }:
+                        throw new IOException("Missing source edit. Rebuild or reinstall Rmut so the CLI and Rust engine match.");
                     // Mutants that will probably be evaluated, so that they can be compiled together.
                     case Announce mutant when mutant.Id is { Length: 64 } &&
-                        (uint)mutant.Index < (uint)originals.Count && mutant.Edit is not null:
+                        (uint)mutant.Index < (uint)originals.Count:
                         await session.AnnounceMutantAsync(mutant.Id, mutant.Index,
                             mutant.Edit.Apply(originals[mutant.Index].Content), cancellation);
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
-                        (uint)evaluation.Index < (uint)originals.Count &&
-                        evaluation.Edit is not null:
+                        (uint)evaluation.Index < (uint)originals.Count:
                         var mutatedSource = evaluation.Edit.Apply(originals[evaluation.Index].Content);
                         var key = evaluation.Id;
                         if (session.TryReuse(key, out var reused))
