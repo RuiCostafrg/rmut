@@ -569,7 +569,7 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
-    public async Task ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest()
+    public async Task ExtraBaselineThreadReachesOnlyTheTestProcesses()
     {
         using var runs = new TemporaryDirectory();
         var record = Path.Combine(runs.Directory.FullName, "hosts.txt");
@@ -912,7 +912,7 @@ public sealed partial class MutationRunnerTests
                 DirectBaseline = true,
                 WarmTestHost = true,
                 SplitBuild = split,
-                ExtraBaselineThread = extraThread
+                ExtraTestThread = extraThread
             });
 
         private Task<RunReport> RunSwitchedAsync(Action<string> log, Func<RunOptions, RunOptions> choose) =>

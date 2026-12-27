@@ -20,8 +20,8 @@ internal sealed class ProjectCompiler
     {
         "additionalfile", "analyzer", "analyzerconfig", "checked", "checksumalgorithm", "debug", "define", "deterministic",
         "doc", "errorreport", "features", "filealign", "fullpaths", "highentropyva", "langversion", "noconfig", "nostdlib",
-        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "target",
-        "unsafe", "utf8output", "warn", "warnaserror"
+        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "skipanalyzers",
+        "target", "unsafe", "utf8output", "warn", "warnaserror"
     };
 
     private const string FailedAnalyzer = "AD0001";
@@ -133,6 +133,18 @@ internal sealed class ProjectCompiler
         if (problem is null)
             compiler = candidate;
         return problem;
+    }
+
+    /// <summary>
+    /// Returns the hash of what the original project declares, or null when the project treats a warning as an error.
+    /// </summary>
+    public string? HashDeclarations()
+    {
+        if (noCopies is not null)
+            return null;
+        Compilation compilation = original;
+        generators?.RunGeneratorsAndUpdateCompilation(original, out compilation, out _);
+        return Declarations.Hash(original.SyntaxTrees, compilation);
     }
 
     /// <summary>Compiles the unchanged project and compares every file with the one that MSBuild left.</summary>

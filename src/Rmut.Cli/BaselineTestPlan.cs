@@ -99,26 +99,37 @@ internal sealed record BaselineTestPlan(string Assembly, string Console, string 
     public const string MinimumThreadsVariable = "DOTNET_ThreadPool_ForceMinWorkerThreads";
 
     /// <summary>
-    /// The thread pool minimum that keeps the xUnit adapter from stalling the test process, or null when the user
-    /// already configured the pool. By default the pool starts one thread for each CPU and adds more only after a
-    /// delay. The adapter and VSTest can block that many threads while they wait for work queued on the same pool.
+    /// The thread pool minimum that keeps the xUnit adapter from stalling the test process, or why Rmut does not set it.
+    /// By default the pool starts one thread for each CPU and adds more only after a delay. The adapter and VSTest can
+    /// block that many threads while they wait for work queued on the same pool.
     /// </summary>
-    public int? ExtraThreadMinimum()
+    /// <param name="root">Where run settings files can set the environment of the tests, if the project may use one.</param>
+    public static (int? Minimum, string? Refusal) ExtraThreadMinimum(string assembly, string? root = null)
     {
         foreach (DictionaryEntry entry in System.Environment.GetEnvironmentVariables())
         {
             var name = (string)entry.Key;
             if (name.StartsWith("DOTNET_ThreadPool_", StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("COMPlus_ThreadPool_", StringComparison.OrdinalIgnoreCase))
-                return null;
+                return (null, $"The environment sets {name}.");
         }
 
-        var settings = File.ReadAllText(Path.ChangeExtension(Assembly, ".runtimeconfig.json"));
-        if (settings.Contains("System.Threading.ThreadPool.", StringComparison.OrdinalIgnoreCase))
-            return null;
+        try
+        {
+            var settings = Path.ChangeExtension(assembly, ".runtimeconfig.json");
+            if (File.ReadAllText(settings).Contains("System.Threading.ThreadPool.", StringComparison.OrdinalIgnoreCase))
+                return (null, $"{Path.GetFileName(settings)} configures the thread pool.");
+            if (root is not null && Directory.EnumerateFiles(root, "*.runsettings", new EnumerationOptions { RecurseSubdirectories = true })
+                    .FirstOrDefault(file => File.ReadAllText(file).Contains("_ThreadPool_", StringComparison.OrdinalIgnoreCase)) is { } run)
+                return (null, $"{Path.GetFileName(run)} configures the thread pool.");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return (null, ex.Message);
+        }
 
         // This respects the CPU affinity and quota that the test process will inherit.
-        return System.Environment.ProcessorCount + 1;
+        return (System.Environment.ProcessorCount + 1, null);
     }
 
     // Patch releases of one feature band keep the test console's arguments. The hashes

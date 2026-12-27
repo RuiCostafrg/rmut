@@ -213,6 +213,64 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task TestAssembliesWithAnotherNameAreFound()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());",
+            "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("<PropertyGroup>",
+            "<PropertyGroup><AssemblyName>Renamed</AssemblyName><OutputPath>elsewhere/</OutputPath>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, warm: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        AssertLogged(log, "Test assembly known from the original build.");
+        AssertLogged(log, $"Warm execution {mutant.Id}");
+    }
+
+    [Fact]
+    public void OnlyABuildThatNamesOneTestAssemblyIsTrusted()
+    {
+        var record = new BuildRecord("", [], [], [], [], new()
+        {
+            ["one"] = ["/a/Tests.dll"],
+            ["none"] = [],
+            ["several"] = ["/a/net9.0/Tests.dll", "/a/net10.0/Tests.dll"]
+        });
+
+        Assert.Equal("/a/Tests.dll", record.OutputOf("one"));
+        Assert.All(["none", "several", "missing"], project => Assert.Null(record.OutputOf(project)));
+    }
+
+    [Fact]
+    public async Task TestProjectsForSeveralFrameworksUseTheChosenOne()
+    {
+        using var outside = OutsideTheTestBuild();
+        // Only the tests for .NET 10 can kill the mutant.
+        using var fixture = new Fixture("""
+            #if NET10_0
+                    Assert.Equal(5, Calculator.Tested());
+            #endif
+            """, "public static class Calculator { public static int Tested() => 3 + 2; }");
+        fixture.Replace("prod/Calculator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup></Project>
+            """);
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("<PropertyGroup>",
+            "<PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var report = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: false, log.Add, testFramework: "net10.0");
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
+        var mutant = Assert.Single(report.Mutants);
+        Assert.Equal(Outcome.Killed, mutant.Outcome);
+        AssertLogged(log, "MSBuild reused baseline build for switched project.");
+    }
+
+    [Fact]
     public async Task ProjectsThatCannotBeReproducedAreRefused()
     {
         using var outside = OutsideTheTestBuild();
@@ -261,7 +319,7 @@ public sealed partial class MutationRunnerTests
         using var directory = new TemporaryDirectory();
         var root = directory.Directory.FullName;
         File.WriteAllText(Path.Combine(root, "Directory.Build.props"), content);
-        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], [], []);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [], [], [], []);
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSteps(record, root) is null);
     }
@@ -286,7 +344,7 @@ public sealed partial class MutationRunnerTests
         var values = settings.Split('|').Select(setting => setting.Split('=', 2)).ToDictionary(setting => setting[0], setting => setting[1]);
         if (values.TryGetValue("Directory.Build.rsp", out var options))
             File.WriteAllText(Path.Combine(root, "Directory.Build.rsp"), options);
-        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", arguments.Split(' '), [])], [], [], [values]);
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", arguments.Split(' '), [])], [], [], [values], []);
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSettings(record, root) is null);
         Assert.NotNull(InMemoryBuildGuard.CheckSettings(record with { Settings = [] }, root));
@@ -300,7 +358,7 @@ public sealed partial class MutationRunnerTests
     public void SourcesOfAnotherCompileAreFound(string argument, bool shared)
     {
         var root = Path.GetTempPath();
-        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], [], []);
+        var record = new BuildRecord(root, [], [new CompilerInputs(Path.Combine(root, "test", "Test.csproj"), [argument], [])], [], [], []);
 
         Assert.Equal(shared, InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "prod", "Calculator.cs")));
     }
@@ -371,10 +429,86 @@ public sealed partial class MutationRunnerTests
         Assert.Empty(InMemoryBuildGuard.FindPackages(root, assembly));
     }
 
+    // Writes the process, the environment variable and the real minimum of the pool.
+    private static string RecordPool(string path) =>
+        "System.Threading.ThreadPool.GetMinThreads(out var workers, out _); " +
+        $"System.IO.File.AppendAllText({JsonSerializer.Serialize(path)}, $\"{{System.Reflection.Assembly.GetEntryAssembly()?.GetName().Name}}|" +
+        $"{{System.Environment.GetEnvironmentVariable(\"{ThreadsVariable}\")}}|{{workers}}\\n\"); ";
+
+    [Fact]
+    public async Task AnExtraThreadReachesTheBaselineAndTheWarmProcess()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(5, Calculator.Tested());");
+        var normal = await fixture.RunInMemoryAsync(_ => { }, copies: true);
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith($"||{Environment.ProcessorCount}", line));
+        File.Delete(record);
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        var minimum = Environment.ProcessorCount + 1;
+        var lines = File.ReadAllLines(record);
+        Assert.Equal($"testhost|{minimum:X}|{minimum}", lines[0]);
+        Assert.NotEmpty(lines[1..]);
+        Assert.All(lines[1..], line => Assert.Equal($"{WarmHost}||{minimum}", line));
+        Assert.Contains($"Test thread pool minimum: {minimum}", log);
+        Assert.Equal(new TestThreads("extra", minimum), report.TestThreads);
+        Assert.Null(normal.TestThreads);
+    }
+
+    [Fact]
+    public async Task TestsThatFailWithAnExtraThreadRunWithoutIt()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(System.Environment.ProcessorCount, workers); Assert.Equal(5, Calculator.Tested());");
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Single(log, StartedOver);
+        Assert.Equal(new TestThreads("default", Reason: "The baseline did not pass with an extra thread."), report.TestThreads);
+        Assert.All(File.ReadAllLines(record)[1..], line => Assert.EndsWith($"||{Environment.ProcessorCount}", line));
+    }
+
+    [Theory]
+    [InlineData("test.runsettings")]
+    [InlineData("test/runtimeconfig.template.json")]
+    public async Task AnExtraThreadLeavesTheProjectsOwnThreadPoolAlone(string file)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var runs = new TemporaryDirectory();
+        var record = Path.Combine(runs.Directory.FullName, "pool.txt");
+        using var fixture = new Fixture(RecordPool(record) + "Assert.Equal(5, Calculator.Tested());", additionalInputs: new Dictionary<string, string>
+        {
+            [file] = file.EndsWith("json", StringComparison.Ordinal)
+                ? "{ \"configProperties\": { \"System.Threading.ThreadPool.MinThreads\": 9 } }"
+                : $"<RunSettings><RunConfiguration><EnvironmentVariables><{ThreadsVariable}>9</{ThreadsVariable}></EnvironmentVariables></RunConfiguration></RunSettings>"
+        });
+        var log = new List<string>();
+
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: true, extraThread: true);
+
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains(log, line => line.StartsWith("Test thread pool minimum unchanged. ", StringComparison.Ordinal) && line.EndsWith(" configures the thread pool.", StringComparison.Ordinal));
+        Assert.Equal("default", report.TestThreads?.Used);
+        // The warm process does not read run settings files, so this one only shows that Rmut keeps its hands off.
+        var expected = file.EndsWith("json", StringComparison.Ordinal) ? 9 : Environment.ProcessorCount;
+        Assert.All(File.ReadAllLines(record), line => Assert.EndsWith($"||{expected}", line));
+    }
+
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies },
+        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null,
+            bool extraThread = false) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, ExtraTestThread = extraThread },
                 timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);

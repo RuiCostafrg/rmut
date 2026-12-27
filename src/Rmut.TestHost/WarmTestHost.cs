@@ -15,7 +15,8 @@ public sealed record WarmWorkspace(string Root, string TestAssembly, IDisposable
 /// Runs mutants one at a time in a warm test process. Starts a new process, with a new workspace, after a crash,
 /// a timeout, or any change the old process could not undo.
 /// </summary>
-public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWorkspace, TimeSpan timeout) : IAsyncDisposable
+/// <param name="minimumThreads">The threads that .NET's thread pool starts without a delay, or null for the project's own setting.</param>
+public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWorkspace, TimeSpan timeout, int? minimumThreads = null) : IAsyncDisposable
 {
     private HostProcess? current;
 
@@ -47,9 +48,11 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             if (current is null)
             {
                 Starts++;
-                current = HostProcess.Start(createWorkspace(cancellation));
+                current = HostProcess.Start(createWorkspace(cancellation), minimumThreads);
                 await current.ConnectAsync(deadline.Token);
-                Unsupported = (await current.ReceiveAsync<HostReady>(deadline.Token)).Unsupported;
+                var ready = await current.ReceiveAsync<HostReady>(deadline.Token);
+                Unsupported = ready.Unsupported ?? (minimumThreads is { } minimum && ready.MinimumThreads != minimum
+                    ? $"The thread pool starts with {ready.MinimumThreads} threads instead of {minimum}." : null);
                 if (Unsupported is not null)
                     return result = new WarmResult(WarmOutcome.Unknown, Detail: Unsupported, Retired: Unsupported);
             }
@@ -99,7 +102,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
         private StreamReader? reader;
         private StreamWriter? writer;
 
-        private HostProcess(WarmWorkspace workspace)
+        private HostProcess(WarmWorkspace workspace, int? minimumThreads)
         {
             this.workspace = workspace;
             var name = $"rmut-{Guid.NewGuid():N}";
@@ -114,7 +117,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            settings = RuntimeSettings.Create(workspace.TestAssembly);
+            settings = RuntimeSettings.Create(workspace.TestAssembly, minimumThreads);
             foreach (var argument in new[]
             {
                 "exec", "--runtimeconfig", settings.Path,
@@ -134,13 +137,13 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             };
         }
 
-        public static HostProcess Start(WarmWorkspace workspace)
+        public static HostProcess Start(WarmWorkspace workspace, int? minimumThreads)
         {
             HostProcess? host = null;
             var started = false;
             try
             {
-                host = new HostProcess(workspace);
+                host = new HostProcess(workspace, minimumThreads);
                 host.process.Start();
                 host.process.StandardInput.Close();
                 host.process.BeginOutputReadLine();
