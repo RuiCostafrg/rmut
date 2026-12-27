@@ -73,7 +73,6 @@ public sealed partial class MutationRunnerTests
         Assert.Equal([Outcome.Killed, Outcome.Survived, Outcome.BuildFailed, Outcome.Survived, Outcome.BuildFailed,
                 Outcome.Survived, Outcome.BuildFailed, Outcome.RunnerError],
             report.Mutants.Select(mutant => mutant.Outcome));
-        Assert.Contains("Test assembly known from the original build.", log);
         string[] expected = ["In-memory build {0}", "In-memory build {0}", "In-memory build {0}", "In-memory build {0}",
             NotUsed + "{0}. *CS0652*", "In-memory build {0}", NotUsed + "{0}. *CA1827*", "In-memory build {0}"];
         foreach (var (mutant, pattern) in report.Mutants.Zip(expected))
@@ -223,12 +222,13 @@ public sealed partial class MutationRunnerTests
             "<PropertyGroup><AssemblyName>Renamed</AssemblyName><OutputPath>elsewhere/</OutputPath>", StringComparison.Ordinal));
         var log = new List<string>();
 
-        var report = await fixture.RunInMemoryAsync(log.Add);
+        var report = await fixture.RunInMemoryAsync(log.Add, warm: true);
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
         var mutant = Assert.Single(report.Mutants);
         Assert.Equal(Outcome.Killed, mutant.Outcome);
-        Assert.Contains($"In-memory build {mutant.Id}", log);
+        AssertLogged(log, "Test assembly known from the original build.");
+        AssertLogged(log, $"Warm execution {mutant.Id}");
     }
 
     [Fact]
@@ -262,12 +262,12 @@ public sealed partial class MutationRunnerTests
             "<PropertyGroup><TargetFrameworks>net9.0;net10.0</TargetFrameworks>", StringComparison.Ordinal));
         var log = new List<string>();
 
-        var report = await fixture.RunInMemoryAsync(log.Add, testFramework: "net10.0");
+        var report = await fixture.RunReusedAsync(skipAnalyzers: false, compilerServer: false, log.Add, testFramework: "net10.0");
 
         Assert.True(report.Baseline.Outcome == Outcome.Passed, report.Baseline.Details);
         var mutant = Assert.Single(report.Mutants);
         Assert.Equal(Outcome.Killed, mutant.Outcome);
-        Assert.Contains($"In-memory build {mutant.Id}", log);
+        AssertLogged(log, "MSBuild reused baseline build for switched project.");
     }
 
     [Fact]
@@ -431,9 +431,8 @@ public sealed partial class MutationRunnerTests
 
     private sealed partial class Fixture
     {
-        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null,
-            string? testFramework = null) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, TestFramework = testFramework },
+        public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies },
                 timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);
