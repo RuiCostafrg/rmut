@@ -44,7 +44,14 @@ internal sealed class RunRecord : IDisposable
     /// <summary>The build failures of the run that the inputs were compared with.</summary>
     public LastFailures? Failures { get; private set; }
 
-    private string BuildPath => Path.Combine(directory, "build");
+    private string BuildPath => Path.Combine(directory, "rmut-last-build");
+    private string StagingPath => BuildPath + "-new";
+
+    /// <summary>
+    /// Rmut deletes the two directories above only if this file exists. It is written before them and stays, so that they
+    /// belong to Rmut even if a run stops at any point.
+    /// </summary>
+    private string OwnerPath => BuildPath + ".owner";
 
     /// <summary>
     /// Where the original projects are built, or null when builds are not kept. The path is always the same, because a
@@ -217,16 +224,24 @@ internal sealed class RunRecord : IDisposable
         }
     }
 
-    private KeptBuild Keep(LastBuild build)
+    private KeptBuild? Keep(LastBuild build)
     {
-        var staging = BuildPath + "-new";
-        if (Directory.Exists(staging))
-            Directory.Delete(staging, recursive: true);
-        _ = new Workspace(build.Root, CancellationToken.None, includeBuildOutputs: true, destination: staging);
-        var content = ProjectBuildArtifacts.FingerprintTree(staging, CancellationToken.None);
+        if (!File.Exists(OwnerPath))
+        {
+            if (new[] { BuildPath, StagingPath }.FirstOrDefault(Path.Exists) is { } foreign)
+            {
+                log?.Invoke($"The original build is not kept. {foreign} is in the way, and Rmut did not write it.");
+                return null;
+            }
+            File.WriteAllText(OwnerPath, "Rmut replaces and deletes the directories rmut-last-build and rmut-last-build-new beside this file.\n");
+        }
+        if (Directory.Exists(StagingPath))
+            Directory.Delete(StagingPath, recursive: true);
+        _ = new Workspace(build.Root, CancellationToken.None, includeBuildOutputs: true, destination: StagingPath);
+        var content = ProjectBuildArtifacts.FingerprintTree(StagingPath, CancellationToken.None);
         if (Directory.Exists(BuildPath))
             Directory.Delete(BuildPath, recursive: true);
-        Directory.Move(staging, BuildPath);
+        Directory.Move(StagingPath, BuildPath);
         return new KeptBuild(content, build.Sources, build.Record);
     }
 

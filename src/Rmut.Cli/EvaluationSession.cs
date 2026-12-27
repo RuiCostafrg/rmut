@@ -810,10 +810,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
-        // A reused build already needed this comparison.
         // The build does not depend on the threads of the tests, so the last one stays in use.
         if (result.Outcome == Outcome.Passed && runRecord?.UsesOtherTestThreads(testThreads) == true)
             changedSources = null;
+        // A reused build already needed this comparison.
         if (result.Outcome == Outcome.Passed && runRecord is not null && changedSources is null)
         {
             var started = Stopwatch.GetTimestamp();
