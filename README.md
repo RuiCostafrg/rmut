@@ -79,7 +79,6 @@ or `method-copies`.
   disk space as the workspace with its `bin` and `obj` directories.
 - `--original-build without-analyzers` does not run code analyzers in the original build. Read
   [what that means](#reusing-the-project-build) before you use it.
-
 - `--last-build-failures reuse` needs `--since-last-run`. Mutants of unchanged files that did not compile in the last run
   are reported as build failures again, with `"reused": true` in the JSON report, and not as `ignored`. Rmut does this
   only if the edit changed nothing except the bodies of methods and properties, because anything else, such as a
@@ -92,6 +91,17 @@ again, so a floating package version stays the same until a full build.
 
 The last build is reused only while [the environment stays the same](#testing-only-what-changed). Stryker.NET runs the
 analyzers in its build. If you skip them in Rmut, keep running them in your normal build.
+
+After an edit of one SmartEnum file, on six GitHub machines with two CPUs and five pairs of runs each, Rmut took this
+share of Stryker.NET 5.1.0's time and peak memory with the last build and its failures reused:
+
+| Analyzers | Time, medians of the machines | Time, worst pair | Peak memory |
+| --- | --- | --- | --- |
+| Skipped | 0.45 to 0.48 | 0.56 | 0.58 to 0.69 |
+| Run | 0.50 to 0.53 | 0.58 | 0.71 to 0.86 |
+
+The project aims for at most 0.50 of the time and 0.80 of the memory in every pair. With analyzers, runs miss the time
+limit, and on some machines the memory limit too.
 
 ### Discovery modes
 
