@@ -13,7 +13,8 @@ internal static class Server
 
         ProjectCompiler? compiler = null;
         Send(Guarded(() => ProjectCompiler.Open(open, out compiler) is { } reason
-            ? new Reply(CompileStatus.Unsupported, reason) : new Reply(CompileStatus.Emitted)));
+            ? new Reply(CompileStatus.Unsupported, reason)
+            : new Reply(CompileStatus.Emitted, Declarations: open.Declarations ? compiler!.HashDeclarations() : null)));
         while (compiler is not null && Console.ReadLine() is { } line)
         {
             if (line.StartsWith(CopiesRequest.Prefix, StringComparison.Ordinal))

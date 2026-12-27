@@ -104,7 +104,10 @@ internal static class NativeRunner
             {
                 // The failed tests may have changed the workspace, so nothing from this session is kept.
                 log("The baseline did not pass with an extra thread. Starting over with the default thread pool.");
-                return await RunAsync(options with { ExtraBaselineThread = false }, timeout, log, cancellation);
+                return await RunAsync(options with { ExtraTestThread = false }, timeout, log, cancellation) with
+                {
+                    TestThreads = new TestThreads("default", Reason: "The baseline did not pass with an extra thread.")
+                };
             }
             if (report is null || !await session.ConfirmWarmAsync(cancellation))
             {
@@ -119,8 +122,10 @@ internal static class NativeRunner
             }
 
             log("Outcome inputs changed during execution. Retrying with fresh execution.");
-            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, WarmTestHost = false, SplitBuild = false, ExtraBaselineThread = false, ReuseProjectBuild = false, UseProjectCompilerServer = false, SkipOriginalAnalyzers = false, ProjectArtifacts = null }, timeout, cancellation);
-            return retry.Complete(await RunEngineAsync(binary, retry, log, cancellation));
+            await using var retry = new EvaluationSession(options with { OutcomeCache = null, Switched = false, SwitchedTestAssembly = null, ReplayCompiler = false, SeparateRestore = false, StandaloneReplay = false, ReplayBeforeBaselineTest = false, SwitchedWorkers = 1, DirectBaseline = false, DirectSwitchedTests = false, WarmTestHost = false, SplitBuild = false, ExtraTestThread = false, ReuseProjectBuild = false, UseProjectCompilerServer = false, SkipOriginalAnalyzers = false, ProjectArtifacts = null }, timeout, cancellation);
+            var repeated = retry.Complete(await RunEngineAsync(binary, retry, log, cancellation));
+            return options.ExtraTestThread
+                ? repeated with { TestThreads = new TestThreads("default", Reason: "The run was repeated with fresh execution.") } : repeated;
         }
         finally
         {

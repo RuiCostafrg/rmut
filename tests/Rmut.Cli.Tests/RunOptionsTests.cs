@@ -34,16 +34,16 @@ public sealed class RunOptionsTests
     {
         const string direct = Replay + " --switched-replay-process before-baseline-test --switched-baseline direct";
         Assert.True(RunOptions.TryParse(direct.Split(' '), out var options));
-        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraBaselineThread: false });
+        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraTestThread: false });
 
         Assert.True(RunOptions.TryParse((direct +
             " --switched-test-host warm --switched-build split --switched-baseline-threads extra").Split(' '), out options));
-        Assert.True(options is { WarmTestHost: true, SplitBuild: true, ExtraBaselineThread: true, ReplayBeforeBaselineTest: true });
+        Assert.True(options is { WarmTestHost: true, SplitBuild: true, ExtraTestThread: true, ReplayBeforeBaselineTest: true });
         Assert.True(RunOptions.TryParse((direct +
             " --switched-test-host fresh --switched-build together --switched-baseline-threads default").Split(' '), out options));
-        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraBaselineThread: false });
+        Assert.True(options is { WarmTestHost: false, SplitBuild: false, ExtraTestThread: false });
         Assert.True(RunOptions.TryParse((Replay + " --switched-baseline direct-all --switched-baseline-threads extra").Split(' '), out options));
-        Assert.True(options.ExtraBaselineThread);
+        Assert.True(options.ExtraTestThread);
     }
 
     [Fact]
@@ -91,6 +91,16 @@ public sealed class RunOptionsTests
     {
         Assert.True(RunOptions.TryParse($"{Required} --since-last-run d --cache-inputs i".Split(' '), out var options));
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, RunRecord: new("d", "i")), options);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --since-last-run d --cache-inputs i --last-build reuse".Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, RunRecord: new("d", "i", ReuseBuild: true)), options);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --since-last-run d --cache-inputs i --last-build-failures reuse".Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, RunRecord: new("d", "i", ReuseFailures: true)), options);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --test-threads extra".Split(' '), out options));
+        Assert.True(options.ExtraTestThread);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory".Split(' '), out options));
+        Assert.False(options.ExtraTestThread);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build in-memory --original-build without-analyzers".Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, BuildMutantsInMemory: true, SkipOriginalAnalyzers: true), options);
     }
 
     [Theory]
@@ -99,6 +109,9 @@ public sealed class RunOptionsTests
     [InlineData(" --discovery stryker")]
     [InlineData(" --test-framework net10.0")]
     [InlineData(" --execution switched")]
+    [InlineData(" --mutant-build in-memory --last-build reuse")]
+    [InlineData(" --mutant-build in-memory --last-build-failures reuse")]
+    [InlineData(" --mutant-build in-memory --original-build without-analyzers")]
     public void ARecordBelongsToTheOptionsOfItsRun(string other)
     {
         var first = Configuration("");
@@ -120,6 +133,17 @@ public sealed class RunOptionsTests
     [InlineData(Required + " --since-last-run d")]
     [InlineData(Required + " --since-last-run d --cache-inputs i --mutate-file A.cs")]
     [InlineData(Required + " --since-last-run d --cache-inputs i --outcome-cache c")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --last-build reuse")]
+    [InlineData(Required + " --mutant-build in-memory --last-build reuse")]
+    [InlineData(Required + " --since-last-run d --cache-inputs i --last-build-failures reuse")]
+    [InlineData(Required + " --mutant-build in-memory --last-build-failures reuse")]
+    [InlineData(Required + " --mutant-build in-memory --since-last-run d --cache-inputs i --last-build-failures other")]
+    [InlineData(Required + " --mutant-build in-memory --since-last-run d --cache-inputs i --last-build other")]
+    [InlineData(Required + " --original-build without-analyzers")]
+    [InlineData(Required + " --test-threads extra")]
+    [InlineData(Required + " --mutant-build in-memory --test-threads 3")]
+    [InlineData(Required + " --mutant-build in-memory --test-threads extra --switched-baseline-threads extra")]
+    [InlineData(Reuse + " --original-build normal --switched-original-build normal")]
     [InlineData(Required + " --mutant-build other")]
     [InlineData(Required + " --mutant-build method-copies")]
     [InlineData(Reuse + " --mutant-build method-copies --test-host warm")]
