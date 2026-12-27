@@ -86,7 +86,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-26]
+        # Hosted macOS runners are scarce, so pull requests and pushes to main skip macOS.
+        # The weekly run, manual runs and release tags include it. `verify` has the same condition.
+        os: >-
+          ${{ fromJSON((github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+          && '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025"]'
+          || '["ubuntu-24.04", "ubuntu-24.04-arm", "windows-2025", "macos-26"]') }}
         half: [first, second]
     defaults:
       run:
@@ -250,20 +255,23 @@ jobs:
           RESULTS: ${{ toJSON(needs.*.result) }}
         run: jq -e 'length == 5 and all(. == "success")' <<< "$RESULTS"
       # The result of a matrix says nothing about a job that is missing from it.
-      - name: Require both halves of the tests on every platform and every coverage part
+      - name: Require both halves of the tests on every platform of this run and every coverage part
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: >-
             ["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)",
             "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
             "platforms (windows-2025, first)", "platforms (windows-2025, second)",
-            "platforms (macos-26, first)", "platforms (macos-26, second)",
             "coverage-tests (first)", "coverage-tests (second)",
             "coverage-tests (third)", "coverage-tests (fourth)"]
+          MACOS_JOBS: >-
+            ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+            && '[]' || '["platforms (macos-26, first)", "platforms (macos-26, second)"]' }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
-          jq -en --argjson jobs "$JOBS" --rawfile passed "$RUNNER_TEMP/passed" '$jobs - ($passed | split("\n")) == []'
+          jq -en --argjson jobs "$JOBS" --argjson macos "$MACOS_JOBS" --rawfile passed "$RUNNER_TEMP/passed" \
+            '($jobs + $macos) - ($passed | split("\n")) == []'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.ref_type == 'tag'
         with:
