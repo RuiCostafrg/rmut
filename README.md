@@ -70,8 +70,8 @@ Know this before you use it:
 
 ### Reusing the last build
 
-Two more options make a run after an edit faster. Both are off by default, and they work with `--mutant-build in-memory`
-or `method-copies`.
+Two more options leave out build work in a run after an edit. Both are off by default, and they work with
+`--mutant-build in-memory` or `method-copies`. Measured times are not given here yet.
 
 - `--last-build reuse` needs `--since-last-run`. Rmut also keeps the original build in that directory, and the next run
   lets MSBuild compile only what the edit changed. It does so only if a partial run is possible and no file of the kept
