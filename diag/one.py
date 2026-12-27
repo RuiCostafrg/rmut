@@ -19,7 +19,9 @@ FILE = "src/SmartEnum/ThrowHelper.cs"
 COPIES = ["--discovery", "stryker", "--mutant-build", "method-copies", "--test-host", "warm"]
 RECORD = [*COPIES, "--since-last-run", str(kept), "--cache-inputs", str(out / "inputs.json")]
 REUSE = [*RECORD, "--last-build", "reuse", "--last-build-failures", "reuse"]
-VARIANTS = {"without analyzers": [*REUSE, "--original-build", "without-analyzers"], "with analyzers": REUSE}
+OFF = [*REUSE, "--original-build", "without-analyzers"]
+VARIANTS = {"without analyzers": OFF, "compare during build": OFF, "with analyzers": REUSE}
+TRIALS = ("compare during build",)
 CRASHES = "7F473713"
 def fresh(source, edit=True):
     shutil.rmtree(box, ignore_errors=True)
@@ -31,7 +33,7 @@ def fresh(source, edit=True):
 
 def rmut_run(name, directory, *, cgroup=parent, profile=False):
     directory.mkdir(exist_ok=True)
-    command = [str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
+    command = [*(["env", "RMUT_TRIAL=compare"] if name in TRIALS else []), str(rmut), "run", "--project", spec["project"], "--test-project", spec["test_project"], "--json", str(directory / "rmut.json"), *VARIANTS[name]]
     r = run.execute(command, work, directory / "tool.log", 400, cgroup, profile=profile)
     log = (directory / "tool.log").read_text()
     report = json.loads((directory / "rmut.json").read_text())
@@ -41,7 +43,7 @@ def rmut_run(name, directory, *, cgroup=parent, profile=False):
     r["phases"] = {k: float(v) for k, v in re.findall(r"^(Run record compared|In-memory build ready|Method copies ready.*?|In-memory build compiled.*?|Original baseline test): ([0-9.]+) s$", log, re.M)}
     r["outcomes"] = sorted((m["id"][:8], m["outcome"]) for m in report["mutants"] if m["outcome"] != "ignored")
     if "seed" not in directory.name:
-        if "The build of the last run was reused. 1 source files changed." not in log or "build failures in unchanged files were reused" not in log or ("code analyzers off" in log) != (name == "without analyzers"): raise ValueError(f"Not as planned\n{log[:2500]}")
+        if "The build of the last run was reused. 1 source files changed." not in log or "build failures in unchanged files were reused" not in log or ("code analyzers off" in log) != (name != "with analyzers"): raise ValueError(f"Not as planned\n{log[:2500]}")
         r["records"] = rmut_records(report, work)
         partial = report.get("partial") or sys.exit(f"Not a partial run\n{log[-4000:]}")
         if partial["changedFiles"] != [FILE]: sys.exit(str(partial))
@@ -110,6 +112,18 @@ for name, rows in results.items():
     counts = {o: [x[1] for x in rows[0]["outcomes"]].count(o) for o in {x[1] for x in rows[0]["outcomes"]}}
     print(f"RMUT {name:36} {med(rows, 'elapsed_seconds'):6.2f} s (max {max(r['elapsed_seconds'] for r in rows):.2f})", *([] if QUICK else [f"cpu {med(rows, 'cpu_seconds'):6.2f}, peak {med(rows, 'peak_memory_bytes') / MB:4.0f} MB (max {max(r['peak_memory_bytes'] for r in rows) / MB:.0f})"]), counts, "same each time", all(r["outcomes"] == rows[0]["outcomes"] for r in rows), flush=True)
 for name, rows in results.items(): print("PHASES", name, {k: round(statistics.median(r["phases"].get(k, 0) for r in rows), 2) for k in rows[0]["phases"]})
+# Where the time of each run went: the slowest run beside the median one, line by line.
+def rounds(name, rows):
+    print("ROUNDS", name, *[f"{label} {[round(value(r), 2) for r in rows]}" for label, value in (
+        ("elapsed", lambda r: r["elapsed_seconds"]), ("cpu", lambda r: r["cpu_seconds"]), ("tail after exit", lambda r: r["elapsed_seconds"] - r["exited"]),
+        ("steal", lambda r: r["steal"]), ("iowait", lambda r: r["iowait"]))])
+rounds("Stryker matched", others); rounds("Stryker default", defaults)
+for name, rows in results.items():
+    rounds(name, rows)
+    ranked = sorted(rows, key=lambda r: r["elapsed_seconds"]); middle, slow = ranked[len(ranked) // 2], ranked[-1]
+    print("LEFT", name, slow["left"])
+    for (a, text), (b, other) in zip(middle["lines"], slow["lines"]):
+        print(f"LINE {a:7.3f} {b:7.3f} {b - a:+7.3f} {text[:80]}", "" if text[:12] == other[:12] else f"BUT {other[:60]}")
 print("SAME OUTCOMES in all variants:", len({str(rows[0]["outcomes"]) for rows in results.values()}) == 1)
 for i, name in enumerate(results):
     directory = out / f"p-{i}"

@@ -141,6 +141,17 @@ internal sealed class RunRecord : IDisposable
         }
     }
 
+    /// <summary>TRIAL: what the comparison will most likely say, without any of its checks.</summary>
+    public (LastBuild Build, IReadOnlyList<string> Changed)? Guess(Workspace inputs, CancellationToken cancellation)
+    {
+        if (BuildRoot is null || !Directory.Exists(BuildPath) || Read() is not { Build: { } kept } previous)
+            return null;
+        var files = FingerprintFiles(inputs.Root, cancellation);
+        return (new LastBuild(BuildPath, kept.Sources, kept.Record), previous.Files.Keys.Union(files.Keys)
+            .Where(file => file != previous.Report && previous.Files.GetValueOrDefault(file) != files.GetValueOrDefault(file))
+            .Order(StringComparer.Ordinal).ToArray());
+    }
+
     private async Task<(IReadOnlyList<string>? Changed, string? Refusal)> CompareAsync(Entry? previous, Workspace inputs, string artifactsRoot,
         string testProject, IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {

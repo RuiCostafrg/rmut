@@ -13,6 +13,7 @@ import signal
 import statistics
 import subprocess
 import sys
+import threading
 import time
 import uuid
 
@@ -103,6 +104,12 @@ def sample_memory(group, stream):
                       "processes": processes}), file=stream)
 
 
+def machine_waits():
+    # DIAG: seconds that the disk and the host of this virtual machine took from all CPUs.
+    fields = Path("/proc/stat").read_text().split("\n", 1)[0].split()
+    return [int(fields[i]) / os.sysconf("SC_CLK_TCK") for i in (5, 8)]
+
+
 def execute(command, cwd, log, timeout, parent=None, *, profile=False):
     if parent is None:
         with log.open("w") as stream:
@@ -119,10 +126,22 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
             "/bin/sh", "-c", 'printf "%s" "$$" > "$1/cgroup.procs" || exit 125; shift; exec "$@"',
             "attach-cgroup", str(group.path), *command,
         ]
+        waits = machine_waits()
         start = time.monotonic()
         deadline = start + timeout
-        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=stream,
+        # DIAG: a thread notes when each line arrives, for both tools.
+        reading, writing = os.pipe()
+        lines = []
+        def note():
+            with os.fdopen(reading, errors="replace") as pipe:
+                for line in pipe:
+                    lines.append([round(time.monotonic() - start, 3), line[:120].rstrip()])
+                    stream.write(line)
+        noting = threading.Thread(target=note)
+        noting.start()
+        with subprocess.Popen(launcher, cwd=cwd, env=ENV, stdout=writing,
                               stderr=subprocess.STDOUT) as process:
+            os.close(writing)
             try:
                 memory = log.with_name("memory.jsonl").open("w") if profile else None
                 with memory or contextlib.nullcontext():
@@ -134,6 +153,11 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                             if time.monotonic() >= deadline:
                                 raise
                     code = process.wait(timeout=max(0, deadline - time.monotonic()))
+                    exited = time.monotonic() - start
+                    left = []
+                    for pid in (group.path / "cgroup.procs").read_text().split():
+                        with contextlib.suppress(OSError):
+                            left.append(Path(f"/proc/{pid}/cmdline").read_text().replace("\0", " ")[-90:])
                     # Descendants can outlive the launcher, so sample until the group is empty.
                     while group.populated():
                         if time.monotonic() >= deadline:
@@ -145,7 +169,11 @@ def execute(command, cwd, log, timeout, parent=None, *, profile=False):
                 (group.path / "cgroup.kill").write_text("1")
                 process.kill()
                 raise
-        return {"exit_code": code, **group.measure(time.monotonic() - start)}
+        measured = {"exit_code": code, **group.measure(time.monotonic() - start)}
+        measured |= dict(zip(("iowait", "steal"), (b - a for a, b in zip(waits, machine_waits()))))
+        noting.join(5)
+        stream.flush()
+        return {**measured, "lines": lines, "exited": exited, "left": left}
 
 
 def preflight(parent, output):

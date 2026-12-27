@@ -371,7 +371,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<RunResult?> TryBuildFromLastRunAsync(RunRecord runs, string privateProject, CancellationToken cancellation)
     {
         var started = Stopwatch.GetTimestamp();
-        if (await runs.FindLastBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation) is not var (last, changed))
+        // TRIAL: the comparison runs beside the build, and its answer is needed before the build counts.
+        var guess = Environment.GetEnvironmentVariable("RMUT_TRIAL") == "compare" ? runs.Guess(inputSnapshot!, cancellation) : null;
+        var comparing = Task.Run(() => runs.FindLastBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation), cancellation);
+        if ((guess ?? await comparing) is not var (last, changed))
             return null;
         log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         var skipAnalyzers = skipOriginalAnalyzers && OriginalBuildGuard.CheckInputs(inputSnapshot!.Root) is null &&
@@ -385,6 +388,13 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 await File.WriteAllBytesAsync(Path.Combine(baselineWorkspace.Root, file),
                     await File.ReadAllBytesAsync(Path.Combine(inputSnapshot!.Root, file), cancellation), cancellation);
             refusal = await BuildChangesAsync();
+            if (guess is not null)
+            {
+                var waiting = Stopwatch.GetTimestamp();
+                if (await comparing is not var (_, actual) || !actual.SequenceEqual(changed))
+                    refusal = "Trial, the comparison refused it.";
+                log?.Invoke(FormattableString.Invariant($"Trial, waited for the comparison: {Stopwatch.GetElapsedTime(waiting).TotalSeconds:F6} s"));
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
