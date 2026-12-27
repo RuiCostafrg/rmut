@@ -23,14 +23,17 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     private string[] assemblies = [], symbolFiles = [], packages = [];
     private readonly Dictionary<string, string?> refusedSources = new(StringComparer.Ordinal);
 
-    private InMemoryBuild(BuildRecord record, Workspace original, TimeSpan timeout)
+    private InMemoryBuild(BuildRecord record, Workspace original, TimeSpan timeout, bool hashDeclarations)
     {
         this.record = record;
         this.original = original;
         this.timeout = timeout;
         var compile = record.Production[0];
-        project = new OpenRequest(Path.Combine(record.Sdk, "Roslyn", "bincore"), Path.GetDirectoryName(compile.Project)!, compile.Arguments);
+        project = new OpenRequest(Path.Combine(record.Sdk, "Roslyn", "bincore"), Path.GetDirectoryName(compile.Project)!, compile.Arguments, hashDeclarations);
     }
+
+    /// <summary>The hash of what the original project declares, or null when it is unknown.</summary>
+    public string? Declarations { get; private set; }
 
     public bool CompilerRuns => process is not null;
 
@@ -42,6 +45,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     {
         process = StartProcess();
         var reply = await AskAsync<Reply>(process, JsonSerializer.Serialize(project), cancellation);
+        Declarations = reply.Declarations;
         return reply.Status == CompileStatus.Emitted ? null : reply.Detail;
     }
 
@@ -91,7 +95,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     /// </param>
     /// <returns>The reason why every mutant needs a normal build, or the build.</returns>
     public static async Task<(InMemoryBuild? Build, string? Refusal)> TryStartAsync(BuildRecord record, Workspace original,
-        Workspace workspace, string assembly, string? reference, TimeSpan timeout, CancellationToken cancellation)
+        Workspace workspace, string assembly, string? reference, TimeSpan timeout, CancellationToken cancellation,
+        bool hashDeclarations = false)
     {
         if (original.SkippedLinks)
             return (null, "The original build contains links.");
@@ -112,7 +117,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             if (InMemoryBuildGuard.FindCopies(original.Root, Original(symbols), null, out var symbolFiles) is { } changedSymbols)
                 return (null, changedSymbols);
 
-            build = new InMemoryBuild(record, original, timeout)
+            build = new InMemoryBuild(record, original, timeout, hashDeclarations)
             {
                 assembly = Original(assembly),
                 symbols = Original(symbols),

@@ -11,7 +11,8 @@ using Rmut.Compiler;
 namespace Rmut.Cli;
 
 /// <param name="Skipped">Why no mutant of this file is tested, or null when they are tested.</param>
-internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null);
+/// <param name="Failures">The errors of the mutants that do not compile, by ID, when the last run already found them.</param>
+internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null, Dictionary<string, string>? Failures = null);
 internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
@@ -41,6 +42,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private Workspace? projectBuildSnapshot;
     private readonly RunRecord? runRecord;
     private IReadOnlyList<string>? changedSources;
+    private string[] compiledSources = [];
+    private readonly bool reuseFailures;
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -77,7 +80,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool splitBuild;
     private bool finishPending;
     public bool SplitBuildMismatch { get; private set; }
-    private readonly bool extraBaselineThread;
+    private readonly bool extraTestThread;
+    // The minimum of the thread pool in every test process, or null for the default. The baseline decides it.
+    private int? testThreads;
+    private string? testThreadsRefusal;
     public bool BaselineNeedsDefaultThreads { get; private set; }
     private CompilerServer? compilerServer;
     private CompilerServer? replayCompilerSdk;
@@ -116,9 +122,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         splitBuild = options.SplitBuild;
         if (splitBuild)
             execution += ":split";
-        extraBaselineThread = options.ExtraBaselineThread;
-        if (extraBaselineThread)
-            execution += ":extra-baseline-thread";
+        extraTestThread = options.ExtraTestThread;
+        if (extraTestThread)
+            execution += ":extra-test-thread";
         useWarmHost = options.WarmTestHost;
         killsPerControl = options.KillsPerControl;
         if (useWarmHost)
@@ -142,8 +148,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (options.RunRecord is { } record)
+        {
+            reuseFailures = record.ReuseFailures;
             runRecord = RunRecord.Open(record.Directory, record.InputsPath, root,
-                $"{project}:{testProject}:{record.Configuration}", options.Json, log);
+                $"{project}:{testProject}:{record.Configuration}", options.Json, log, record.ReuseBuild);
+        }
         if (cache is not null || options.ProjectArtifacts is not null || runRecord is not null)
             inputSnapshot = new Workspace(root, cancellation);
         try
@@ -155,11 +164,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 if (projectArtifacts is null)
                     log?.Invoke("Project build artifacts unavailable. The directory cannot be used, or another run is using it.");
             }
-            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot);
+            baselineWorkspace = new Workspace(inputSnapshot?.Root ?? root, cancellation, destination: projectArtifacts?.BuildRoot ?? runRecord?.BuildRoot);
         }
         catch
         {
             projectArtifacts?.Dispose();
+            runRecord?.Dispose();
             inputSnapshot?.Dispose();
             throw;
         }
@@ -239,7 +249,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (splitBuild && !splitReported)
             log?.Invoke($"Split build unavailable. {reason}");
-        if (extraBaselineThread)
+        if (extraTestThread)
             log?.Invoke("Baseline thread pool minimum unchanged.");
     }
 
@@ -332,7 +342,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
         using var seed = projectArtifacts is not null && inputSnapshot is { } inputs && projectBuildSnapshot is { } artifacts
             ? await projectArtifacts.StageAsync(inputs, artifacts, privateProject, timeout, cancellation)
             : null;
-        var result = await TestAsync(privateProject, cancellation);
+        if (extraTestThread && buildMutantsInMemory)
+        {
+            (testThreads, testThreadsRefusal) = await QueryTestTargetAsync(privateProject, cancellation) is { } assembly
+                ? BaselineTestPlan.ExtraThreadMinimum(assembly, baselineWorkspace.Root) : (null, "The test assembly is unknown.");
+            log?.Invoke(testThreads is null
+                ? $"Test thread pool minimum unchanged. {testThreadsRefusal}"
+                : $"Test thread pool minimum: {testThreads}");
+        }
+        var result = await TestAsync(privateProject, cancellation, minimumThreads: testThreads);
+        BaselineNeedsDefaultThreads = testThreads is not null && result.Outcome != Outcome.Passed;
         if (result.Outcome == Outcome.Passed)
             seed?.Commit();
         return result;
@@ -342,6 +361,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         if (projectArtifacts is not null && await TryBuildFromSeedAsync(projectArtifacts, privateProject, cancellation) is { } seeded)
             return seeded;
+        if (runRecord is not null && await TryBuildFromLastRunAsync(runRecord, privateProject, cancellation) is { } reused)
+            return reused;
         if (skipOriginalAnalyzers && await TryBuildWithoutAnalyzersAsync(privateProject, cancellation) is { } reduced)
             return reduced;
         return useProjectCompilerServer
@@ -353,6 +374,69 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         using var clean = new Workspace(inputSnapshot?.Root ?? root, cancellation);
         baselineWorkspace.RestoreSnapshot(clean);
+    }
+
+    /// <summary>
+    /// Lets MSBuild compile only the project with the edited files on top of the build of the last run. Returns null,
+    /// with a clean workspace, when the projects have to be built from the start.
+    /// </summary>
+    private async Task<RunResult?> TryBuildFromLastRunAsync(RunRecord runs, string privateProject, CancellationToken cancellation)
+    {
+        var started = Stopwatch.GetTimestamp();
+        if (await runs.FindLastBuildAsync(inputSnapshot!, InputPath(testProject), timeout, cancellation) is not var (last, changed))
+            return null;
+        log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
+        var skipAnalyzers = skipOriginalAnalyzers && OriginalBuildGuard.CheckInputs(inputSnapshot!.Root) is null &&
+            OriginalBuildGuard.CheckPackages(last.Root, privateProject) is null;
+        string? refusal;
+        try
+        {
+            baselineWorkspace.RestoreSnapshot(new Workspace(last.Root, cancellation, includeBuildOutputs: true));
+            // A new file, unlike a copy, has the time of now. MSBuild compiles only what is newer than its assembly.
+            foreach (var file in changed)
+                await File.WriteAllBytesAsync(Path.Combine(baselineWorkspace.Root, file),
+                    await File.ReadAllBytesAsync(Path.Combine(inputSnapshot!.Root, file), cancellation), cancellation);
+            refusal = await BuildChangesAsync();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            refusal = ex.Message;
+        }
+        if (refusal is null)
+        {
+            changedSources = changed;
+            log?.Invoke($"The build of the last run was reused. {changed.Count} source files changed.");
+            return new RunResult(Outcome.Passed);
+        }
+        RestoreCleanBaseline(cancellation);
+        log?.Invoke($"Not reusing the last build: {refusal}");
+        return null;
+
+        async Task<string?> BuildChangesAsync()
+        {
+            var record = last.Record;
+            if (changed.Count != 0)
+            {
+                if (skipAnalyzers)
+                    log?.Invoke(AnalyzersOffMessage);
+                var build = await BuildRecordingInputsAsync(privateProject, cancellation, skipAnalyzers: skipAnalyzers, restored: true);
+                if (skipAnalyzers)
+                    OriginalBuildGuard.DeleteMarkers(baselineWorkspace.Root);
+                if (build.Outcome != Outcome.Passed)
+                    return $"The build failed. {build.Details}";
+                // The build must have compiled the edited project once and given its assembly to the tests.
+                var output = (await ReadCompilerInputsAsync(baselineWorkspace.Map(InputPath(project)), cancellation))?.Output;
+                if (output is null || await QueryTestTargetAsync(privateProject, cancellation) is not { } testTarget)
+                    return "The build did not record one compile of the production project.";
+                var dependency = Path.Combine(Path.GetDirectoryName(testTarget)!, Path.GetFileName(output));
+                if (!File.Exists(output) || !File.Exists(dependency) || !await SameContentAsync(output, dependency, cancellation))
+                    return "The tests do not use the assembly that the build compiled.";
+                // MSBuild skipped the steps whose inputs did not change, but they still belong to this build.
+                record = record with { Production = buildRecord!.Production, Steps = [.. record.Steps.Union(buildRecord.Steps)] };
+            }
+            await File.WriteAllTextAsync(compilerInputs + ".result", JsonSerializer.Serialize(record), cancellation);
+            return null;
+        }
     }
 
     private const string AnalyzersOffMessage = "Original build: code analyzers off, one MSBuild node.";
@@ -514,9 +598,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
 
     /// <summary>Builds the original projects and records how the production project was compiled.</summary>
     private async Task<RunResult> BuildRecordingInputsAsync(string privateProject, CancellationToken cancellation,
-        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null)
+        CompilerServer? server = null, bool skipAnalyzers = false, ProjectCompilerTargets? targets = null, bool restored = false)
     {
-        string[] options = [.. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
+        string[] options = [.. restored ? ["--no-restore"] : Array.Empty<string>(),
+            .. skipAnalyzers ? ["-p:RunAnalyzers=false", "-maxcpucount:1"] : Array.Empty<string>(),
             .. targets is null ? Array.Empty<string>() : [targets.BuildArgument]];
         // An earlier build in this run may have left its own record.
         File.Delete(compilerInputs + ".result");
@@ -547,14 +632,16 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 reason => log?.Invoke($"Direct baseline rejected: {reason}"), cancellation);
         if (plan is not null)
             log?.Invoke("Guarded direct baseline used.");
-        var threads = extraBaselineThread ? plan?.ExtraThreadMinimum() : null;
-        if (extraBaselineThread)
-            log?.Invoke(threads is null
+        if (extraTestThread)
+            (testThreads, testThreadsRefusal) = plan is not null
+                ? BaselineTestPlan.ExtraThreadMinimum(plan.Assembly) : (null, "The baseline test did not start directly.");
+        if (extraTestThread)
+            log?.Invoke(testThreads is null
                 ? "Baseline thread pool minimum unchanged."
-                : $"Baseline thread pool minimum: {threads}");
+                : $"Baseline thread pool minimum: {testThreads}");
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: threads);
-        BaselineNeedsDefaultThreads = threads is not null && result.Outcome != Outcome.Passed;
+        var result = await TestAsync(privateProject, cancellation, baseline: plan, minimumThreads: testThreads);
+        BaselineNeedsDefaultThreads = testThreads is not null && result.Outcome != Outcome.Passed;
         if (directSwitchedTests && result.Outcome == Outcome.Passed)
             directTestPlan = plan;
         log?.Invoke(FormattableString.Invariant(
@@ -723,7 +810,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 return (Stopwatch.GetTimestamp(), hashStarted, hashFinished, messages);
             }
         }
-        if (result.Outcome == Outcome.Passed && runRecord is not null)
+        // The build does not depend on the threads of the tests, so the last one stays in use.
+        if (result.Outcome == Outcome.Passed && runRecord?.UsesOtherTestThreads(testThreads) == true)
+            changedSources = null;
+        // A reused build already needed this comparison.
+        if (result.Outcome == Outcome.Passed && runRecord is not null && changedSources is null)
         {
             var started = Stopwatch.GetTimestamp();
             changedSources = await runRecord.FindChangedSourcesAsync(inputSnapshot!, baselineWorkspace.Root,
@@ -732,6 +823,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 timeout, cancellation);
             log?.Invoke(FormattableString.Invariant($"Run record compared: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         }
+        compiledSources = paths;
+        var failures = reuseFailures && result.Outcome == Outcome.Passed ? await FindLastFailuresAsync(cancellation) : null;
         var files = new List<SourceFile>();
         originals.Clear();
         foreach (var source in paths)
@@ -752,7 +845,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
-                changedSources?.Contains(displayPath) == false ? UnchangedFile : null));
+                changedSources?.Contains(displayPath) == false ? UnchangedFile : null,
+                changedSources?.Contains(displayPath) == false ? failures : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
@@ -760,6 +854,33 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (changedSources is not null)
             log?.Invoke($"Partial run: {changedSources.Count} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
+    }
+
+    /// <summary>
+    /// Returns the mutants that the compiler rejected in the last run, when it would reject them again. Their own files did
+    /// not change, so only the declarations of the changed files could make a difference.
+    /// </summary>
+    private async Task<Dictionary<string, string>?> FindLastFailuresAsync(CancellationToken cancellation)
+    {
+        try
+        {
+            // The compiler process also hashes the declarations for the record of this run.
+            await PrepareInMemoryAsync(cancellation);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
+        {
+            await StopInMemoryAsync(ex);
+        }
+        if (changedSources is null)
+            return null;
+        var refusal = inMemoryBuild?.Declarations is not { } declarations ? "The declarations of the project cannot be compared."
+            : runRecord!.Failures is not { } last ? "The last run did not record them."
+            : last.Declarations != declarations ? "The edit changed what the project declares."
+            : null;
+        if (refusal is null)
+            return runRecord!.Failures!.Details;
+        log?.Invoke($"Not reusing build failures: {refusal}");
+        return null;
     }
 
     private const string UnchangedFile = "This file did not change since the last run.";
@@ -770,14 +891,46 @@ internal sealed class EvaluationSession : IAsyncDisposable
     /// <summary>Records the inputs of a run that ended with a report, and says in the report whether it was a partial run.</summary>
     public RunReport Complete(RunReport report)
     {
+        if (extraTestThread)
+            report = report with
+            {
+                TestThreads = testThreads is { } minimum ? new TestThreads("extra", minimum)
+                    : new TestThreads("default", Reason: testThreadsRefusal ?? "This build cannot set it.")
+            };
         if (runRecord is null || report.Baseline.Outcome != Outcome.Passed || report.Error is not null)
             return report;
-        runRecord.Save();
+        // Only an error of the C# compiler depends on nothing but the sources, the references and the options.
+        runRecord.Save(FindBuildToKeep(), inMemoryBuild?.Declarations is not { } declarations ? null
+            : new LastFailures(declarations, report.Mutants
+                .Where(mutant => mutant.Outcome == Outcome.BuildFailed && mutant.Details?.Contains("error CS", StringComparison.Ordinal) == true)
+                .ToDictionary(mutant => mutant.Id, mutant => mutant.Details!)));
         if (changedSources is null)
             return report;
+        report = report with
+        {
+            Mutants = [.. report.Mutants.Select(mutant => mutant.Outcome == Outcome.BuildFailed && !changedSources.Contains(mutant.Path)
+                ? mutant with { Reused = true } : mutant)]
+        };
         var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });
         log?.Invoke($"Partial run: {untested} mutants in unchanged files were not tested.");
+        if (report.Mutants.Count(mutant => mutant.Reused) is > 0 and var reused)
+            log?.Invoke($"Partial run: {reused} build failures in unchanged files were reused from the last run.");
         return report with { Partial = new PartialRun(changedSources, untested) };
+    }
+
+    /// <summary>Returns the original build of this run when the next one can safely start from it.</summary>
+    private LastBuild? FindBuildToKeep()
+    {
+        if (runRecord?.BuildRoot is null)
+            return null;
+        string? refusal = null;
+        if (buildRecord is not { } record || projectBuildSnapshot is not { SkippedLinks: false } snapshot)
+            refusal = "It could not be copied or recorded completely.";
+        // A step that Rmut does not know could give another result when it runs on top of an earlier build.
+        else if ((refusal = InMemoryBuildGuard.CheckSteps(record, snapshot.Root)) is null)
+            return new LastBuild(snapshot.Root, [.. compiledSources.Where(file => !InMemoryBuildGuard.IsSharedSource(record, file)).Select(DisplayPath)], record);
+        log?.Invoke($"The original build is not kept. {refusal}");
+        return null;
     }
 
     public async Task<RunResult> EvaluateMutantAsync(string id, int index, string mutatedSource, CancellationToken cancellation)
@@ -822,7 +975,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         var refusal = "The original build did not record one compile of the production project.";
         if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
             (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
-                productionOutput ?? "", productionReference, timeout, cancellation);
+                productionOutput ?? "", productionReference, timeout, cancellation, reuseFailures);
         log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
             $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector);
@@ -893,7 +1046,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             else
             {
                 mutants.TestsRan();
-                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation);
+                result = await TestAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation, minimumThreads: testThreads);
             }
             if (result.Outcome is Outcome.BuildFailed or Outcome.Passed or Outcome.TestFailed or Outcome.TimedOut || Crashed(result))
             {
@@ -944,7 +1097,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return;
         }
         warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
-            log, cancellation, source, killsPerControl);
+            log, cancellation, source, killsPerControl, testThreads);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)
@@ -1171,7 +1324,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (!useWarmHost || (assembly is null && switchedTestAssembly is null))
             return false;
         assembly ??= Path.Combine(template.Root, Path.GetRelativePath(root, switchedTestAssembly!));
-        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile, killsPerControl);
+        warm = await WarmExecution.TryStartAsync(template, assembly, WarmExecution.BySwitch(selector!), executedTests, timeout, log, cancellation, onlyMutatedFile, killsPerControl,
+            testThreads);
         return warm is not null;
     }
 
@@ -1214,6 +1368,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     {
         // The lease protects the fixed build path, so it is released after the workspace there is deleted.
         using var artifactLease = projectArtifacts;
+        using var recordLease = runRecord;
         using var snapshot = inputSnapshot;
         using var projectSnapshot = projectBuildSnapshot;
         using var baseline = baselineWorkspace;
@@ -1314,7 +1469,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private async Task<RunResult> EvaluateAsync(string testProject, CancellationToken cancellation)
     {
         var build = await BuildAsync(testProject, cancellation);
-        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation) : build;
+        return build.Outcome == Outcome.Passed ? await TestAsync(testProject, cancellation, minimumThreads: testThreads) : build;
     }
 
     private async Task<RunResult> BuildAsync(string testProject, CancellationToken cancellation,
@@ -1384,7 +1539,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             log?.Invoke(selection is null ? "Guarded direct switched control used." : "Guarded direct switched mutant used.");
         }
         var started = Stopwatch.GetTimestamp();
-        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct);
+        var result = await TestAsync(privateProject, cancellation, selection, privateAssembly, direct, testThreads);
         var stage = selection is null ? "control" : "mutant";
         log?.Invoke(FormattableString.Invariant(
             $"Switched {stage} test: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
@@ -1408,7 +1563,10 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 $"--framework:{plan.Framework}", "--logger:Console;Verbosity=minimal", "--nologo",
                 "--artifactsProcessingMode-collect", $"--testSessionCorrelationId:{Environment.ProcessId}_{Guid.NewGuid()}"];
         if (minimumThreads is { } minimum)
-            arguments = [.. arguments, $"--environment:{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}"];
+        {
+            var setting = $"{BaselineTestPlan.MinimumThreadsVariable}={minimum:X}";
+            arguments = baseline is null ? [.. arguments, "--environment", setting] : [.. arguments, $"--environment:{setting}"];
+        }
         if (selection is { } selector)
             arguments = baseline is null
                 ? [.. arguments, "--environment", $"{selector.Key}={selector.Value}"]

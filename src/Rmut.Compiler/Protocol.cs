@@ -2,9 +2,10 @@ namespace Rmut.Compiler;
 
 /// <summary>
 /// The first line on standard input. <paramref name="Compiler"/> is the directory with the compiler that built the
-/// project, and <paramref name="Arguments"/> are the ones that MSBuild gave it.
+/// project, and <paramref name="Arguments"/> are the ones that MSBuild gave it. The reply has the hash of the declarations
+/// if <paramref name="Declarations"/> asks for it.
 /// </summary>
-public sealed record OpenRequest(string Compiler, string Directory, string[] Arguments);
+public sealed record OpenRequest(string Compiler, string Directory, string[] Arguments, bool Declarations = false);
 
 /// <summary>Every later line. Compiles the project with <paramref name="Content"/> in place of one source file.</summary>
 public sealed record CompileRequest(string Source, string Content, string Assembly, string Symbols);
@@ -39,4 +40,7 @@ public enum CompileStatus
 }
 
 /// <summary>Answers each request with one line on standard output.</summary>
-public sealed record Reply(CompileStatus Status, string? Detail = null);
+/// <param name="Declarations">
+/// The hash of what the project declares, or null when they were not asked for or are not enough to tell which mutants compile.
+/// </param>
+public sealed record Reply(CompileStatus Status, string? Detail = null, string? Declarations = null);

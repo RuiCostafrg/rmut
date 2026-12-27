@@ -19,7 +19,13 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
     /// <summary>The seed's copy of a file that has this path relative to the workspace.</summary>
     public string SeedFile(string relative) => Path.Combine(Outputs, relative);
 
-    public string BuildRoot { get; } = Path.Combine(Path.GetTempPath(),
+    public string BuildRoot { get; } = BuildRootOf(directory);
+
+    /// <summary>The run that holds this file open in a storage directory may use the build root of that directory.</summary>
+    public const string LockName = "rmut-build.lock";
+
+    /// <summary>The directory in which to build, always the same for one storage directory.</summary>
+    public static string BuildRootOf(string directory) => Path.Combine(Path.GetTempPath(),
         $"rmut-build-{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(directory)))}");
 
     public static ProjectBuildArtifacts? TryOpen(string directory, string root, string source,
@@ -36,7 +42,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
             Directory.CreateDirectory(directory);
             if (new DirectoryInfo(directory).LinkTarget is not null)
                 return null;
-            lease = File.Open(Path.Combine(directory, "rmut-build.lock"), FileMode.OpenOrCreate,
+            lease = File.Open(Path.Combine(directory, LockName), FileMode.OpenOrCreate,
                 FileAccess.ReadWrite, FileShare.None);
             var artifacts = new ProjectBuildArtifacts(directory, Path.GetFullPath(manifest),
                 Path.GetRelativePath(root, source), configuration, lease, log);
