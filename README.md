@@ -44,6 +44,8 @@ cannot be combined with `--outcome-cache` or `--switched-compiler private-server
 `--since-last-run DIRECTORY --cache-inputs MANIFEST` tests only the source files that changed since the last run. It is
 off by default. Rmut keeps a record of the inputs of each run that finished in that directory, which must be outside the
 workspace. The [manifest](#reuse-mutation-outcomes) lists every external input. The first run tests everything.
+The record is `run.json`. If the directory has a file of that name that is not a record, or that is damaged, Rmut leaves
+it alone, saves no record and says so.
 
 In the next run, Rmut compares every input with the record. If only source files of the mutated project changed, it
 tests the mutants of those files. The mutants of the other files are reported as `ignored` with the reason. The console
