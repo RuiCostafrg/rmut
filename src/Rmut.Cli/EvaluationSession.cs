@@ -40,7 +40,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private readonly RunRecord? runRecord;
-    private IReadOnlyList<string>? changedSources;
+    private string[]? changedSources;
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
@@ -752,15 +752,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
-                changedSources?.Contains(displayPath) == false ? UnchangedFile : null));
+                IsUnchanged(changedSources, displayPath) ? UnchangedFile : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
         if (changedSources is not null)
-            log?.Invoke($"Partial run: {changedSources.Count} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
+            log?.Invoke($"Partial run: {changedSources.Length} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
     }
+
+    internal static bool IsUnchanged(string[]? changedSources, string displayPath) =>
+        changedSources is not null && Array.BinarySearch(changedSources, displayPath, StringComparer.Ordinal) < 0;
 
     private const string UnchangedFile = "This file did not change since the last run.";
 

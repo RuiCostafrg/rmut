@@ -7,6 +7,22 @@ public sealed partial class MutationRunnerTests
 {
     private const string OtherSource = "public static class Other { public static int Sum(int left, int right) => left + right; }\n";
 
+    [Fact]
+    public void OnlyAnOrdinalMatchCountsAsChangedInAPartialRun()
+    {
+        const string path = "src/Café.cs";
+        Assert.False(EvaluationSession.IsUnchanged(null, path));
+        Assert.True(EvaluationSession.IsUnchanged([], path));
+        Assert.False(EvaluationSession.IsUnchanged([path], path));
+        Assert.True(EvaluationSession.IsUnchanged([path], "src/café.cs"));
+        Assert.True(EvaluationSession.IsUnchanged([path], "src/Cafe\u0301.cs"));
+
+        var changed = Enumerable.Range(0, 1000).Select(i => $"src/File{i:D4}.cs")
+            .Append(path).Append("src/東京.cs").Order(StringComparer.Ordinal).ToArray();
+        foreach (var candidate in changed.Append("src/File0500.CS").Append("src/大阪.cs"))
+            Assert.Equal(!changed.Contains(candidate), EvaluationSession.IsUnchanged(changed, candidate));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
