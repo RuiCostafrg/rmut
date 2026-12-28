@@ -129,6 +129,11 @@ Stryker.NET's time without this option and 0.40 to 0.43 with it (medians of each
 it and 0.43 with it. Both used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
 the same extra thread.
 
+Two later runs ([1](https://github.com/RuiCostafrg/rmut/actions/runs/52165857522), [2](https://github.com/RuiCostafrg/rmut/actions/runs/52165875309)) measured the same edit
+with the same options on 12 machines and in 60 pairs. Rmut took 0.42 to 0.43 of Stryker.NET's time (medians of each
+machine), and 0.45 in the worst pair. Stryker.NET ran there without its coverage analysis and early stop. Against its
+default settings, Rmut took 0.55 to 0.56 of the time.
+
 ### Discovery modes
 
 Use `--discovery stryker` to opt into the broader Rust discovery profile used
