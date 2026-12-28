@@ -6,5 +6,5 @@ public static class Subject
     public static bool Same(int a, int b) => a == b;
     public static bool Choose(bool a, bool b) => a && b;
     public static int Unasserted(int a, int b) => a * b;
-    public static int Added(int a) => a - 3;
+    public static int Added(int a) => a - 4;
 }
