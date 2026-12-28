@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'echo "Package smoke test failed at line $LINENO." >&2' ERR
 
 if [[ $# -ne 2 ]]; then
   echo "Usage: $0 LOCAL_FEED PACKAGE_VERSION" >&2
@@ -89,7 +90,8 @@ fi
 # Replay the old full-source requests against a private copy of the packaged CLI.
 # A shell script can stand in for the native executable on Unix. Even a valid
 # finish message after the bad request must not publish a successful report.
-if [[ ${OSTYPE:-} != msys* ]]; then
+system=$(uname -s)
+if [[ $system == Linux || $system == Darwin ]]; then
   engine=$(find "$work/tools" -type f -name rmut-native)
   test -f "$engine"
   cp -R "$(dirname "$engine")" "$work/mismatched"
