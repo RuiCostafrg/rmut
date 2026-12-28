@@ -13,10 +13,10 @@ namespace Rmut.Cli;
 internal static partial class OriginalBuildGuard
 {
     // RunAnalyzersDuringBuild contains the same text.
-    private const string Property = "RunAnalyzers";
+    public const string Property = "RunAnalyzers";
 
     // Each of these can make MSBuild import a file that no project names.
-    private static readonly string[] ImportOverrides = ["CustomAfterMicrosoftCommonTargets",
+    public static readonly string[] ImportOverrides = ["CustomAfterMicrosoftCommonTargets",
         "CustomBeforeMicrosoftCommonTargets", "CustomBeforeMicrosoftCommonProps", "CustomAfterMicrosoftCommonProps",
         "CustomAfterMicrosoftCommonCrossTargetingTargets", "CustomBeforeMicrosoftCommonCrossTargetingTargets",
         "CustomBeforeDirectoryBuildProps", "CustomAfterDirectoryBuildProps", "CustomBeforeDirectoryBuildTargets",
