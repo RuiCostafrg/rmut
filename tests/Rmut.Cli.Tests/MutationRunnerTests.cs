@@ -123,6 +123,14 @@ public sealed partial class MutationRunnerTests
         await CheckAsync(expectedHit: true);
         File.WriteAllText(dependency, "second");
         await CheckAsync(expectedHit: false);
+        File.WriteAllText(manifest, """{"complete":true,"externalInputs":["data.txt"],"ignoredVariables":["Test-ignored"]}""");
+        await CheckAsync(expectedHit: false);
+        using (new EnvironmentVariable("Test-ignored", "1"))
+        {
+            await CheckAsync(expectedHit: true);
+            using (new EnvironmentVariable("Test-other", "1"))
+                await CheckAsync(expectedHit: false);
+        }
         File.Delete(dependency);
         await CheckAsync(expectedHit: false);
     }
