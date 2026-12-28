@@ -403,8 +403,32 @@ settings, `Configuration`, `Platform`, and names that begin with, for example, `
 console and the JSON report, under `ignoredVariables`, list the names but no values. If you change the list, the next run
 starts without earlier results.
 
-**In GitHub Actions**, these variables differed between two runs of a job on `ubuntu-24.04` in December 2026.
-`GITHUB_RUN_ATTEMPT` also differs when you run a job again:
+**In GitHub Actions**, Rmut also needs the same .NET SDK files, with the same modification times, in every run. An SDK that
+`setup-dotnet` installs has new times on each machine, and the SDKs of the runner image differ between machines too. So
+keep the SDK in a cache, and the record as well, outside the workspace and always at the same path:
+
+```yaml
+- uses: actions/cache@v6
+  with:
+    path: /home/runner/dotnet
+    key: dotnet-10.0.405
+- uses: actions/setup-dotnet@v6
+  env:
+    DOTNET_INSTALL_DIR: /home/runner/dotnet
+  with:
+    dotnet-version: 10.0.405
+- uses: actions/cache@v6
+  with:
+    path: /home/runner/rmut-record
+    key: rmut-record-${{ github.run_id }}
+    restore-keys: rmut-record-
+- run: >-
+    rmut run --project src/App/App.csproj --test-project tests/App.Tests/App.Tests.csproj
+    --since-last-run /home/runner/rmut-record --cache-inputs rmut-inputs.json
+```
+
+These variables differed between runs of such a job on `ubuntu-24.04` in December 2026. `GITHUB_RUN_ATTEMPT` also differs when
+you run a job again, and only some machines have `SGX_AESM_ADDR`:
 
 ```json
 {
@@ -414,24 +438,13 @@ starts without earlier results.
     "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA",
     "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
     "GITHUB_ARTIFACTS", "GITHUB_ARTIFACTS_LIST", "RUNNER_NAME", "RUNNER_TRACKING_ID",
-    "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID"
+    "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID",
+    "SGX_AESM_ADDR"
   ]
 }
 ```
 
-Leave out `GITHUB_SHA` if the build writes it into an assembly, and any other name that your build or tests use. Then keep
-the record from one run to the next, outside the workspace and always at the same path:
+Leave out `GITHUB_SHA` if the build writes it into an assembly, and any other name that your build or tests use.
 
-```yaml
-- uses: actions/cache@v6
-  with:
-    path: ~/rmut-record
-    key: rmut-record-${{ github.run_id }}
-    restore-keys: rmut-record-
-- run: >-
-    rmut run --project src/App/App.csproj --test-project tests/App.Tests/App.Tests.csproj
-    --since-last-run "$HOME/rmut-record" --cache-inputs rmut-inputs.json
-```
-
-GitHub can add variables, and other branches and events change more of them. The log then says that the environment
-changed, and Rmut tests every file. A new runner image can have the same effect.
+GitHub can add variables, a new runner image changes `ImageVersion`, and other branches and events change more. Rmut then
+tests every file, and the log says that the environment changed.
