@@ -111,3 +111,38 @@ jobs:
             --base "$RUNNER_TEMP/tools/BASE/rmut" --head "$RUNNER_TEMP/tools/HEAD/rmut" \
             --base-accepted "$RUNNER_TEMP/BASE/performance/accepted.txt" \
             --head-accepted "$RUNNER_TEMP/HEAD/performance/accepted.txt"
+
+  # Not on pull requests, because hosted macOS runners are scarce. The required checks are the Linux jobs above.
+  tool-macos:
+    if: github.event_name != 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Package and install both tools
+        run: |
+          for side in BASE HEAD; do
+            tree="$RUNNER_TEMP/$side"
+            git worktree add --detach "$tree" "${!side}"
+            dotnet pack "$tree/src/Rmut.Cli" --configuration Release --disable-build-servers \
+              -p:PackageVersion="0.0.0-$side" --output "$RUNNER_TEMP/feed"
+            dotnet tool install Rmut --version "0.0.0-$side" --add-source "$RUNNER_TEMP/feed" \
+              --tool-path "$RUNNER_TEMP/tools/$side"
+          done
+      - name: Compare the tools
+        run: |
+          status=0
+          # One job for both modes needs only one runner.
+          for mode in fresh switched; do
+            python3 -B performance/check.py tool --mode "$mode" \
+              --base "$RUNNER_TEMP/tools/BASE/rmut" --head "$RUNNER_TEMP/tools/HEAD/rmut" \
+              --base-accepted "$RUNNER_TEMP/BASE/performance/accepted.txt" \
+              --head-accepted "$RUNNER_TEMP/HEAD/performance/accepted.txt" || status=1
+          done
+          exit $status

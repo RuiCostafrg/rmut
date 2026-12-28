@@ -1,6 +1,9 @@
 import contextlib
 import io
+import sys
+import time
 import unittest
+from unittest import mock
 
 import check
 
@@ -75,6 +78,24 @@ class Report(unittest.TestCase):
         status, text = self.run_report(200, mutants={"base": 10, "head": 20})
         self.assertEqual(status, 0)
         self.assertIn("changed from 10 to 20", text)
+
+
+class Session(unittest.TestCase):
+    def test_usage_covers_the_children(self):
+        child = "bytearray(80 << 20); sum(range(5_000_000))"
+        parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {child!r}]); sys.exit(3)"
+        code, usage = check.measure_in_session([sys.executable, "-c", parent])
+        self.assertEqual(code, 3)
+        self.assertGreater(usage["cpu"], 0.02)
+        self.assertGreaterEqual(usage["elapsed"], 0.02)
+        self.assertTrue(80 < usage["memory"] < 400, usage)
+
+    def test_a_run_that_hangs_is_stopped(self):
+        started = time.monotonic()
+        with mock.patch.object(check, "TIMEOUT", 0.2):
+            code, _ = check.measure_in_session([sys.executable, "-c", "import time; time.sleep(30)"])
+        self.assertEqual(code, -9)
+        self.assertLess(time.monotonic() - started, 10)
 
 
 if __name__ == "__main__":
