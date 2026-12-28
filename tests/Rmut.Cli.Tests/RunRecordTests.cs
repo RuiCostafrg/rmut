@@ -399,6 +399,71 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public void OnlyTheNamedVariablesAreLeftOut()
+    {
+        const string name = "Rmut-test-ignored";
+        using var variable = new EnvironmentVariable(name, "1");
+        var all = CacheInputs.Parse("""{ "complete": true, "externalInputs": ["data"] }""")!;
+        var some = CacheInputs.Parse($$"""{ "complete": true, "externalInputs": ["data"], "ignoredVariables": ["{{name}}", "{{name}}", "{{name}}-other"] }""")!;
+        Assert.Equal(["data"], some.ExternalInputs);
+        Assert.Equal([name, $"{name}-other"], some.IgnoredVariables);
+        Assert.Empty(all.IgnoredVariables);
+        Assert.Equal(all.Variables().Where(item => item.Name != name), some.Variables());
+        Assert.Contains((name, "1"), all.Variables());
+        // Other casing is another variable, except on Windows.
+        var cased = CacheInputs.Parse($$"""{ "complete": true, "externalInputs": [], "ignoredVariables": ["{{name.ToLowerInvariant()}}"] }""")!;
+        Assert.Equal(!OperatingSystem.IsWindows(), cased.Variables().Contains((name, "1")));
+        Assert.Null(CacheInputs.Parse("""{ "complete": false, "externalInputs": [] }"""));
+        Assert.Null(CacheInputs.Parse("""{ "complete": true }"""));
+        Assert.Null(CacheInputs.Parse("""{ "complete": true, "externalInputs": [""] }"""));
+    }
+
+    [Fact]
+    public async Task OnlyAnIgnoredVariableMayChangeInAPartialRun()
+    {
+        const string Ignored = "Environment variables that do not count as inputs, because the manifest names them: Test-run, Test-unset.";
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());");
+        using var storage = new TemporaryDirectory();
+        using var one = new EnvironmentVariable("Test-run", "first-value");
+        using var two = new EnvironmentVariable("Test-counted", null);
+
+        var (first, log) = await RunAsync();
+        Assert.True(first.Baseline.Outcome == Outcome.Passed, string.Join('\n', log));
+        Assert.Contains(Ignored, log);
+        Assert.Equal(["Test-run", "Test-unset"], first.IgnoredVariables);
+
+        using (new EnvironmentVariable("Test-run", "second-value"))
+        {
+            var (partial, lines) = await RunAsync();
+            Assert.True(partial.Partial is { ChangedFiles.Count: 0 }, string.Join('\n', lines));
+            // A partial run says it too.
+            Assert.Contains(Ignored, lines);
+            Assert.Equal(["Test-run", "Test-unset"], partial.IgnoredVariables);
+            Assert.DoesNotContain(lines, line => line.Contains("second-value", StringComparison.Ordinal));
+            Assert.DoesNotContain("Test-run", File.ReadAllText(Path.Combine(storage.Directory.FullName, "record", "run.json")));
+
+            using (new EnvironmentVariable("Test-counted", "1"))
+            {
+                (partial, lines) = await RunAsync();
+                Assert.Null(partial.Partial);
+                Assert.Contains("Testing every file: the environment variables changed (new: Test-counted).", lines);
+            }
+        }
+
+        // Another list is another manifest, so an earlier result does not count.
+        var (changed, _) = await RunAsync("");
+        Assert.Null(changed.Partial);
+        Assert.Null(changed.IgnoredVariables);
+
+        async Task<(RunReport Report, List<string> Log)> RunAsync(string ignored = "\"Test-run\", \"Test-unset\"")
+        {
+            var lines = new List<string>();
+            return (await fixture.RunRecordedAsync(storage.Directory, lines.Add, ignored: ignored), lines);
+        }
+    }
+
+    [Fact]
     public async Task TheLogNamesTheChangedVariablesWithoutTheirValues()
     {
         using var outside = OutsideTheTestBuild();
@@ -551,10 +616,10 @@ public sealed partial class MutationRunnerTests
     private sealed partial class Fixture
     {
         public Task<RunReport> RunRecordedAsync(DirectoryInfo storage, Action<string> log, bool switched = false, bool copies = false,
-            bool reuseBuild = false, bool skipAnalyzers = false, bool reuseFailures = false, bool extraThread = false)
+            bool reuseBuild = false, bool skipAnalyzers = false, bool reuseFailures = false, bool extraThread = false, string ignored = "")
         {
             var manifest = Path.Combine(storage.FullName, "inputs.json");
-            File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
+            File.WriteAllText(manifest, $$"""{ "complete": true, "externalInputs": [], "ignoredVariables": [{{ignored}}] }""");
             return NativeRunner.RunAsync(options with
             {
                 RunRecord = new(Path.Combine(storage.FullName, "record"), manifest, ReuseBuild: reuseBuild, ReuseFailures: reuseFailures), SkipOriginalAnalyzers = skipAnalyzers, ExtraTestThread = extraThread,

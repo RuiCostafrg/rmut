@@ -19,8 +19,10 @@ internal sealed record MutantResult(
 internal sealed record TestThreads(string Used,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Minimum = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Reason = null);
+/// <param name="IgnoredVariables">The environment variables that did not count as inputs, because the manifest names them.</param>
 internal sealed record RunReport(
     RunResult Baseline, IReadOnlyList<MutantResult> Mutants,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RunResult? Error = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PartialRun? Partial = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TestThreads? TestThreads = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] TestThreads? TestThreads = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? IgnoredVariables = null);

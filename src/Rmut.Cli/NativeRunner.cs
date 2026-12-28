@@ -59,6 +59,17 @@ internal static class NativeRunner
     public static async Task<RunReport> RunAsync(
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
     {
+        var ignored = CacheInputs.ReadIgnoredVariables(options);
+        if (ignored.Length == 0)
+            return await RunSessionsAsync(options, timeout, log, cancellation);
+        log($"Environment variables that do not count as inputs, because the manifest names them: {string.Join(", ", ignored)}.");
+        return await RunSessionsAsync(options, timeout, log, cancellation) with { IgnoredVariables = ignored };
+    }
+
+    /// <summary>Runs a session, and starts over with fewer options when one of them turns out not to work.</summary>
+    private static async Task<RunReport> RunSessionsAsync(
+        RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
+    {
         options = options.WithRecordedConfiguration();
         var assembly = typeof(NativeRunner).Assembly;
         var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
@@ -98,13 +109,13 @@ internal static class NativeRunner
             if (session.SplitBuildMismatch)
             {
                 log("Retrying with the normal build.");
-                return await RunAsync(options with { SplitBuild = false }, timeout, log, cancellation);
+                return await RunSessionsAsync(options with { SplitBuild = false }, timeout, log, cancellation);
             }
             if (session.BaselineNeedsDefaultThreads)
             {
                 // The failed tests may have changed the workspace, so nothing from this session is kept.
                 log("The baseline did not pass with an extra thread. Starting over with the default thread pool.");
-                return await RunAsync(options with { ExtraTestThread = false }, timeout, log, cancellation) with
+                return await RunSessionsAsync(options with { ExtraTestThread = false }, timeout, log, cancellation) with
                 {
                     TestThreads = new TestThreads("default", Reason: "The baseline did not pass with an extra thread.")
                 };
@@ -112,7 +123,7 @@ internal static class NativeRunner
             if (report is null || !await session.ConfirmWarmAsync(cancellation))
             {
                 log("Starting over without the warm test host.");
-                return await RunAsync(options with { WarmTestHost = false, MethodCopies = false }, timeout, log, cancellation);
+                return await RunSessionsAsync(options with { WarmTestHost = false, MethodCopies = false }, timeout, log, cancellation);
             }
             if (!session.RetryWithFreshExecution && session.ReusedOutcomesStillValid(cancellation))
             {

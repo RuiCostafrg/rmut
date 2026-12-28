@@ -1,4 +1,3 @@
-using System.Collections;
 using System.ComponentModel;
 using System.Reflection;
 using System.Security.Cryptography;
@@ -30,7 +29,7 @@ internal sealed class RunRecord : IDisposable
     private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null,
         LastFailures? Failures = null, int? TestThreads = null, KnownVariables? Variables = null);
 
-    /// <summary>The environment variables of a run, to say later what changed. The record must not reveal their values.</summary>
+    /// <summary>The environment variables of a run that the manifest does not ignore, to say later what changed. The record must not reveal their values.</summary>
     /// <param name="Values">One hash of all values together. A hash of each value would make a short secret easy to guess.</param>
     private sealed record KnownVariables(string[] Names, string Values);
 
@@ -183,7 +182,7 @@ internal sealed class RunRecord : IDisposable
             if (environment is null)
                 return (null, refusal);
             var files = FingerprintFiles(inputs.Root, cancellation);
-            current = new Entry(environment, files, report, Variables: ReadVariables());
+            current = new Entry(environment, files, report, Variables: ReadVariables(CacheInputs.Parse(File.ReadAllText(manifest))!));
 
             Failures = previous?.Failures;
 
@@ -208,13 +207,12 @@ internal sealed class RunRecord : IDisposable
         }
     }
 
-    private static KnownVariables ReadVariables()
+    private static KnownVariables ReadVariables(CacheInputs inputs)
     {
-        var variables = Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
-            .OrderBy(item => (string)item.Key, StringComparer.Ordinal).ToArray();
+        var variables = inputs.Variables().ToArray();
         // Each value is hashed first, so that it is clear where it ends.
-        var values = variables.SelectMany(item => SHA256.HashData(Encoding.UTF8.GetBytes((string)item.Value!))).ToArray();
-        return new([.. variables.Select(item => (string)item.Key)], Convert.ToHexString(SHA256.HashData(values)));
+        var values = variables.SelectMany(item => SHA256.HashData(Encoding.UTF8.GetBytes(item.Value))).ToArray();
+        return new([.. variables.Select(item => item.Name)], Convert.ToHexString(SHA256.HashData(values)));
     }
 
     private static string DescribeChange(KnownVariables? previous, KnownVariables current)

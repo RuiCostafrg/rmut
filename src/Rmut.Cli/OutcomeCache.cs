@@ -1,4 +1,3 @@
-using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
@@ -11,7 +10,6 @@ internal sealed record CacheAttribution(string SdkPath, string AssetsPath, strin
 
 internal sealed class OutcomeCache
 {
-    private sealed record InputManifest(bool Complete, string[] ExternalInputs);
     private sealed record Entry(string Fingerprint, Dictionary<string, Outcome> Outcomes, string? WorkspaceFingerprint = null);
 
     private readonly string path;
@@ -30,6 +28,7 @@ internal sealed class OutcomeCache
     private string? snapshotRoot;
     private string? workspaceFingerprint;
     private string restoreGraph = "";
+    private CacheInputs inputs = new([], []);
 
     private OutcomeCache(string path, string manifestPath, string root, string project, string testProject, string execution)
     {
@@ -59,10 +58,10 @@ internal sealed class OutcomeCache
         try
         {
             var manifestData = File.ReadAllBytes(manifestPath);
-            var manifest = JsonSerializer.Deserialize<InputManifest>(manifestData, JsonSerializerOptions.Web);
-            if (manifest is not { Complete: true, ExternalInputs: not null } ||
-                manifest.ExternalInputs.Any(string.IsNullOrWhiteSpace))
+            using var text = new StreamReader(new MemoryStream(manifestData));
+            if (CacheInputs.Parse(text.ReadToEnd()) is not { } manifest)
                 return;
+            inputs = manifest;
 
             var queryStarted = Stopwatch.GetTimestamp();
             var attribution = captured ?? await EvaluateAttributionAsync(baselineProject, timeout, cancellation);
@@ -306,11 +305,10 @@ internal sealed class OutcomeCache
         AddTree("workspace", snapshot);
         if (workspaceOnly)
             return Convert.ToHexString(hash.GetHashAndReset());
-        foreach (DictionaryEntry variable in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
-                     .OrderBy(entry => (string)entry.Key, StringComparer.Ordinal))
+        foreach (var (name, value) in inputs.Variables())
         {
-            Add((string)variable.Key);
-            Add((string)variable.Value!);
+            Add(name);
+            Add(value);
         }
         Add("dependencies");
         Add(restoreGraph);
