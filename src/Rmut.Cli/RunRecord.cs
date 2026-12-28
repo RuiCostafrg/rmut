@@ -1,5 +1,8 @@
+using System.Collections;
 using System.ComponentModel;
 using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Rmut.Cli;
@@ -25,7 +28,11 @@ internal sealed class RunRecord : IDisposable
 {
     /// <param name="Report">The JSON report that the run wrote after it read its inputs, relative to the workspace.</param>
     private sealed record Entry(string Environment, Dictionary<string, string> Files, string? Report, KeptBuild? Build = null,
-        LastFailures? Failures = null, int? TestThreads = null);
+        LastFailures? Failures = null, int? TestThreads = null, KnownVariables? Variables = null);
+
+    /// <summary>The environment variables of a run, to say later what changed. The record must not reveal their values.</summary>
+    /// <param name="Values">One hash of all values together. A hash of each value would make a short secret easy to guess.</param>
+    private sealed record KnownVariables(string[] Names, string Values);
 
     /// <param name="Content">The hash of every file of the build.</param>
     private sealed record KeptBuild(string Content, string[] Sources, BuildRecord Record);
@@ -176,14 +183,14 @@ internal sealed class RunRecord : IDisposable
             if (environment is null)
                 return (null, refusal);
             var files = FingerprintFiles(inputs.Root, cancellation);
-            current = new Entry(environment, files, report);
+            current = new Entry(environment, files, report, Variables: ReadVariables());
 
             Failures = previous?.Failures;
 
             if (previous is null)
                 return (null, "there is no usable record of an earlier run");
             if (previous.Environment != environment)
-                return (null, "the options, the environment, the SDK, a package or an external input changed");
+                return (null, DescribeChange(previous.Variables, current.Variables!));
 
             var changed = previous.Files.Keys.Union(files.Keys)
                 .Where(file => file != previous.Report && previous.Files.GetValueOrDefault(file) != files.GetValueOrDefault(file))
@@ -199,6 +206,30 @@ internal sealed class RunRecord : IDisposable
         {
             return (null, ex.Message.TrimEnd('.'));
         }
+    }
+
+    private static KnownVariables ReadVariables()
+    {
+        var variables = Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
+            .OrderBy(item => (string)item.Key, StringComparer.Ordinal).ToArray();
+        // Each value is hashed first, so that it is clear where it ends.
+        var values = variables.SelectMany(item => SHA256.HashData(Encoding.UTF8.GetBytes((string)item.Value!))).ToArray();
+        return new([.. variables.Select(item => (string)item.Key)], Convert.ToHexString(SHA256.HashData(values)));
+    }
+
+    private static string DescribeChange(KnownVariables? previous, KnownVariables current)
+    {
+        if (previous is not { Names: not null, Values: not null })
+            return "the options, the environment, the SDK, a package or an external input changed";
+        string[] changes = [.. Describe("new", current.Names.Except(previous.Names)), .. Describe("missing", previous.Names.Except(current.Names))];
+        if (changes.Length > 0)
+            return $"the environment variables changed ({string.Join("; ", changes)})";
+        return previous.Values == current.Values
+            ? "the options, the SDK, a package or an external input changed"
+            : "the value of at least one environment variable changed";
+
+        static string[] Describe(string what, IEnumerable<string> names) =>
+            names.ToArray() is { Length: > 0 } some ? [$"{what}: {string.Join(", ", some)}"] : [];
     }
 
     /// <summary>Keeps the inputs of this run. Does nothing when they could not be determined.</summary>

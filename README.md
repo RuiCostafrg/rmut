@@ -66,7 +66,9 @@ Know this before you use it:
   session number can differ between ordinary runs. In GitHub Actions, `GITHUB_RUN_ID` and similar variables differ in
   every run, so there the option tests every file each time. To keep the environment the same, start Rmut with only the
   variables that your build and tests need, for example `env -i PATH="$PATH" HOME="$HOME" rmut run …` on Linux.
-  Add `DOTNET_ROOT` if .NET is not in its default directory.
+  Add `DOTNET_ROOT` if .NET is not in its default directory. The log names the variables that are new or missing. If
+  only values changed, it says so but not in which variable, because the record holds the names and just one hash of all
+  values together.
 - It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
   tests every file.
 
