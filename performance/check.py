@@ -1,16 +1,19 @@
 """Compare the speed and memory of two Rmut builds. See README.md in this folder."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import contextlib
 import json
 import math
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 FIXTURE = Path(__file__).resolve().parent.parent / "fixtures/Consumer"
@@ -19,6 +22,7 @@ SIDES = ("base", "head")
 ENGINE_LIMIT = 1.02
 TOOL_LIMIT = 1.03
 MIN_PAIRS = 5
+TIMEOUT = 300
 # Two-sided 95% Student t quantiles for 4 to 30 degrees of freedom.
 T95 = [2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160, 2.145, 2.131, 2.120, 2.110,
        2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052, 2.048, 2.045, 2.042]
@@ -223,27 +227,63 @@ def stat(group, name):
     return dict(line.split() for line in (group / name).read_text().splitlines())
 
 
-def run_tool(tool, mode, cgroup, work):
-    """Run the tool on a new copy of the fixture, in its own cgroup."""
-    work = Path(tempfile.mkdtemp(dir=work))
-    shutil.copytree(FIXTURE, work / "consumer", ignore=shutil.ignore_patterns("bin", "obj"))
+def measure_in_cgroup(command, cgroup, **options):
+    """Run the command in its own cgroup. Return its exit code and the usage of everything it started."""
     group = Path(tempfile.mkdtemp(dir=cgroup, prefix="run-"))
     try:
+        started = time.monotonic()
+        result = subprocess.run(command, timeout=TIMEOUT, **options,
+                                preexec_fn=lambda: (group / "cgroup.procs").write_text("0"))
+        elapsed = time.monotonic() - started
+        return result.returncode, dict(cpu=int(stat(group, "cpu.stat")["usage_usec"]) / 1e6, elapsed=elapsed,
+                                       memory=int((group / "memory.peak").read_text()) / 2**20)
+    finally:
+        # Stop anything the run left behind, so it cannot serve or slow the next one.
+        (group / "cgroup.kill").write_text("1")
+        while stat(group, "cgroup.events")["populated"] != "0":
+            time.sleep(0.01)
+        group.rmdir()
+
+
+def measure_in_session(command, **options):
+    """Do the same on macOS, which has no cgroups. README.md says what this leaves out."""
+    def stop():
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(process.pid, signal.SIGKILL)
+
+    started = time.monotonic()
+    # Its own session keeps the runner's processes safe from the signals to this one.
+    process = subprocess.Popen(command, start_new_session=True, **options)
+    timer = threading.Timer(TIMEOUT, stop)
+    timer.start()
+    try:
+        _, status, usage = os.wait4(process.pid, 0)
+        elapsed = time.monotonic() - started
+    finally:
+        timer.cancel()
+        stop()
+    process.returncode = os.waitstatus_to_exitcode(status)
+    # macOS counts ru_maxrss in bytes, Linux in KiB.
+    unit = 2**20 if sys.platform == "darwin" else 2**10
+    return process.returncode, dict(cpu=usage.ru_utime + usage.ru_stime, elapsed=elapsed, memory=usage.ru_maxrss / unit)
+
+
+def run_tool(tool, mode, cgroup, work):
+    """Run the tool on a new copy of the fixture."""
+    work = Path(tempfile.mkdtemp(dir=work))
+    shutil.copytree(FIXTURE, work / "consumer", ignore=shutil.ignore_patterns("bin", "obj"))
+    try:
         with open(work / "log", "w+") as log:
-            started = time.monotonic()
-            result = subprocess.run(
-                [tool, "run", "--project", "Calculator/Calculator.csproj",
-                 "--test-project", "Calculator.Tests/Calculator.Tests.csproj",
-                 "--execution", mode, "--json", work / "report.json"],
-                cwd=work / "consumer", stdin=subprocess.DEVNULL, stdout=log, stderr=log, timeout=300,
-                preexec_fn=lambda: (group / "cgroup.procs").write_text("0"))
-            elapsed = time.monotonic() - started
+            command = [tool, "run", "--project", "Calculator/Calculator.csproj",
+                       "--test-project", "Calculator.Tests/Calculator.Tests.csproj",
+                       "--execution", mode, "--json", work / "report.json"]
+            options = dict(cwd=work / "consumer", stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            code, usage = (measure_in_cgroup(command, cgroup, **options) if cgroup
+                           else measure_in_session(command, **options))
             log.seek(0)
             text = log.read()
-        usage = dict(cpu=int(stat(group, "cpu.stat")["usage_usec"]) / 1e6, elapsed=elapsed,
-                     memory=int((group / "memory.peak").read_text()) / 2**20)
-        if result.returncode:
-            raise SystemExit(f"{tool} exited with code {result.returncode}:\n{text[-4000:]}")
+        if code:
+            raise SystemExit(f"{tool} exited with code {code}:\n{text[-4000:]}")
         mutants = json.loads((work / "report.json").read_text())["mutants"]
         outcomes = [mutant["outcome"] for mutant in mutants]
         if not outcomes or not {"killed", "survived"}.issuperset(outcomes):
@@ -252,11 +292,6 @@ def run_tool(tool, mode, cgroup, work):
             raise SystemExit(f"{tool} did not use switched mode:\n{text[-4000:]}")
         return usage, len(outcomes)
     finally:
-        # Stop anything the run left behind, so it cannot serve or slow the next one.
-        (group / "cgroup.kill").write_text("1")
-        while stat(group, "cgroup.events")["populated"] != "0":
-            time.sleep(0.01)
-        group.rmdir()
         shutil.rmtree(work)
 
 
@@ -290,7 +325,8 @@ def main():
     engine.add_argument("--output", type=Path, required=True, help="folder for the instruction profiles")
     tool = commands.add_parser("tool", help="compare two installed rmut tools on the consumer fixture")
     tool.add_argument("--mode", choices=("fresh", "switched"), required=True)
-    tool.add_argument("--cgroup", type=Path, required=True, help="writable cgroup v2 folder with cpu and memory")
+    tool.add_argument("--cgroup", type=Path, required=sys.platform != "darwin",
+                      help="writable cgroup v2 folder with cpu and memory, not used on macOS")
     tool.add_argument("--seconds", type=float, default=300, help="keep adding pairs for this long")
     for command in (engine, tool):
         command.add_argument("--base", type=Path, required=True)
