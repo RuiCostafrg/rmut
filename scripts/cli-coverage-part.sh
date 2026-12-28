@@ -4,7 +4,7 @@
 set -euo pipefail
 
 first='ATestThatNeverEndsIsAResult RelationalAlternativesMatchInManagedFreshAndSwitchedRuns
-  ExtraBaselineThreadReachesOnlyTheOriginalBaselineTest SeededArtifactsServeOnlyAnEditOfTheSelectedFile
+  ExtraBaselineThreadReachesOnlyTheTestProcesses SeededArtifactsServeOnlyAnEditOfTheSelectedFile
   OnlyTheOriginalBuildSkipsAnalyzers ConditionsAndGettersKeepTheirConversionsInOneBuild
   TestThatNeedsTheOthersNeverRunsFirst RunReportsKillsSurvivorsAndBuildFailuresWithoutChangingInputs
   OtherTestsOfTheClassRunFirstToo TranslatedResourcesUseNoOtherCompilerServer WarmHostRunsTheReusedProjectBuild'
@@ -20,6 +20,12 @@ third='MethodCopiesMatchNormalBuilds SwitchedExecutionMatchesFreshWithInitializa
   ClassNamedAfterTheFileMustPassWithoutAMutantFirst OnlyATestWithoutAKillShowsTheLeakBehindAFalseKill
   ClassNamedAfterTheFileIsOnlyAGuess ProjectsWhereCopiesCouldDifferCompileEveryMutantOnItsOwn
   SwitchedCacheDoesNotReuseFreshEntriesOrPublishFallbacks'
+
+# A renamed test would move to the fourth part without a word.
+for name in $first $second $third; do
+  grep -rqE --include='*.cs' " $name(<[^>]*>)?\(" "$(dirname "$0")/../tests/Rmut.Cli.Tests" ||
+    { echo "$0 lists $name, but no test has that name." >&2; exit 1; }
+done
 
 # The lists are split into names on purpose.
 # shellcheck disable=SC2086

@@ -206,6 +206,12 @@ internal sealed class RunRecord : IDisposable
     {
         if (current is null)
             return;
+        // The user chose this directory, so the file can be theirs.
+        if (Path.Exists(path) && Read() is null)
+        {
+            log?.Invoke($"The run record was not saved: {path} is in the way, and it is not a run record.");
+            return;
+        }
         var temporary = Path.Combine(directory, $"run-{Guid.NewGuid():N}.tmp");
         try
         {
