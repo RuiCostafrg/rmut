@@ -38,10 +38,16 @@ jobs:
           (d / "env.json").write_text(json.dumps(now))
           P
           cat > "$HOME/inputs.json" <<'J'
-          { "complete": true, "externalInputs": [], "ignoredVariables": [
-            "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA", "GITHUB_REF", "GITHUB_REF_NAME",
-            "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
-            "RUNNER_NAME", "RUNNER_TRACKING_ID", "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID"] }
+          {
+            "complete": true,
+            "externalInputs": [],
+            "ignoredVariables": [
+              "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA",
+              "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
+              "GITHUB_ARTIFACTS", "GITHUB_ARTIFACTS_LIST", "RUNNER_NAME", "RUNNER_TRACKING_ID",
+              "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID"
+            ]
+          }
           J
           cd "$HOME/project"
           "$RUNNER_TEMP/tool/rmut" run --project Subject/Subject.csproj --test-project Subject.Tests/Subject.Tests.csproj \
