@@ -1,0 +1,67 @@
+name: Diagnose the VSTest message loop
+on:
+  push:
+    branches: [diag/vstest-message-loop]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - name: Build the library without and with the change
+        run: |
+          git clone -q --depth 1 --branch v18.12.0 https://github.com/microsoft/vstest "$RUNNER_TEMP/vstest"
+          diag=$PWD/diag
+          cd "$RUNNER_TEMP/vstest"
+          ./build.sh --restore
+          project=src/Microsoft.TestPlatform.CommunicationUtilities/Microsoft.TestPlatform.CommunicationUtilities.csproj
+          for variant in rebuilt patched; do
+            if [ $variant = patched ]; then python3 "$diag/message-loop.py"; git diff; fi
+            ./.dotnet/dotnet build "$project" -c Release -f net8.0
+            mkdir -p "$RUNNER_TEMP/out/$variant"
+            find artifacts -path '*CommunicationUtilities/Release/net8.0/Microsoft.TestPlatform.CommunicationUtilities.dll' -path '*bin*' \
+              -exec cp {} "$RUNNER_TEMP/out/$variant/" \;
+            ls -l "$RUNNER_TEMP/out/$variant"; sha256sum "$RUNNER_TEMP/out/$variant/"*
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: libraries, path: '${{ runner.temp }}/out', if-no-files-found: error}
+  measure:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: {machine: [1, 2, 3, 4, 5, 6, 7, 8]}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with: {dotnet-version: 10.0.404}
+      - uses: actions/download-artifact@v7
+        with: {name: libraries, path: libraries}
+      - name: Measure
+        run: |
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          mkdir "$RUNNER_TEMP/Probe"; cd "$RUNNER_TEMP/Probe"
+          cat > Probe.csproj <<'X'
+          <Project Sdk="Microsoft.NET.Sdk">
+            <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+            <ItemGroup>
+              <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
+              <PackageReference Include="xunit" Version="2.9.3" />
+              <PackageReference Include="xunit.runner.visualstudio" Version="3.1.5" />
+            </ItemGroup>
+          </Project>
+          X
+          echo 'public class Probe { [Xunit.Fact] public void Passes() { } }' > Probe.cs
+          dotnet build -c Release -o bin/stock
+          for variant in rebuilt patched; do
+            cp -r bin/stock "bin/$variant"
+            cp "$GITHUB_WORKSPACE/libraries/$variant/"*.dll "bin/$variant/"
+          done
+          console=$(dirname "$(readlink -f "$(command -v dotnet)")")/sdk/10.0.404/vstest.console.dll
+          test -f "$console"
+          python3 "$GITHUB_WORKSPACE/diag/measure.py" "$console" "$PWD/bin"
