@@ -85,4 +85,30 @@ if ! jq -e '
   cat "$work/report.json" >&2
   exit 1
 fi
+
+# Replay the old full-source requests against a private copy of the packaged CLI.
+# A shell script can stand in for the native executable on Unix. Even a valid
+# finish message after the bad request must not publish a successful report.
+if [[ ${OSTYPE:-} != msys* ]]; then
+  engine=$(find "$work/tools" -type f -name rmut-native)
+  test -f "$engine"
+  cp -R "$(dirname "$engine")" "$work/mismatched"
+  cat > "$work/mismatched/rmut-native" <<'EOF_ENGINE'
+#!/bin/sh
+printf '{"command":"%s","id":"%064d","index":0,"mutatedSource":"class C {}"}\n' "$REQUEST" 0
+echo '{"command":"finish","report":{"baseline":{"outcome":"passed"},"mutants":[]}}'
+EOF_ENGINE
+  for request in announce evaluate; do
+    status=0
+    REQUEST="$request" dotnet "$work/mismatched/Rmut.Cli.dll" run --project Calculator/Calculator.csproj \
+      --test-project Calculator.Tests/Calculator.Tests.csproj --json "$work/mismatch.json" \
+      2>"$work/mismatch.log" || status=$?
+    if [[ $status != 1 || -e "$work/mismatch.json" ]] || compgen -G "$work/.rmut-*.tmp" >/dev/null ||
+        ! grep -Fq 'Missing source edit' "$work/mismatch.log"; then
+      echo "Expected the CLI to reject a legacy $request without publishing a report." >&2
+      cat "$work/mismatch.log" >&2
+      exit 1
+    fi
+  done
+fi
 echo "Package smoke test passed (one killed mutant and two survivors)."
