@@ -37,6 +37,14 @@ impl Replacement<'_> {
     }
 }
 
+#[derive(serde::Serialize)]
+pub struct SourceEdit {
+    // Match .NET string indexing, including supplementary characters.
+    offset: usize,
+    length: usize,
+    replacement: String,
+}
+
 impl Mutation<'_> {
     pub fn removes_block(&self) -> bool {
         !matches!(self.replacement, Replacement::Text(_))
@@ -46,7 +54,7 @@ impl Mutation<'_> {
         self.start..self.end
     }
 
-    pub fn apply(&self, source: &str) -> String {
+    pub fn edit(&self, source: &str) -> SourceEdit {
         let left = &source[..self.start];
         let right = &source[self.end..];
         let replacement = match &self.replacement {
@@ -55,7 +63,22 @@ impl Mutation<'_> {
         };
         let before = separator(left, replacement);
         let after = separator(replacement, right);
-        format!("{left}{before}{replacement}{after}{right}")
+        SourceEdit {
+            offset: self.offset,
+            length: self.original.encode_utf16().count(),
+            replacement: format!("{before}{replacement}{after}"),
+        }
+    }
+
+    #[cfg(test)]
+    fn apply(&self, source: &str) -> String {
+        let edit = self.edit(source);
+        let mut units: Vec<_> = source.encode_utf16().collect();
+        units.splice(
+            edit.offset..edit.offset + edit.length,
+            edit.replacement.encode_utf16(),
+        );
+        String::from_utf16(&units).unwrap()
     }
 }
 

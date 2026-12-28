@@ -41,7 +41,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly ProjectBuildArtifacts? projectArtifacts;
     private Workspace? projectBuildSnapshot;
     private readonly RunRecord? runRecord;
-    private IReadOnlyList<string>? changedSources;
+    private string[]? changedSources;
     private string[] compiledSources = [];
     private readonly bool reuseFailures;
     private readonly bool buildMutantsInMemory;
@@ -405,7 +405,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (refusal is null)
         {
             changedSources = changed;
-            log?.Invoke($"The build of the last run was reused. {changed.Count} source files changed.");
+            log?.Invoke($"The build of the last run was reused. {changed.Length} source files changed.");
             return new RunResult(Outcome.Passed);
         }
         RestoreCleanBaseline(cancellation);
@@ -415,7 +415,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         async Task<string?> BuildChangesAsync()
         {
             var record = last.Record;
-            if (changed.Count != 0)
+            if (changed.Length != 0)
             {
                 if (skipAnalyzers)
                     log?.Invoke(AnalyzersOffMessage);
@@ -842,17 +842,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
             if (SourceProjection.IsGenerated(source, content))
                 continue;
 
+            var unchanged = IsUnchanged(changedSources, displayPath);
             originals.Add(originalPath);
             files.Add(new SourceFile(displayPath, content,
                 compiler is null ? null : SourceProjection.ActiveText(content, compiler.ParseOptions, cancellation),
-                changedSources?.Contains(displayPath) == false ? UnchangedFile : null,
-                changedSources?.Contains(displayPath) == false ? failures : null));
+                unchanged ? UnchangedFile : null,
+                unchanged ? failures : null));
         }
 
         if (result.Outcome == Outcome.Passed && mutateFile is not null && files.Count == 0)
             result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
         if (changedSources is not null)
-            log?.Invoke($"Partial run: {changedSources.Count} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
+            log?.Invoke($"Partial run: {changedSources.Length} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
         return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
     }
 
@@ -883,6 +884,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         return null;
     }
 
+    internal static bool IsUnchanged(string[]? changedSources, string displayPath) =>
+        changedSources is not null && Array.BinarySearch(changedSources, displayPath, StringComparer.Ordinal) < 0;
+
     private const string UnchangedFile = "This file did not change since the last run.";
 
     private string DisplayPath(string source) =>
@@ -908,7 +912,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return report;
         report = report with
         {
-            Mutants = [.. report.Mutants.Select(mutant => mutant.Outcome == Outcome.BuildFailed && !changedSources.Contains(mutant.Path)
+            Mutants = [.. report.Mutants.Select(mutant => mutant.Outcome == Outcome.BuildFailed && IsUnchanged(changedSources, mutant.Path)
                 ? mutant with { Reused = true } : mutant)]
         };
         var untested = report.Mutants.Count(mutant => mutant is { Outcome: Outcome.Ignored, Details: UnchangedFile });

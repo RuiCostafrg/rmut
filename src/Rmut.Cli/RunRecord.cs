@@ -123,10 +123,10 @@ internal sealed class RunRecord : IDisposable
     }
 
     /// <summary>
-    /// Returns the source files that changed since the last complete run, or null when every file has to be tested.
+    /// Returns changed source paths in ordinal order for binary search, or null when every file has to be tested.
     /// </summary>
     /// <param name="onlyProduction">Whether the production project is the only one that compiles this source file.</param>
-    public async Task<IReadOnlyList<string>?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
+    public async Task<string[]?> FindChangedSourcesAsync(Workspace inputs, string artifactsRoot, string testProject,
         IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {
         var previous = Read();
@@ -143,7 +143,7 @@ internal sealed class RunRecord : IDisposable
     /// to be built from the start.
     /// </summary>
     /// <param name="testProject">The project in the inputs, because nothing is in the build directory yet.</param>
-    public async Task<(LastBuild Build, IReadOnlyList<string> Changed)?> FindLastBuildAsync(Workspace inputs, string testProject,
+    public async Task<(LastBuild Build, string[] Changed)?> FindLastBuildAsync(Workspace inputs, string testProject,
         TimeSpan timeout, CancellationToken cancellation)
     {
         if (BuildRoot is null)
@@ -163,14 +163,14 @@ internal sealed class RunRecord : IDisposable
         var (changed, refusal) = await CompareAsync(previous, inputs, BuildPath, testProject, sources, _ => true, timeout, cancellation);
         return changed is null ? Refuse(refusal!) : (new LastBuild(BuildPath, sources, record), changed);
 
-        (LastBuild, IReadOnlyList<string>)? Refuse(string reason)
+        (LastBuild, string[])? Refuse(string reason)
         {
             log?.Invoke($"Not reusing the last build: {reason}.");
             return null;
         }
     }
 
-    private async Task<(IReadOnlyList<string>? Changed, string? Refusal)> CompareAsync(Entry? previous, Workspace inputs, string artifactsRoot,
+    private async Task<(string[]? Changed, string? Refusal)> CompareAsync(Entry? previous, Workspace inputs, string artifactsRoot,
         string testProject, IEnumerable<string> sources, Func<string, bool> onlyProduction, TimeSpan timeout, CancellationToken cancellation)
     {
         try
