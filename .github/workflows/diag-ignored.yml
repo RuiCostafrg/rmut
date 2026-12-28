@@ -17,7 +17,7 @@ jobs:
           dotnet-version: 10.0.x
       - name: Install
         run: |
-          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-diag --output "$RUNNER_TEMP/feed"
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-diag -p:IncludeSourceRevisionInInformationalVersion=false --output "$RUNNER_TEMP/feed"
           dotnet tool install Rmut --version 0.0.1-diag --tool-path "$RUNNER_TEMP/tool" --add-source "$RUNNER_TEMP/feed"
           cp -a fixtures/Conformance "$HOME/project"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -49,6 +49,7 @@ jobs:
             ]
           }
           J
+          for d in host packs shared sdk; do echo "LISTING $d $(cd "$DOTNET_ROOT/$d" && find . -type f -printf '%p %s %T@ %m\n' | sort | sha256sum | cut -c1-16) $(ls "$DOTNET_ROOT/$d" | tr '\n' ' ')"; done
           cd "$HOME/project"
           "$RUNNER_TEMP/tool/rmut" run --project Subject/Subject.csproj --test-project Subject.Tests/Subject.Tests.csproj \
             --since-last-run "$HOME/rmut-record" --cache-inputs "$HOME/inputs.json" --json "$RUNNER_TEMP/r.json" > "$RUNNER_TEMP/log" || echo "exit $?"
