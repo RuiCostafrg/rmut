@@ -69,6 +69,7 @@ Know this before you use it:
   Add `DOTNET_ROOT` if .NET is not in its default directory. The log names the variables that are new or missing. If
   only values changed, it says so but not in which variable, because the record holds the names and just one hash of all
   values together.
+  You can also [name variables that Rmut ignores](#ignoring-environment-variables).
 - It cannot be combined with `--mutate-file` or `--outcome-cache`, and `--switched-compiler private-server-replay` always
   tests every file.
 
@@ -382,3 +383,55 @@ cache fingerprint. A switched run publishes outcomes only when every mutant ran
 in the validated switched build. An unchanged run can reuse the complete set
 after the ordinary baseline passes. An unavailable dependency, an unresolved project reference, or a damaged cache
 causes fresh execution. Cache entries are local to the workspace and can be deleted at any time.
+
+### Ignoring environment variables
+
+Every environment variable counts as an input for `--outcome-cache`, `--since-last-run` and `--project-build-artifacts`. If
+one changed, Rmut does not use the earlier result. The manifest can name variables that do not count, for all three:
+
+```json
+{ "complete": true, "externalInputs": [], "ignoredVariables": ["GITHUB_RUN_ID"] }
+```
+
+**If the build or a test reads an ignored variable, you can get an old result, and Rmut cannot notice it.** MSBuild also makes
+every environment variable a property that project files and packages can use. Name only variables that you are sure
+about, and rather too few than too many.
+
+Rmut ignores nothing that you do not name. It needs exact names, without wildcards. It stops with an error if you name a
+variable that is known to change builds or tests: `PATH`, `HOME`, the directories for temporary files and user
+settings, `Configuration`, `Platform`, and names that begin with, for example, `DOTNET_`, `MSBUILD`, `NUGET_` or `RMUT_`. The
+console and the JSON report, under `ignoredVariables`, list the names but no values. If you change the list, the next run
+starts without earlier results.
+
+**In GitHub Actions**, these variables differed between two runs of a job on `ubuntu-24.04` in December 2026.
+`GITHUB_RUN_ATTEMPT` also differs when you run a job again:
+
+```json
+{
+  "complete": true,
+  "externalInputs": [],
+  "ignoredVariables": [
+    "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA",
+    "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
+    "GITHUB_ARTIFACTS", "GITHUB_ARTIFACTS_LIST", "RUNNER_NAME", "RUNNER_TRACKING_ID",
+    "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID"
+  ]
+}
+```
+
+Leave out `GITHUB_SHA` if the build writes it into an assembly, and any other name that your build or tests use. Then keep
+the record from one run to the next, outside the workspace and always at the same path:
+
+```yaml
+- uses: actions/cache@v6
+  with:
+    path: ~/rmut-record
+    key: rmut-record-${{ github.run_id }}
+    restore-keys: rmut-record-
+- run: >-
+    rmut run --project src/App/App.csproj --test-project tests/App.Tests/App.Tests.csproj
+    --since-last-run "$HOME/rmut-record" --cache-inputs rmut-inputs.json
+```
+
+GitHub can add variables, and other branches and events change more of them. The log then says that the environment
+changed, and Rmut tests every file. A new runner image can have the same effect.
