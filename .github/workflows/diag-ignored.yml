@@ -1,0 +1,50 @@
+name: Partial run in GitHub Actions
+on:
+  push:
+    branches: [diag/ignored-variables]
+permissions:
+  contents: read
+jobs:
+  partial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Install
+        run: |
+          dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-diag --output "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-diag --tool-path "$RUNNER_TEMP/tool" --add-source "$RUNNER_TEMP/feed"
+          cp -a fixtures/Conformance "$HOME/project"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/rmut-record
+          key: rmut-record-${{ github.run_id }}
+          restore-keys: rmut-record-
+      - name: Mutate
+        run: |
+          python3 - <<'P'
+          import hashlib, json, os
+          from pathlib import Path
+          d = Path.home() / "rmut-record"; d.mkdir(exist_ok=True)
+          now = {k: hashlib.sha256(v.encode()).hexdigest() for k, v in os.environ.items()}
+          old = json.loads((d / "env.json").read_text()) if (d / "env.json").exists() else {}
+          if old: print("DIFFERENT", sorted(k for k in now.keys() | old.keys() if now.get(k) != old.get(k)))
+          print("NAMES", sorted(now))
+          (d / "env.json").write_text(json.dumps(now))
+          P
+          cat > "$HOME/inputs.json" <<'J'
+          { "complete": true, "externalInputs": [], "ignoredVariables": [
+            "GITHUB_RUN_ID", "GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA", "GITHUB_WORKFLOW_SHA", "GITHUB_REF", "GITHUB_REF_NAME",
+            "GITHUB_ENV", "GITHUB_OUTPUT", "GITHUB_PATH", "GITHUB_STATE", "GITHUB_STEP_SUMMARY",
+            "RUNNER_NAME", "RUNNER_TRACKING_ID", "ACTIONS_ORCHESTRATION_ID", "INVOCATION_ID", "JOURNAL_STREAM", "SYSTEMD_EXEC_PID"] }
+          J
+          cd "$HOME/project"
+          "$RUNNER_TEMP/tool/rmut" run --project Subject/Subject.csproj --test-project Subject.Tests/Subject.Tests.csproj \
+            --since-last-run "$HOME/rmut-record" --cache-inputs "$HOME/inputs.json" --json "$RUNNER_TEMP/r.json" > "$RUNNER_TEMP/log" || echo "exit $?"
+          grep -E "Environment variables|Testing every|Partial|record" "$RUNNER_TEMP/log" || tail -20 "$RUNNER_TEMP/log"
+          jq -c '{partial, ignoredVariables, mutants: (.mutants | length)}' "$RUNNER_TEMP/r.json"
