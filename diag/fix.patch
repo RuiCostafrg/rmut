@@ -1,0 +1,64 @@
+diff --git a/src/Microsoft.TestPlatform.CommunicationUtilities/SocketClient.cs b/src/Microsoft.TestPlatform.CommunicationUtilities/SocketClient.cs
+index 36c00f6..2b2a7d9 100644
+--- a/src/Microsoft.TestPlatform.CommunicationUtilities/SocketClient.cs
++++ b/src/Microsoft.TestPlatform.CommunicationUtilities/SocketClient.cs
+@@ -109,12 +109,14 @@ public class SocketClient : ICommunicationEndPoint
+ 
+         EqtTrace.Verbose("Connected to server, and starting MessageLoopAsync");
+ 
+-        // Start the message loop
+-        Task.Run(() => tcpClient.MessageLoopAsync(
+-                _channel,
+-                StopOnError,
+-                _cancellation.Token))
+-            .ConfigureAwait(false);
++        // Start the message loop. It blocks its thread until the connection closes, so it gets its own thread.
++        // On a thread pool thread, it would leave testhost one thread short, and with few CPUs a test run
++        // can then stall until the pool adds another one.
++        _ = Task.Factory.StartNew(
++            () => tcpClient.MessageLoopAsync(_channel, StopOnError, _cancellation.Token),
++            CancellationToken.None,
++            TaskCreationOptions.LongRunning,
++            TaskScheduler.Default);
+     }
+ 
+     private void StopOnError(Exception? error)
+diff --git a/test/Microsoft.TestPlatform.CommunicationUtilities.Platform.UnitTests/SocketClientTests.cs b/test/Microsoft.TestPlatform.CommunicationUtilities.Platform.UnitTests/SocketClientTests.cs
+index 5100945..c09d6d8 100644
+--- a/test/Microsoft.TestPlatform.CommunicationUtilities.Platform.UnitTests/SocketClientTests.cs
++++ b/test/Microsoft.TestPlatform.CommunicationUtilities.Platform.UnitTests/SocketClientTests.cs
+@@ -158,6 +158,34 @@ public class SocketClientTests : SocketTestsBase, IDisposable
+         channel.Verify(communicationChannel => communicationChannel.Dispose(), Times.Once);
+     }
+ 
++    [TestMethod]
++    public void SocketClientShouldNotRunMessageLoopOnThreadPoolThread()
++    {
++        bool? isThreadPoolThread = null;
++        using ManualResetEventSlim waitEvent = new(false);
++        var channel = new Mock<ICommunicationChannel>();
++        channel.Setup(c => c.NotifyDataAvailable(It.IsAny<CancellationToken>())).Callback(() =>
++        {
++            isThreadPoolThread ??= Thread.CurrentThread.IsThreadPoolThread;
++            waitEvent.Set();
++        });
++        var socketClient = new TestSocketClient(_ => channel.Object);
++        // Without a handler the client does not start its message loop.
++        socketClient.Connected += (_, _) => { };
++        socketClient.Start(StartLocalServer());
++
++#pragma warning disable MSTEST0049 // Use 'TestContext.CancellationToken' - AcceptTcpClientAsync/Wait overloads unavailable on .NET Framework
++        var acceptClientTask = _tcpListener.AcceptTcpClientAsync();
++        Assert.IsTrue(acceptClientTask.Wait(Timeout, TestContext.CancellationToken));
++#pragma warning restore MSTEST0049
++        _tcpClient = acceptClientTask.Result;
++        WriteData(_tcpClient);
++
++        Assert.IsTrue(waitEvent.Wait(Timeout, TestContext.CancellationToken));
++        socketClient.Stop();
++        Assert.IsFalse(isThreadPoolThread);
++    }
++
+     protected override ICommunicationChannel? SetupChannel(out ConnectedEventArgs? connectedEvent)
+     {
+         ICommunicationChannel? channel = null;
