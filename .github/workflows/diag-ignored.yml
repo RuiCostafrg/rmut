@@ -8,13 +8,34 @@ jobs:
   partial:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: [image, exact, cached]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.sdk == 'exact'
         with:
-          dotnet-version: 10.0.x
+          dotnet-version: 10.0.404
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: matrix.sdk == 'cached'
+        with:
+          path: ~/dotnet
+          key: dotnet-10.0.405-v1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.sdk == 'cached'
+        env:
+          DOTNET_INSTALL_DIR: ${{ github.workspace }}/../../../dotnet
+        with:
+          dotnet-version: 10.0.405
+      - run: |
+          test "$SDK" = cached && v=10.0.405 || v=10.0.404
+          echo "{\"sdk\":{\"version\":\"$v\"}}" | tee global.json > fixtures/Conformance/global.json; dotnet --version; which dotnet; echo "ROOT ${DOTNET_ROOT:-none}"
+        env:
+          SDK: ${{ matrix.sdk }}
       - name: Install
         run: |
           dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.1-diag -p:IncludeSourceRevisionInInformationalVersion=false --output "$RUNNER_TEMP/feed"
@@ -23,8 +44,8 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/rmut-record
-          key: rmut-record-${{ github.run_id }}
-          restore-keys: rmut-record-
+          key: rmut-${{ matrix.sdk }}-${{ github.run_id }}
+          restore-keys: rmut-${{ matrix.sdk }}-
       - name: Mutate
         run: |
           python3 - <<'P'
@@ -49,7 +70,7 @@ jobs:
             ]
           }
           J
-          for d in host packs shared sdk; do echo "LISTING $d $(cd "$DOTNET_ROOT/$d" && find . -type f -printf '%p %s %T@ %m\n' | sort | sha256sum | cut -c1-16) $(ls "$DOTNET_ROOT/$d" | tr '\n' ' ')"; done
+          DOTNET_ROOT=${DOTNET_ROOT:-/usr/share/dotnet}; for d in host packs shared sdk/$(dotnet --version); do echo "LISTING $d $(cd "$DOTNET_ROOT/$d" && find . -type f -printf '%p %s %T@ %m\n' | sort | sha256sum | cut -c1-16)"; done
           cd "$HOME/project"
           "$RUNNER_TEMP/tool/rmut" run --project Subject/Subject.csproj --test-project Subject.Tests/Subject.Tests.csproj \
             --since-last-run "$HOME/rmut-record" --cache-inputs "$HOME/inputs.json" --json "$RUNNER_TEMP/r.json" > "$RUNNER_TEMP/log" || echo "exit $?"
