@@ -399,6 +399,49 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public async Task TheLogNamesTheChangedVariablesWithoutTheirValues()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var storage = new TemporaryDirectory();
+        string Create(string name) => Directory.CreateDirectory(Path.Combine(storage.Directory.FullName, name)).FullName;
+        var (input, build, directory) = (Create("input"), Create("output"), Create("record"));
+        var manifest = Path.Combine(storage.Directory.FullName, "inputs.json");
+        File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
+        File.WriteAllText(Path.Combine(build, "project.assets.json"), """{ "packageFolders": {}, "libraries": {} }""");
+        File.WriteAllText(Path.Combine(input, "Tests.csproj"), "1");
+        using var one = new EnvironmentVariable("RMUT_TEST_ONE", "first-secret");
+        using var two = new EnvironmentVariable("RMUT_TEST_TWO", null);
+
+        await CompareAsync(save: true);
+        var record = File.ReadAllText(Path.Combine(directory, "run.json"));
+        Assert.Contains("RMUT_TEST_ONE", record);
+        Assert.DoesNotContain("first-secret", record);
+        Assert.DoesNotContain(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData("first-secret"u8)), record, StringComparison.OrdinalIgnoreCase);
+
+        Assert.Empty(await CompareAsync());
+        Assert.Equal(["Testing every file: the options, the SDK, a package or an external input changed."], await CompareAsync(configuration: "other"));
+        using (new EnvironmentVariable("RMUT_TEST_ONE", "second-secret"))
+            Assert.Equal(["Testing every file: the value of at least one environment variable changed."], await CompareAsync());
+        using (new EnvironmentVariable("RMUT_TEST_TWO", "third-secret"))
+        {
+            Assert.Equal(["Testing every file: the environment variables changed (new: RMUT_TEST_TWO)."], await CompareAsync());
+            using (new EnvironmentVariable("RMUT_TEST_ONE", null))
+                Assert.Equal(["Testing every file: the environment variables changed (new: RMUT_TEST_TWO; missing: RMUT_TEST_ONE)."], await CompareAsync());
+        }
+
+        async Task<List<string>> CompareAsync(bool save = false, string configuration = "")
+        {
+            var lines = new List<string>();
+            using var opened = RunRecord.Open(directory, manifest, input, configuration, null, lines.Add);
+            using var inputs = new Workspace(input, default);
+            await opened.FindChangedSourcesAsync(inputs, build, Path.Combine(input, "Tests.csproj"), [], _ => true, TimeSpan.FromMinutes(1), default);
+            if (save)
+                opened.Save();
+            return lines;
+        }
+    }
+
+    [Fact]
     public async Task EveryChangeOutsideTheProductionSourcesTestsEveryFile()
     {
         using var outside = OutsideTheTestBuild();
