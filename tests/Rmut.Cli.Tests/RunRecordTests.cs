@@ -260,6 +260,45 @@ public sealed partial class MutationRunnerTests
     }
 
     [Theory]
+    [InlineData("{")]
+    [InlineData("""{ "environment": "production", "files": null }""")]
+    [InlineData("[1, 2]")]
+    public async Task AFileThatIsNoRunRecordIsNotReplacedByOne(string content)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var storage = new TemporaryDirectory();
+        string Create(string name) => Directory.CreateDirectory(Path.Combine(storage.Directory.FullName, name)).FullName;
+        var (input, build, directory) = (Create("input"), Create("output"), Create("record"));
+        var (path, manifest) = (Path.Combine(directory, "run.json"), Path.Combine(storage.Directory.FullName, "inputs.json"));
+        File.WriteAllText(manifest, """{ "complete": true, "externalInputs": [] }""");
+        File.WriteAllText(Path.Combine(build, "project.assets.json"), """{ "packageFolders": {}, "libraries": {} }""");
+        File.WriteAllText(Path.Combine(input, "Tests.csproj"), "1");
+        File.WriteAllText(path, content);
+
+        Assert.Contains($"The run record was not saved: {path} is in the way, and it is not a run record.", await SaveAsync());
+        Assert.Equal(content, File.ReadAllText(path));
+        Assert.Equal([path], Directory.GetFileSystemEntries(directory));
+
+        // Rmut replaces its own record.
+        File.Delete(path);
+        Assert.DoesNotContain(await SaveAsync(), line => line.Contains("not saved", StringComparison.Ordinal));
+        var record = File.ReadAllText(path);
+        File.WriteAllText(Path.Combine(input, "Tests.csproj"), "2");
+        Assert.DoesNotContain(await SaveAsync(), line => line.Contains("not saved", StringComparison.Ordinal));
+        Assert.NotEqual(record, File.ReadAllText(path));
+
+        async Task<List<string>> SaveAsync()
+        {
+            var lines = new List<string>();
+            using var opened = RunRecord.Open(directory, manifest, input, "", null, lines.Add);
+            using var inputs = new Workspace(input, default);
+            await opened.FindChangedSourcesAsync(inputs, build, Path.Combine(input, "Tests.csproj"), [], _ => true, TimeSpan.FromMinutes(1), default);
+            opened.Save();
+            return lines;
+        }
+    }
+
+    [Theory]
     [InlineData("rmut-last-build")]
     [InlineData("rmut-last-build-new")]
     public async Task ADirectoryThatRmutDidNotWriteIsNotReplacedByTheLastBuild(string name)

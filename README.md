@@ -44,6 +44,8 @@ cannot be combined with `--outcome-cache` or `--switched-compiler private-server
 `--since-last-run DIRECTORY --cache-inputs MANIFEST` tests only the source files that changed since the last run. It is
 off by default. Rmut keeps a record of the inputs of each run that finished in that directory, which must be outside the
 workspace. The [manifest](#reuse-mutation-outcomes) lists every external input. The first run tests everything.
+The record is `run.json`. If the directory has a file of that name that is not a record, or that is damaged, Rmut leaves
+it alone, saves no record and says so.
 
 In the next run, Rmut compares every input with the record. If only source files of the mutated project changed, it
 tests the mutants of those files. The mutants of the other files are reported as `ignored` with the reason. The console
@@ -124,6 +126,11 @@ After an edit of one SmartEnum file, on six GitHub machines with two CPUs and 30
 Stryker.NET's time without this option and 0.40 to 0.43 with it (medians of each machine). The worst pair was 0.50 without
 it and 0.43 with it. Both used the options for the last build and skipped the analyzers. Stryker.NET hardly gained from
 the same extra thread.
+
+Two later runs ([1](https://github.com/RuiCostafrg/rmut/actions/runs/52165857522), [2](https://github.com/RuiCostafrg/rmut/actions/runs/52165875309)) measured the same edit
+with the same options on 12 machines and in 60 pairs. Rmut took 0.42 to 0.43 of Stryker.NET's time (medians of each
+machine), and 0.45 in the worst pair. Stryker.NET ran there without its coverage analysis and early stop. Against its
+default settings, Rmut took 0.55 to 0.56 of the time.
 
 ### Discovery modes
 
