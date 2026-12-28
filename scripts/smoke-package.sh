@@ -9,6 +9,8 @@ fi
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 feed=$(cd -- "$1" && pwd -P)
 version=$2
+# Some checks print nothing when they fail.
+trap 'echo "$0: line $LINENO failed. Exit codes: ${PIPESTATUS[*]}" >&2' ERR
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 work=$(cd -- "$work" && pwd -P)
