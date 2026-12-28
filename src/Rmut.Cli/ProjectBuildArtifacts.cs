@@ -1,4 +1,3 @@
-using System.Collections;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -8,7 +7,6 @@ namespace Rmut.Cli;
 internal sealed class ProjectBuildArtifacts(string directory, string manifest, string editedSource, string configuration,
     FileStream lease, Action<string>? log) : IDisposable
 {
-    private sealed record Manifest(bool Complete, string[] ExternalInputs);
     private sealed record Entry(string Inputs, string Outputs, string Source);
     private static readonly JsonSerializerOptions Protocol = JsonSerializerOptions.Web;
 
@@ -166,9 +164,7 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         string artifactsRoot, string testProject, TimeSpan timeout, CancellationToken cancellation, Action<string> refuse)
     {
         var inputManifest = File.ReadAllText(manifest);
-        var inputs = JsonSerializer.Deserialize<Manifest>(inputManifest, Protocol);
-        if (inputs is not { Complete: true, ExternalInputs: not null } ||
-            inputs.ExternalInputs.Any(string.IsNullOrWhiteSpace))
+        if (CacheInputs.Parse(inputManifest) is not { } inputs)
             return Refuse("the input manifest is not complete");
 
         var sdk = await CompilerServer.TryCreateAsync(Path.GetDirectoryName(testProject)!, timeout, cancellation);
@@ -183,11 +179,10 @@ internal sealed class ProjectBuildArtifacts(string directory, string manifest, s
         Add(configuration);
         Add(inputManifest);
         Add(sources);
-        foreach (DictionaryEntry item in Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
-                     .OrderBy(item => (string)item.Key, StringComparer.Ordinal))
+        foreach (var (name, value) in inputs.Variables())
         {
-            Add((string)item.Key);
-            Add((string)item.Value!);
+            Add(name);
+            Add(value);
         }
         string[] installation = [sdk.SdkPath, .. new[] { "host", "packs", "shared" }.Select(name => Path.Combine(sdk.InstallPath, name))];
         foreach (var installed in installation)
