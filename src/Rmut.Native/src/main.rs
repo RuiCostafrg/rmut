@@ -242,7 +242,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .enumerate()
             .filter(|(_, (source, _))| source.skipped.is_none())
             .filter_map(|(index, (source, file))| {
-                discovery::instrument(&source.content, &file.mutations, &selector)
+                discovery::instrument(&source.content, &file.mutations, &selector, index)
                     .map(|content| InstrumentedSource { index, content })
             })
             .collect();

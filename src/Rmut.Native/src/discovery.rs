@@ -387,7 +387,12 @@ fn switch_method(method: Node<'_>, source: &str) -> Option<Switch> {
     })
 }
 
-pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> Option<String> {
+pub fn instrument(
+    source: &str,
+    mutations: &[Mutation<'_>],
+    selector: &str,
+    file_index: usize,
+) -> Option<String> {
     let mut expressions = BTreeMap::<_, (_, Vec<_>)>::new();
     for mutant in mutations {
         if let Some(switch) = &mutant.switch {
@@ -403,16 +408,18 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         return None;
     }
 
+    // The host supplies a GUID-based identifier and a fresh process or load
+    // context per selection. Keep the cached value in the instrumented assembly.
+    let mut helper = format!("RmutSwitch_{selector}_{file_index}");
+    while source.contains(&helper) {
+        helper.push('_');
+    }
+
     let mut result = String::new();
     let mut cursor = 0;
     for ((start, end), (form, mutants)) in expressions {
         let original = &source[start..end];
-        let select = |mutant: &Mutation<'_>| {
-            format!(
-                "global::System.Environment.GetEnvironmentVariable(\"{selector}\") == \"{}\"",
-                mutant.id
-            )
-        };
+        let select = |mutant: &Mutation<'_>| format!("{helper}.Value == \"{}\"", mutant.id);
         if let Form::Exit(exit) = form {
             result.push_str(&source[cursor..start]);
             for mutant in mutants {
@@ -468,6 +475,18 @@ pub fn instrument(source: &str, mutations: &[Mutation<'_>], selector: &str) -> O
         cursor = end;
     }
     result.push_str(&source[cursor..]);
+    // Appending leaves directives and usings in place. Unqualified lookup
+    // reaches this type in either the global or a file-scoped namespace.
+    writeln!(
+        result,
+        r#"
+internal static class {helper}
+{{
+    internal static readonly string Value =
+        global::System.Environment.GetEnvironmentVariable("{selector}") ?? "";
+}}"#
+    )
+    .expect("writing to String cannot fail");
     Some(result)
 }
 
@@ -1490,7 +1509,7 @@ mod tests {
         assert!(condition
             .apply(source)
             .contains("if (!(input is null || enabled))"));
-        assert!(instrument(source, &expanded.mutations, "MUTANT").is_none());
+        assert!(instrument(source, &expanded.mutations, "MUTANT", 0).is_none());
     }
     #[test]
     fn replacements_preserve_adjacent_binary_and_unary_tokens() {
@@ -1662,6 +1681,44 @@ mod tests {
     }
 
     #[test]
+    fn caches_selection_once_per_file_and_avoids_shadowing() {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        for source in [
+            "#define FLAG\nnamespace A.B; class C { int M(int RmutSwitch_S_0) => RmutSwitch_S_0 * 3 + 2; } // end",
+            "namespace A { class RmutSwitch_S_0 {} class C { int M(int x) => x * 3 + 2; } }",
+        ] {
+            let found = discover(&mut parser, "C.cs", source, source, false, true).unwrap();
+            for (index, helper) in [(0, "RmutSwitch_S_0_"), (1, "RmutSwitch_S_1")] {
+                let switched = instrument(source, &found.mutations, "S", index).unwrap();
+                assert_eq!(switched.matches("GetEnvironmentVariable(\"S\")").count(), 1);
+                assert!(switched.contains(&format!("\ninternal static class {helper}\n")));
+                assert!(switched.contains("static readonly string Value"));
+                assert_eq!(switched.matches(&format!("{helper}.Value == ")).count(), 2);
+                assert!(!parser.parse(&switched, None).unwrap().root_node().has_error(), "{switched}");
+            }
+        }
+    }
+
+    fn simplified_switches(source: &str, mutations: &[Mutation<'_>]) -> String {
+        let mut switched = instrument(source, mutations, "S", 0).unwrap();
+        switched.truncate(
+            switched
+                .find("\ninternal static class RmutSwitch_S_0")
+                .unwrap(),
+        );
+        for (index, mutation) in mutations.iter().enumerate() {
+            switched = switched.replace(
+                &format!("RmutSwitch_S_0.Value == \"{}\"", mutation.id),
+                &format!("s{index}"),
+            );
+        }
+        switched
+    }
+
+    #[test]
     fn keeps_the_conversions_of_getters_and_conditions() {
         let source = "class C {\n    bool P => // note\n        i < n;\n    void M() { if (a && !b) N(); }\n}\n";
         let mut parser = Parser::new();
@@ -1669,16 +1726,7 @@ mod tests {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
         let found = discover(&mut parser, "C.cs", source, source, false, true).unwrap();
-        let mut switched = instrument(source, &found.mutations, "S").unwrap();
-        for (index, mutation) in found.mutations.iter().enumerate() {
-            switched = switched.replace(
-                &format!(
-                    "global::System.Environment.GetEnvironmentVariable(\"S\") == \"{}\"",
-                    mutation.id
-                ),
-                &format!("s{index}"),
-            );
-        }
+        let switched = simplified_switches(source, &found.mutations);
         assert_eq!(
             switched,
             "class C {\n    bool P { get { if (s0) return i  >  n; if (s1) return i  <=  n; return // note\n        i < n; } }\n    void M() { if ((s2 ? ((a  ||  !b) ? true : false) : ((a && !b) ? true : false))) N(); }\n}\n"
@@ -1693,7 +1741,7 @@ mod tests {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
         let found = discover(&mut parser, "C.cs", &source, &source, true, true).unwrap();
-        if let Some(switched) = instrument(&source, &found.mutations, "S") {
+        if let Some(switched) = instrument(&source, &found.mutations, "S", 0) {
             let tree = parser.parse(&switched, None).unwrap();
             assert!(!tree.root_node().has_error(), "{switched}");
         }
@@ -1803,16 +1851,7 @@ mod tests {
             .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
             .unwrap();
         let found = discover(&mut parser, "C.cs", source, source, true, true).unwrap();
-        let mut switched = instrument(source, &found.mutations, "S").unwrap();
-        for (index, mutation) in found.mutations.iter().enumerate() {
-            switched = switched.replace(
-                &format!(
-                    "global::System.Environment.GetEnvironmentVariable(\"S\") == \"{}\"",
-                    mutation.id
-                ),
-                &format!("s{index}"),
-            );
-        }
+        let switched = simplified_switches(source, &found.mutations);
         assert_eq!(
             switched,
             "class C {\n    C(int a)\n    { if (s0) { return; }\n        x = a;\n    }\n    T M() { if (s1) { return default; } { if (s2) {  ;  } else if (s3) { N( \"\" ); } else { N(\"b\"); } } return x; }\n}\n"
