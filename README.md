@@ -227,7 +227,9 @@ Know this before you use `without-analyzers`:
 - Rmut keeps the normal build, and logs the reason, when a project, a package or the environment
   mentions `RunAnalyzers` or `RunAnalyzersDuringBuild`, or when it cannot follow an import.
 
-Each instrumented file adds an internal static class. When .NET initializes that class, it reads the run’s
+Switched builds that use compiler replay or reuse the baseline project build read the selector inline to preserve
+the reference assembly. Other switched builds add an internal static class to each instrumented file.
+When .NET initializes that class, it reads the run’s
 `RMUT_MUTANT_…` environment variable and caches the value for the lifetime of the load context. Different files
 can read the selector at different times, so leave it unchanged throughout the run. Each mutant gets a fresh
 process or a separate load context in the warm host.
