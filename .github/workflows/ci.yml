@@ -94,15 +94,16 @@ jobs:
       matrix:
         # The CLI tests run in halves, and in quarters on Windows, where they take longest.
         # On pull requests `coverage-tests` runs every CLI test on Linux x64, so `rest` leaves them out there.
+        # Linux arm64 repeats them on another processor, so it runs after the merge, on main.
         # Hosted macOS runners are scarce, so pull requests and pushes to main skip macOS.
         # The weekly run, manual runs and release tags include it. `verify` has the same conditions.
         include: >-
           ${{ fromJSON(format('[{0},{1}{2}]',
-          '{"os":"ubuntu-24.04-arm","part":"first"},{"os":"ubuntu-24.04-arm","part":"second"},
-          {"os":"windows-2025","part":"quarter 1"},{"os":"windows-2025","part":"quarter 2"},
+          '{"os":"windows-2025","part":"quarter 1"},{"os":"windows-2025","part":"quarter 2"},
           {"os":"windows-2025","part":"quarter 3"},{"os":"windows-2025","part":"quarter 4"}',
           github.event_name == 'pull_request' && '{"os":"ubuntu-24.04","part":"rest"}'
-          || '{"os":"ubuntu-24.04","part":"first"},{"os":"ubuntu-24.04","part":"second"}',
+          || '{"os":"ubuntu-24.04","part":"first"},{"os":"ubuntu-24.04","part":"second"},
+          {"os":"ubuntu-24.04-arm","part":"first"},{"os":"ubuntu-24.04-arm","part":"second"}',
           github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
           && ',{"os":"macos-26","part":"first"},{"os":"macos-26","part":"second"}' || '')) }}
     defaults:
@@ -286,22 +287,22 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           JOBS: >-
-            ["platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)",
-            "platforms (windows-2025, quarter 1)", "platforms (windows-2025, quarter 2)",
+            ["platforms (windows-2025, quarter 1)", "platforms (windows-2025, quarter 2)",
             "platforms (windows-2025, quarter 3)", "platforms (windows-2025, quarter 4)",
             "coverage-tests (first)", "coverage-tests (second)",
             "coverage-tests (third)", "coverage-tests (fourth)"]
-          X64_JOBS: >-
+          LINUX_JOBS: >-
             ${{ github.event_name == 'pull_request' && '["platforms (ubuntu-24.04, rest)"]'
-            || '["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)"]' }}
+            || '["platforms (ubuntu-24.04, first)", "platforms (ubuntu-24.04, second)",
+            "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)"]' }}
           MACOS_JOBS: >-
             ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
             && '[]' || '["platforms (macos-26, first)", "platforms (macos-26, second)"]' }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
-          jq -en --argjson jobs "$JOBS" --argjson x64 "$X64_JOBS" --argjson macos "$MACOS_JOBS" --rawfile passed "$RUNNER_TEMP/passed" \
-            '($jobs + $x64 + $macos) - ($passed | split("\n")) == []'
+          jq -en --argjson jobs "$JOBS" --argjson linux "$LINUX_JOBS" --argjson macos "$MACOS_JOBS" --rawfile passed "$RUNNER_TEMP/passed" \
+            '($jobs + $linux + $macos) - ($passed | split("\n")) == []'
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.ref_type == 'tag'
         with:
