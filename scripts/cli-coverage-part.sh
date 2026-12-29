@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints the test filter for one of the four parts that collect the coverage of the CLI tests. The parts take about
+# Prints the test filter for one of the four parts of the CLI tests, for the coverage jobs and Windows. The parts take about
 # equally long. The fourth is always every test that the others leave out, so a new test runs there.
 set -euo pipefail
 
