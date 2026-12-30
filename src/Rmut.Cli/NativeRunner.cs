@@ -45,12 +45,16 @@ internal static class NativeRunner
     {
         public string Apply(string source)
         {
+            Validate(source);
+            return string.Concat(source.AsSpan(0, Offset), Replacement, source.AsSpan(Offset + Length));
+        }
+
+        public void Validate(string source)
+        {
             if (Replacement is null || (uint)Offset > (uint)source.Length ||
                 (uint)Length > (uint)(source.Length - Offset) ||
                 SplitsPair(Offset) || SplitsPair(Offset + Length))
                 throw new IOException("Invalid source edit from the Rust engine.");
-
-            return string.Concat(source.AsSpan(0, Offset), Replacement, source.AsSpan(Offset + Length));
 
             bool SplitsPair(int position) => position < source.Length && char.IsLowSurrogate(source[position]);
         }
@@ -233,17 +237,18 @@ internal static class NativeRunner
                         break;
                     case Evaluate evaluation when evaluation.Id is { Length: 64 } &&
                         (uint)evaluation.Index < (uint)originals.Count:
-                        var mutatedSource = evaluation.Edit.Apply(originals[evaluation.Index].Content);
+                        var source = originals[evaluation.Index].Content;
                         var key = evaluation.Id;
                         if (session.TryReuse(key, out var reused))
                         {
+                            evaluation.Edit.Validate(source);
                             log($"Reused outcome {evaluation.Id}");
                             session.Remember(key, reused);
                             await ReplyAsync(reused);
                             break;
                         }
                         var result = await session.EvaluateMutantAsync(evaluation.Id,
-                            evaluation.Index, mutatedSource, cancellation);
+                            evaluation.Index, evaluation.Edit.Apply(source), cancellation);
                         session.Remember(key, result);
                         await ReplyAsync(result);
                         break;
