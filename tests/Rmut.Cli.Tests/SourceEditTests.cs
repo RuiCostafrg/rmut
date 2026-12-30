@@ -25,6 +25,7 @@ public sealed class SourceEditTests
     {
         var edit = JsonSerializer.Deserialize<NativeRunner.SourceEdit>(
             """{"offset":0,"length":1}""", JsonSerializerOptions.Web);
+        Assert.Throws<IOException>(() => edit!.Validate("a"));
         Assert.Throws<IOException>(() => edit!.Apply("a"));
     }
 
@@ -38,6 +39,7 @@ public sealed class SourceEditTests
     public void RejectsInvalidRanges(int offset, int length)
     {
         var edit = new NativeRunner.SourceEdit(offset, length, "-");
+        Assert.Throws<IOException>(() => edit.Validate("a😀b"));
         Assert.Throws<IOException>(() => edit.Apply("a😀b"));
     }
 
