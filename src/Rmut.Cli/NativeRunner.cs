@@ -1,6 +1,5 @@
 using System.ComponentModel;
 using System.Diagnostics;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -75,16 +74,9 @@ internal static class NativeRunner
         RunOptions options, TimeSpan timeout, Action<string> log, CancellationToken cancellation)
     {
         options = options.WithRecordedConfiguration();
-        var assembly = typeof(NativeRunner).Assembly;
-        var packagedRid = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
-            .Single(attribute => attribute.Key == "RmutNativeRid").Value;
-        var hostRid = PortableRid(RuntimeInformation.RuntimeIdentifier);
-        if (packagedRid != hostRid)
-            throw new IOException($"The installed Rmut engine targets {packagedRid}. This runtime is {hostRid}.");
+        var binary = EnginePath(AppContext.BaseDirectory);
 
         await using var session = new EvaluationSession(options, timeout, cancellation, log);
-        var binaryName = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
-        var binary = Path.Combine(Path.GetDirectoryName(assembly.Location)!, binaryName);
         DirectoryInfo? directory = null;
         try
         {
@@ -94,7 +86,7 @@ internal static class NativeRunner
             if (!OperatingSystem.IsWindows())
             {
                 directory = Directory.CreateTempSubdirectory("rmut-engine-");
-                var copy = Path.Combine(directory.FullName, binaryName);
+                var copy = Path.Combine(directory.FullName, Path.GetFileName(binary));
                 File.Copy(binary, copy);
                 File.SetUnixFileMode(copy, UnixFileMode.UserRead | UnixFileMode.UserExecute);
                 binary = copy;
@@ -146,6 +138,20 @@ internal static class NativeRunner
         {
             directory?.Delete(recursive: true);
         }
+    }
+
+    /// <summary>Returns the Rust engine for this system. A package can hold the engines of several systems.</summary>
+    internal static string EnginePath(string toolDirectory)
+    {
+        var rid = PortableRid(RuntimeInformation.RuntimeIdentifier);
+        var engines = Path.Combine(toolDirectory, "engines");
+        var binary = Path.Combine(engines, rid, OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native");
+        if (File.Exists(binary))
+            return binary;
+        var available = Directory.Exists(engines)
+            ? Directory.GetDirectories(engines).Select(Path.GetFileName).Order(StringComparer.Ordinal).ToArray() : [];
+        throw new IOException($"Rmut has no engine for {rid}. It was installed with: " +
+            $"{(available.Length == 0 ? "none" : string.Join(", ", available))}.");
     }
 
     // Distribution builds of .NET report their own identifier, such as ubuntu.25.10-x64.

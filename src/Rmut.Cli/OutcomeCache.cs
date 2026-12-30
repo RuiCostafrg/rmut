@@ -89,7 +89,6 @@ internal sealed class OutcomeCache
             if (!FileDigest(productionAssembly).AsSpan().SequenceEqual(FileDigest(copiedAssembly)))
                 return;
 
-            var binary = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
             var assets = File.ReadAllText(assetsPath);
             restoreGraph = assets.Replace(JsonEncodedText.Encode(baselineRoot).ToString(), "<workspace>",
                 StringComparison.Ordinal);
@@ -97,7 +96,7 @@ internal sealed class OutcomeCache
             installation = [Path.Combine(install.FullName, "host"), Path.Combine(install.FullName, "shared"),
                 Path.Combine(install.FullName, "packs"), Directory.GetParent(sdkPath)!.FullName];
             dependencies = [manifestPath,
-                typeof(OutcomeCache).Assembly.Location, Path.Combine(AppContext.BaseDirectory, binary),
+                typeof(OutcomeCache).Assembly.Location, NativeRunner.EnginePath(AppContext.BaseDirectory),
                 Path.Combine(install.FullName, OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet"),
                 .. manifest.ExternalInputs.Select(input => Path.GetFullPath(input, Path.GetDirectoryName(manifestPath)!)),
                 .. Packages(restore.RootElement, baselineRoot, baselineProduction)];

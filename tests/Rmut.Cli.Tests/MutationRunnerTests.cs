@@ -316,6 +316,37 @@ public sealed partial class MutationRunnerTests
     }
 
     [Fact]
+    public void TheEngineOfThisSystemIsUsed()
+    {
+        var rid = NativeRunner.PortableRid(RuntimeInformation.RuntimeIdentifier);
+        var name = OperatingSystem.IsWindows() ? "rmut-native.exe" : "rmut-native";
+        var tool = Directory.CreateTempSubdirectory("rmut-engines-");
+        try
+        {
+            var none = Assert.Throws<IOException>(() => NativeRunner.EnginePath(tool.FullName));
+            Assert.Equal($"Rmut has no engine for {rid}. It was installed with: none.", none.Message);
+
+            AddEngine("other-system");
+            AddEngine("another-system");
+            var missing = Assert.Throws<IOException>(() => NativeRunner.EnginePath(tool.FullName));
+            Assert.Equal($"Rmut has no engine for {rid}. It was installed with: another-system, other-system.", missing.Message);
+
+            Assert.Equal(AddEngine(rid), NativeRunner.EnginePath(tool.FullName));
+        }
+        finally
+        {
+            tool.Delete(recursive: true);
+        }
+
+        string AddEngine(string system)
+        {
+            var path = Path.Combine(tool.CreateSubdirectory(Path.Combine("engines", system)).FullName, name);
+            File.WriteAllText(path, "");
+            return path;
+        }
+    }
+
+    [Fact]
     public async Task FailingBaselineStopsBeforeRunningMutants()
     {
         using var fixture = new Fixture("Assert.Equal(99, Calculator.Tested());");

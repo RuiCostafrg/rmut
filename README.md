@@ -6,11 +6,14 @@ Rmut is a .NET tool that checks how well your tests detect changes to C# code. I
 
 ## Install and run
 
-Install the .NET 10 SDK, then install the `Rmut` package from NuGet.org once a release is available. The package contains a Rust engine built for one operating system and processor type. The release workflow currently builds it for Linux x64.
+Install the .NET 10 SDK, then install Rmut from NuGet.org or with Homebrew, once a release is available.
 
 ```sh
 dotnet tool install --global Rmut --source https://api.nuget.org/v3/index.json
+brew install RuiCostafrg/tap/rmut
 ```
+
+The package has a Rust engine for Linux (x64 and arm64, with glibc 2.35 or newer), macOS (Apple silicon and Intel) and Windows (x64). Alpine Linux and Windows on Arm are not supported.
 
 From your project directory, point `rmut` at the production and xUnit test projects.
 
@@ -364,8 +367,8 @@ The `Performance` workflow fails when a change makes Rmut slower or heavier than
 
 A tag of the form `vMAJOR.MINOR.PATCH` starts a release. The NuGet version is the tag without the leading `v`, so `v0.1.0` becomes `Rmut` version `0.1.0`.
 
-1. **Push the tag** on a commit whose checks on `main` are green. GitHub Actions runs every check again, packs and installs the tool, and attests the package.
-2. **Approve the `nuget` environment** in GitHub. The workflow then stages the package on NuGet.org, where it stays private.
+1. **Push the tag** on a commit whose checks on `main` are green. GitHub Actions runs every check again, builds the engines for all systems, tests the installed package on each system, and attests the package and the Homebrew formula.
+2. **Approve the `nuget` environment** in GitHub. The workflow then stages the package on NuGet.org, where it stays private, and publishes the GitHub release that Homebrew installs from. The release may ask for a second approval.
 3. **Promote the package on NuGet.org.** Only the owner can do this. A staged package that nobody promotes expires.
 4. **Check the public package** with `gh workflow run verify-published.yml --ref main -f version=0.1.0`. It verifies the attestation and the NuGet signature, compares every file with the attested package, and tests the installed tool.
 
