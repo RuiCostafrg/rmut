@@ -18,8 +18,11 @@ class Rmut < Formula
   license "MIT"
 
   depends_on "dotnet@10" => :test
+  uses_from_macos "unzip" => :build
 
   def install
+    # Homebrew takes a NuGet package for an Office document and does not unpack it.
+    system "unzip", "-q", "Rmut.#{version}.nupkg", "tools/*"
     libexec.install Dir["tools/net10.0/any/*"]
     (bin/"rmut").write <<~SH
       #!/bin/sh
