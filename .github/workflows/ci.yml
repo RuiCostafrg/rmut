@@ -266,8 +266,154 @@ jobs:
           path: tests/Rmut.Engine.Tests/StrykerOutput/**/mutation-report.json
           retention-days: 14
 
+  # A release package holds one engine for each system. Building them needs macOS, so these jobs run
+  # when the macOS tests do: weekly, on manual runs and for release tags.
+  engines:
+    name: engines (${{ matrix.os }})
+    if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            targets: linux-x64=x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            targets: linux-arm64=aarch64-unknown-linux-gnu
+          - os: windows-2025
+            targets: win-x64=x86_64-pc-windows-msvc
+          - os: macos-26
+            targets: osx-arm64=aarch64-apple-darwin osx-x64=x86_64-apple-darwin
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the engines
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          for pair in $TARGETS; do
+            system=${pair%%=*} target=${pair#*=} name=rmut-native
+            if [[ $system == win-* ]]; then name=rmut-native.exe; fi
+            rustup target add "$target"
+            cargo build --release --locked --target "$target" --manifest-path src/Rmut.Native/Cargo.toml --target-dir target
+            mkdir -p "engines/$system"
+            cp "target/$target/release/$name" "engines/$system/"
+          done
+      - name: Require a glibc that supported distributions have
+        if: runner.os == 'Linux'
+        run: |
+          newest=$(objdump -T engines/*/rmut-native | grep -oE 'GLIBC_[0-9.]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+          echo "The engine needs glibc $newest."
+          # Ubuntu 22.04 has 2.35 and Debian 12 has 2.36.
+          test "$(printf '%s\n' "$newest" 2.35 | sort -V | tail -1)" = 2.35
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: engines-${{ matrix.os }}
+          path: engines/
+          if-no-files-found: error
+
+  package:
+    needs: engines
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Determine package version
+        id: version
+        run: |
+          version=0.0.0-ci
+          if [[ $GITHUB_REF_TYPE == tag ]]; then
+            if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              echo "Expected a release tag of the form vMAJOR.MINOR.PATCH." >&2
+              exit 1
+            fi
+            version=${GITHUB_REF_NAME#v}
+          fi
+          echo "value=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: engines-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/engines
+      - name: Pack one tool with every engine
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          dotnet pack src/Rmut.Cli --configuration Release -p:ContinuousIntegrationBuild=true \
+            -p:RmutEngines="$RUNNER_TEMP/engines" -p:PackageVersion="$VERSION" --output release
+          unzip -Z1 "release/Rmut.$VERSION.nupkg" | grep -oE '/engines/.*' | sort > packed
+          printf '/engines/%s\n' linux-arm64/rmut-native linux-x64/rmut-native osx-arm64/rmut-native \
+            osx-x64/rmut-native win-x64/rmut-native.exe | diff - packed
+          bash scripts/homebrew-formula.sh "release/Rmut.$VERSION.nupkg" "$VERSION" > release/rmut.rb
+          ruby -c release/rmut.rb
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
+        with:
+          name: rmut-package
+          path: release/
+          if-no-files-found: error
+          retention-days: 90
+
+  package-tests:
+    name: package-tests (${{ matrix.os }})
+    needs: package
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, macos-26]
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.artifact }}
+          path: release
+      - name: Install the .NET tool and use it
+        run: bash scripts/smoke-package.sh release "$VERSION"
+      - name: Install the Homebrew formula and use it
+        if: matrix.os == 'macos-26' || matrix.os == 'ubuntu-24.04'
+        env:
+          HOMEBREW_NO_ANALYTICS: '1'
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+        run: |
+          if [[ $RUNNER_OS == Linux ]]; then eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"; fi
+          brew tap-new --no-git rmut/candidate
+          # The release that the formula names does not exist yet.
+          sed "s|url \".*\"|url \"file://$PWD/release/Rmut.$VERSION.nupkg\"|" release/rmut.rb \
+            > "$(brew --repository rmut/candidate)/Formula/rmut.rb"
+          brew install rmut/candidate/rmut
+          cp -R fixtures/Consumer "$RUNNER_TEMP/consumer"
+          cd "$RUNNER_TEMP/consumer"
+          "$(brew --prefix)/bin/rmut" run --project Calculator/Calculator.csproj \
+            --test-project Calculator.Tests/Calculator.Tests.csproj | tee "$RUNNER_TEMP/brew.log"
+          grep -Fx 'Mutants: 3. Killed: 1. Survived: 2.' "$RUNNER_TEMP/brew.log"
+
   verify:
-    needs: [audit, workflow-lint, platforms, coverage, mutation]
+    needs: [audit, workflow-lint, platforms, coverage, mutation, package, package-tests]
     if: always()
     permissions:
       contents: read
@@ -275,13 +421,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
-      package-artifact: ${{ steps.package.outputs.artifact-id }}
-      package-version: ${{ steps.version.outputs.value }}
+      package-artifact: ${{ needs.package.outputs.artifact }}
+      package-version: ${{ needs.package.outputs.version }}
     steps:
       - name: Require every CI gate to succeed
         env:
-          RESULTS: ${{ toJSON(needs.*.result) }}
-        run: jq -e 'length == 5 and all(. == "success")' <<< "$RESULTS"
+          NEEDS: ${{ toJSON(needs) }}
+        # The package jobs are skipped in some runs. The next step knows when they must have passed.
+        run: >-
+          jq -e 'map_values(.result) | (.package, ."package-tests") |= (if . == "skipped" then "success" else . end)
+          | length == 7 and all(. == "success")' <<< "$NEEDS"
       # The result of a matrix says nothing about a job that is missing from it.
       - name: Require every part of the tests on every platform of this run and every coverage part
         env:
@@ -297,7 +446,8 @@ jobs:
             "platforms (ubuntu-24.04-arm, first)", "platforms (ubuntu-24.04-arm, second)"]' }}
           MACOS_JOBS: >-
             ${{ (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
-            && '[]' || '["platforms (macos-26, first)", "platforms (macos-26, second)"]' }}
+            && '[]' || '["platforms (macos-26, first)", "platforms (macos-26, second)", "package-tests (ubuntu-24.04)",
+            "package-tests (ubuntu-24.04-arm)", "package-tests (windows-2025)", "package-tests (macos-26)"]' }}
         run: |
           gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" \
             --jq '.jobs[] | select(.conclusion == "success") | .name' > "$RUNNER_TEMP/passed"
@@ -317,35 +467,6 @@ jobs:
           sha=$(git rev-parse HEAD)
           gh api "repos/$GITHUB_REPOSITORY/compare/$sha...main" --jq '.status' | grep -Ex 'ahead|identical'
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?branch=main&event=push&head_sha=$sha&status=success" --jq '.total_count' | grep -Ex '[1-9][0-9]*'
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        if: github.ref_type == 'tag'
-        with:
-          dotnet-version: 10.0.x
-      - name: Determine package version
-        if: github.ref_type == 'tag'
-        id: version
-        run: |
-          if [[ ! "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
-            echo "Expected a release tag of the form vMAJOR.MINOR.PATCH." >&2
-            exit 1
-          fi
-          echo "value=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
-      - name: Pack and smoke-test the release package
-        if: github.ref_type == 'tag'
-        env:
-          PACKAGE_VERSION: ${{ steps.version.outputs.value }}
-        run: |
-          dotnet pack src/Rmut.Cli/Rmut.Cli.csproj --configuration Release -p:ContinuousIntegrationBuild=true \
-            -p:PackageVersion="$PACKAGE_VERSION" --output "$RUNNER_TEMP/rmut-feed"
-          bash scripts/smoke-package.sh "$RUNNER_TEMP/rmut-feed" "$PACKAGE_VERSION"
-      - name: Save the verified package
-        id: package
-        if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: rmut-package
-          path: ${{ runner.temp }}/rmut-feed/Rmut.${{ steps.version.outputs.value }}.nupkg
-          if-no-files-found: error
 
   provenance:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -363,7 +484,10 @@ jobs:
           path: packages
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: packages/Rmut.${{ needs.verify.outputs.package-version }}.nupkg
+          # The Homebrew tap verifies the formula before it takes it.
+          subject-path: |
+            packages/Rmut.${{ needs.verify.outputs.package-version }}.nupkg
+            packages/rmut.rb
 
   # NuGet.org keeps a staged package private until the owner promotes it there. The trusted publishing
   # policy allows nothing else, so this workflow cannot publish on its own.
@@ -407,3 +531,30 @@ jobs:
         run: >-
           echo "NuGet.org may have accepted the package before the error. Look at the staged packages there
           first. Run this job again only if the version is missing." >> "$GITHUB_STEP_SUMMARY"
+
+  # Homebrew installs from this release. It has the same files that the attestation and NuGet.org have.
+  github-release:
+    needs: [verify, stage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: nuget
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.verify.outputs.package-artifact }}
+          path: packages
+      - name: Publish the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
+        run: |
+          test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
+          # An earlier attempt can have left a draft. A published release is immutable, so the upload then fails.
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Rmut $PACKAGE_VERSION" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber "packages/Rmut.$PACKAGE_VERSION.nupkg" packages/rmut.rb
+          gh release edit "$GITHUB_REF_NAME" --draft=false

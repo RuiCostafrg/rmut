@@ -93,14 +93,18 @@ fi
 # finish message after the bad request must not publish a successful report.
 system=$(uname -s)
 if [[ $system == Linux || $system == Darwin ]]; then
-  engine=$(find "$work/tools" -type f -name rmut-native)
-  test -f "$engine"
-  cp -R "$(dirname "$engine")" "$work/mismatched"
-  cat > "$work/mismatched/rmut-native" <<'EOF_ENGINE'
+  cli=$(find "$work/tools" -type f -name Rmut.Cli.dll)
+  test -f "$cli"
+  cp -R "$(dirname "$cli")" "$work/mismatched"
+  cat > "$work/legacy-engine" <<'EOF_ENGINE'
 #!/bin/sh
 printf '{"command":"%s","id":"%064d","index":0,"mutatedSource":"class C {}"}\n' "$REQUEST" 0
 echo '{"command":"finish","report":{"baseline":{"outcome":"passed"},"mutants":[]}}'
 EOF_ENGINE
+  # The package can hold the engines of several systems.
+  for engine in "$work/mismatched"/engines/*/rmut-native; do
+    cp "$work/legacy-engine" "$engine"
+  done
   for request in announce evaluate; do
     status=0
     REQUEST="$request" dotnet "$work/mismatched/Rmut.Cli.dll" run --project Calculator/Calculator.csproj \
