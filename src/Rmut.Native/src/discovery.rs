@@ -9,6 +9,7 @@ use tree_sitter::{Node, Parser};
 
 pub struct Mutation<'a> {
     pub id: String,
+    pub probably_ignored: bool,
     pub line: usize,
     pub original: &'a str,
     pub replacement: Replacement<'a>,
@@ -726,6 +727,7 @@ pub fn discover<'a>(
                 previous = range.start;
                 let identity = format!("{offset}:{original}:{}:{path}", replacement.text());
                 Mutation {
+                    probably_ignored: false,
                     id: format!("{:X}", Sha256::digest(identity.as_bytes())),
                     line,
                     original,

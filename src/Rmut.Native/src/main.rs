@@ -161,15 +161,22 @@ fn log_result(host: &mut Host, label: &str, result: &RunResult) -> io::Result<()
     Ok(())
 }
 
-/// A block with another mutant inside is probably ignored later.
-fn probably_ignored(mutant: &Mutation<'_>, mutations: &[Mutation<'_>]) -> bool {
-    let block = mutant.range();
-    mutant.removes_block()
-        && mutations.iter().any(|inner| {
-            inner.id != mutant.id
-                && block.start <= inner.range().start
-                && inner.range().end <= block.end
-        })
+/// Discovery orders edits by start. Limit each containment check to possible
+/// children, and remember the result before sorting blocks by size.
+fn mark_nested_edits(mutations: &mut [Mutation<'_>]) {
+    debug_assert!(mutations.is_sorted_by_key(|m| m.range().start));
+    for i in 0..mutations.len() {
+        let mutant = &mutations[i];
+        if !mutant.removes_block() {
+            continue;
+        }
+        let block = mutant.range();
+        let first = mutations.partition_point(|m| m.range().start < block.start);
+        mutations[i].probably_ignored = mutations[first..]
+            .iter()
+            .take_while(|m| m.range().start <= block.end)
+            .any(|m| m.range().end <= block.end && m.id != mutant.id);
+    }
 }
 
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
@@ -265,6 +272,15 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             return Ok(report);
         }
     }
+    if sources.stryker_discovery
+        && (sources.announce_mutants || (switched && sources.switched_workers == 2))
+    {
+        for (file, source) in candidates.iter_mut().zip(&sources.paths) {
+            if source.skipped.is_none() {
+                mark_nested_edits(&mut file.mutations);
+            }
+        }
+    }
     let mut parallel = HashMap::new();
     if switched && sources.switched_workers == 2 {
         let ids: Vec<_> = candidates
@@ -272,9 +288,9 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .zip(&sources.paths)
             .filter(|(_, source)| source.skipped.is_none())
             .flat_map(|(file, _)| {
-                file.mutations.iter().filter(|mutant| {
-                    mutant.can_switch() && !probably_ignored(mutant, &file.mutations)
-                })
+                file.mutations
+                    .iter()
+                    .filter(|mutant| mutant.can_switch() && !mutant.probably_ignored)
             })
             .map(|mutant| mutant.id.clone())
             .collect();
@@ -305,7 +321,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 continue;
             }
             for mutant in &file.mutations {
-                if !probably_ignored(mutant, &file.mutations) {
+                if !mutant.probably_ignored {
                     host.send(Request::Announce {
                         id: &mutant.id,
                         index,
@@ -443,6 +459,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 #[cfg(test)]
 mod tests {
     use super::Sources;
+
+    #[test]
+    fn block_predictions_match_full_scan_before_reordering() {
+        let source = "class C { int A(int x) { if (x > 1) { return x + 1; } return x; } int B() { return 1; } void D() { } }";
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .unwrap();
+        let mut mutations =
+            super::discovery::discover(&mut parser, "C.cs", source, source, true, true)
+                .unwrap()
+                .mutations;
+        super::mark_nested_edits(&mut mutations);
+        assert!(mutations.iter().any(|m| m.probably_ignored));
+        assert!(mutations
+            .iter()
+            .any(|m| m.removes_block() && !m.probably_ignored));
+        for m in &mutations {
+            let expected = m.removes_block()
+                && mutations.iter().any(|other| {
+                    m.id != other.id
+                        && m.range().start <= other.range().start
+                        && other.range().end <= m.range().end
+                });
+            assert_eq!(m.probably_ignored, expected);
+        }
+    }
 
     #[test]
     fn reads_switched_cache_flag_from_managed_sources_reply() {
