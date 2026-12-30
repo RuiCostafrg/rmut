@@ -39,7 +39,9 @@ jobs:
             exit 1
           fi
           sha=$(gh api "repos/$GH_REPO/commits/v$PACKAGE_VERSION" --jq .sha)
-          run=$(gh run list --workflow ci.yml --event push --branch "v$PACKAGE_VERSION" --commit "$sha" --status success \
+          # The run can have failed although NuGet.org accepted the package, so its result does not matter here.
+          # The attestation below proves where the package comes from. A tag's run has the tag as its branch.
+          run=$(gh run list --workflow ci.yml --event push --branch "v$PACKAGE_VERSION" --commit "$sha" \
             --limit 1 --json databaseId --jq '.[].databaseId')
           test -n "$run"
           gh run download "$run" --name rmut-package --dir packages
