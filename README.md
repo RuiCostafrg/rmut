@@ -227,6 +227,13 @@ Know this before you use `without-analyzers`:
 - Rmut keeps the normal build, and logs the reason, when a project, a package or the environment
   mentions `RunAnalyzers` or `RunAnalyzersDuringBuild`, or when it cannot follow an import.
 
+Switched builds that use compiler replay or reuse the baseline project build read the selector inline to preserve
+the reference assembly. Other switched builds add an internal static class to each instrumented file.
+When .NET initializes that class, it reads the run’s
+`RMUT_MUTANT_…` environment variable and caches the value for the lifetime of the load context. Different files
+can read the selector at different times, so leave it unchanged throughout the run. Each mutant gets a fresh
+process or a separate load context in the warm host.
+
 Use switched mode with relocatable SDK-style builds and tests that exercise runtime behavior. Use fresh execution if your build inspects source bodies, embeds absolute workspace paths, or your tests rely on uninstrumented source or assembly contents.
 
 Use `--execution switched --switched-test-assembly RELATIVE_DLL --switched-workers 2 --switched-tests-isolated true` only when concurrent test

@@ -13,7 +13,7 @@ namespace Rmut.Cli;
 /// <param name="Skipped">Why no mutant of this file is tested, or null when they are tested.</param>
 /// <param name="Failures">The errors of the mutants that do not compile, by ID, when the last run already found them.</param>
 internal sealed record SourceFile(string Path, string Content, string? ActiveContent, string? Skipped = null, Dictionary<string, string>? Failures = null);
-internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false);
+internal sealed record SourceList(RunResult Result, IReadOnlyList<SourceFile> Paths, string? Selector, bool SwitchedCache, int SwitchedWorkers = 1, bool StrykerDiscovery = false, bool AnnounceMutants = false, bool CacheSelector = false);
 internal sealed record InstrumentedFile(int Index, string Content);
 
 internal sealed class EvaluationSession : IAsyncDisposable
@@ -854,7 +854,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
             result = new RunResult(Outcome.RunnerError, $"The production build does not compile {mutateFile} as authored source.");
         if (changedSources is not null)
             log?.Invoke($"Partial run: {changedSources.Length} of {files.Count} source files changed since the last run. The mutants of the others are not tested.");
-        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers, strykerDiscovery, buildMutantsInMemory);
+        // Replay and project reuse depend on an unchanged reference assembly. A new helper type can change it.
+        return new SourceList(result, files, selector, selector is not null && cache is not null, SwitchedWorkers,
+            strykerDiscovery, buildMutantsInMemory, CacheSelector: selector is not null && !replayCompiler && !reuseProjectBuild);
     }
 
     /// <summary>

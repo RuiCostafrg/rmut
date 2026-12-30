@@ -54,6 +54,8 @@ struct Sources {
     selector: Option<String>,
     switched_cache: bool,
     #[serde(default)]
+    cache_selector: bool,
+    #[serde(default)]
     switched_workers: usize,
     #[serde(default)]
     stryker_discovery: bool,
@@ -242,8 +244,13 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .enumerate()
             .filter(|(_, (source, _))| source.skipped.is_none())
             .filter_map(|(index, (source, file))| {
-                discovery::instrument(&source.content, &file.mutations, &selector)
-                    .map(|content| InstrumentedSource { index, content })
+                discovery::instrument(
+                    &source.content,
+                    &file.mutations,
+                    &selector,
+                    sources.cache_selector.then_some(index),
+                )
+                .map(|content| InstrumentedSource { index, content })
             })
             .collect();
         if !files.is_empty() {
@@ -442,5 +449,6 @@ mod tests {
         let reply = r#"{"result":{"outcome":"passed","details":null},"paths":[],"selector":null,"switchedCache":true}"#;
         let sources: Sources = serde_json::from_str(reply).unwrap();
         assert!(sources.switched_cache);
+        assert!(!sources.cache_selector);
     }
 }
