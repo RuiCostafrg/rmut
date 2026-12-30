@@ -552,6 +552,9 @@ jobs:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
         run: |
           test "$(gh api "repos/$GH_REPO/commits/$GITHUB_REF_NAME" --jq .sha)" = "$GITHUB_SHA"
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Rmut $PACKAGE_VERSION" --generate-notes \
-            "packages/Rmut.$PACKAGE_VERSION.nupkg" packages/rmut.rb
+          # An earlier attempt can have left a draft. A published release is immutable, so the upload then fails.
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null; then
+            gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Rmut $PACKAGE_VERSION" --generate-notes
+          fi
+          gh release upload "$GITHUB_REF_NAME" --clobber "packages/Rmut.$PACKAGE_VERSION.nupkg" packages/rmut.rb
           gh release edit "$GITHUB_REF_NAME" --draft=false

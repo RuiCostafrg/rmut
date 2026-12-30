@@ -367,7 +367,7 @@ The `Performance` workflow fails when a change makes Rmut slower or heavier than
 
 A tag of the form `vMAJOR.MINOR.PATCH` starts a release. The NuGet version is the tag without the leading `v`, so `v0.1.0` becomes `Rmut` version `0.1.0`.
 
-1. **Push the tag** on a commit whose checks on `main` are green. GitHub Actions runs every check again, builds the engines for all systems, tests the installed package on each system, and attests the package and the Homebrew formula.
+1. **Push the tag** on a commit whose checks on `main` are green. GitHub Actions runs every check again, builds the engines for all systems, tests the installed package on each system except Intel Macs, and attests the package and the Homebrew formula.
 2. **Approve the `nuget` environment** in GitHub. The workflow then stages the package on NuGet.org, where it stays private, and publishes the GitHub release that Homebrew installs from. The release may ask for a second approval.
 3. **Promote the package on NuGet.org.** Only the owner can do this. A staged package that nobody promotes expires.
 4. **Check the public package** with `gh workflow run verify-published.yml --ref main -f version=0.1.0`. It verifies the attestation and the NuGet signature, compares every file with the attested package, and tests the installed tool.
