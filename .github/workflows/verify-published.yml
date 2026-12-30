@@ -1,0 +1,66 @@
+name: Verify the published package
+
+# Run this after the owner has promoted the staged package on NuGet.org.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published version without the leading v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  nuget:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      actions: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Download the package that the release run staged
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$PACKAGE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a version of the form MAJOR.MINOR.PATCH." >&2
+            exit 1
+          fi
+          sha=$(gh api "repos/$GH_REPO/commits/v$PACKAGE_VERSION" --jq .sha)
+          # The run can have failed although NuGet.org accepted the package, so its result does not matter here.
+          # The attestation below proves where the package comes from. A tag's run has the tag as its branch.
+          run=$(gh run list --workflow ci.yml --event push --branch "v$PACKAGE_VERSION" --commit "$sha" \
+            --limit 1 --json databaseId --jq '.[].databaseId')
+          test -n "$run"
+          gh run download "$run" --name rmut-package --dir packages
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Verify provenance, NuGet signature and the installed public package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_VERSION: ${{ inputs.version }}
+        run: |
+          original="packages/Rmut.$PACKAGE_VERSION.nupkg"
+          gh attestation verify "$original" --repo "$GITHUB_REPOSITORY" \
+            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
+            --source-ref "refs/tags/v$PACKAGE_VERSION" --source-digest "$SOURCE_SHA" --deny-self-hosted-runners
+          mkdir -p "$RUNNER_TEMP/public-feed"
+          published="$RUNNER_TEMP/public-feed/Rmut.$PACKAGE_VERSION.nupkg"
+          curl --fail --silent --show-error --location --retry 120 --retry-all-errors \
+            --retry-delay 10 --retry-max-time 1200 --max-time 30 \
+            "https://api.nuget.org/v3-flatcontainer/rmut/$PACKAGE_VERSION/rmut.$PACKAGE_VERSION.nupkg" \
+            --output "$published"
+          dotnet nuget verify "$published" --all
+          python3 scripts/compare-nuget.py "$original" "$published"
+          bash scripts/smoke-package.sh "$RUNNER_TEMP/public-feed" "$PACKAGE_VERSION"

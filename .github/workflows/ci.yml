@@ -365,7 +365,9 @@ jobs:
         with:
           subject-path: packages/Rmut.${{ needs.verify.outputs.package-version }}.nupkg
 
-  publish:
+  # NuGet.org keeps a staged package private until the owner promotes it there. The trusted publishing
+  # policy allows nothing else, so this workflow cannot publish on its own.
+  stage:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [verify, provenance]
     runs-on: ubuntu-24.04
@@ -376,7 +378,8 @@ jobs:
     steps:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
-          dotnet-version: 10.0.x
+          # The first SDK with `dotnet package stage push`.
+          dotnet-version: 11.0.100
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.verify.outputs.package-artifact }}
@@ -386,47 +389,21 @@ jobs:
         id: nuget
         with:
           user: ${{ secrets.NUGET_USER }}
-      - name: Publish the verified package
+      - name: Stage the verified package
         env:
           PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
-          NUGET_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
+          NUGET_API_KEY: ${{ steps.nuget.outputs.NUGET_API_KEY }}
         run: |
-          dotnet nuget push "packages/Rmut.$PACKAGE_VERSION.nupkg" \
-            --api-key "$NUGET_KEY" --source https://api.nuget.org/v3/index.json
-
-  verify-published:
-    needs: [verify, publish]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 35
-    permissions:
-      contents: read
-      attestations: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          dotnet-version: 10.0.x
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          artifact-ids: ${{ needs.verify.outputs.package-artifact }}
-          path: packages
-      - name: Verify provenance, NuGet signature and the installed public package
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PACKAGE_VERSION: ${{ needs.verify.outputs.package-version }}
-        run: |
-          original="packages/Rmut.$PACKAGE_VERSION.nupkg"
-          gh attestation verify "$original" --repo "$GITHUB_REPOSITORY" \
-            --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/ci.yml" \
-            --source-ref "$GITHUB_REF" --source-digest "$GITHUB_SHA" --deny-self-hosted-runners
-          mkdir -p "$RUNNER_TEMP/public-feed"
-          published="$RUNNER_TEMP/public-feed/Rmut.$PACKAGE_VERSION.nupkg"
-          curl --fail --silent --show-error --location --retry 120 --retry-all-errors \
-            --retry-delay 10 --retry-max-time 1200 --max-time 30 \
-            "https://api.nuget.org/v3-flatcontainer/rmut/$PACKAGE_VERSION/rmut.$PACKAGE_VERSION.nupkg" \
-            --output "$published"
-          dotnet nuget verify "$published" --all
-          python3 scripts/compare-nuget.py "$original" "$published"
-          bash scripts/smoke-package.sh "$RUNNER_TEMP/public-feed" "$PACKAGE_VERSION"
+          test -n "$NUGET_API_KEY"
+          dotnet package stage push "packages/Rmut.$PACKAGE_VERSION.nupkg" \
+            --source https://api.nuget.org/v3/index.json --no-symbols
+          {
+            echo "### Rmut $PACKAGE_VERSION is staged, not published"
+            echo "1. Review and promote it on NuGet.org. It expires there if nobody does."
+            echo "2. Then run \`gh workflow run verify-published.yml --ref main -f version=$PACKAGE_VERSION\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Explain what to do when staging failed
+        if: failure()
+        run: >-
+          echo "NuGet.org may have accepted the package before the error. Look at the staged packages there
+          first. Run this job again only if the version is missing." >> "$GITHUB_STEP_SUMMARY"

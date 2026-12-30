@@ -362,13 +362,14 @@ The `Performance` workflow fails when a change makes Rmut slower or heavier than
 
 ## Publish a release
 
-The GitHub Actions workflow publishes package `Rmut` to the NuGet.org V3 feed. A tag of the form `vMAJOR.MINOR.PATCH` sets the NuGet version by dropping the leading `v`. For example, `v0.1.0` publishes `Rmut` version `0.1.0`. The publish job uses the package that passed the build, tests, and installed-tool
-smoke check. GitHub Actions attests the original package before publishing. After
-NuGet.org indexes the release, CI verifies the attestation and NuGet signature,
-checks that every package file matches the attested payload, and smoke-tests the
-download from the public feed.
+A tag of the form `vMAJOR.MINOR.PATCH` starts a release. The NuGet version is the tag without the leading `v`, so `v0.1.0` becomes `Rmut` version `0.1.0`.
 
-Before cutting the first tag, configure a NuGet.org account authorized to publish `Rmut`. In NuGet.org, add a GitHub Actions trusted publishing policy for repository `RuiCostafrg/rmut`, workflow file `ci.yml`, and environment `nuget`. Select the user or organization that will own the package. Scope the policy to `Rmut` and allow publishing a new package for the first release and new versions for subsequent releases. Create the `nuget` environment in GitHub and set its `NUGET_USER` secret to the account's NuGet.org profile name. The workflow exchanges its GitHub OIDC token for a short-lived NuGet API key. [NuGet trusted publishing setup](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing)
+1. **Push the tag** on a commit whose checks on `main` are green. GitHub Actions runs every check again, packs and installs the tool, and attests the package.
+2. **Approve the `nuget` environment** in GitHub. The workflow then stages the package on NuGet.org, where it stays private.
+3. **Promote the package on NuGet.org.** Only the owner can do this. A staged package that nobody promotes expires.
+4. **Check the public package** with `gh workflow run verify-published.yml --ref main -f version=0.1.0`. It verifies the attestation and the NuGet signature, compares every file with the attested package, and tests the installed tool.
+
+The workflow signs in with [trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing), so no lasting API key exists. The policy on NuGet.org names repository `RuiCostafrg/rmut`, workflow file `ci.yml`, environment `nuget` and package `Rmut`. Its only scope is "Stage packages", so even a compromised workflow cannot publish. The `NUGET_USER` secret of the `nuget` environment holds the owner's NuGet.org profile name.
 
 Created in [T3 Code](https://t3.codes).
 
