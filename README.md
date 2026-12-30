@@ -459,3 +459,7 @@ Leave out `GITHUB_SHA` if the build writes it into an assembly, and any other na
 
 GitHub can add variables, a new runner image changes `ImageVersion`, and other branches and events change more. Rmut then
 tests every file, and the log says that the environment changed.
+
+## License
+
+Rmut is available under the [MIT License](LICENSE).

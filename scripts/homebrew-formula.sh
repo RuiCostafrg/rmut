@@ -15,6 +15,7 @@ class Rmut < Formula
   url "https://github.com/RuiCostafrg/rmut/releases/download/v$2/Rmut.$2.nupkg"
   version "$2"
   sha256 "$sha256"
+  license "MIT"
 
   depends_on "dotnet@10" => :test
 

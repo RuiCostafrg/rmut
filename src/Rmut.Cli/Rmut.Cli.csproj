@@ -12,6 +12,7 @@
     <Description>Mutation testing for C# projects. Rmut changes one operator at a time and reports which changes your tests do not notice.</Description>
     <PackageProjectUrl>https://github.com/RuiCostafrg/rmut</PackageProjectUrl>
     <RepositoryUrl>https://github.com/RuiCostafrg/rmut</RepositoryUrl>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <PackageTags>mutation-testing;testing;xunit;dotnet-tool</PackageTags>
     <NativeManifest>$(MSBuildProjectDirectory)/../Rmut.Native/Cargo.toml</NativeManifest>
