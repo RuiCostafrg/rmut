@@ -507,8 +507,8 @@ public sealed partial class MutationRunnerTests
     private sealed partial class Fixture
     {
         public Task<RunReport> RunInMemoryAsync(Action<string> log, bool warm = false, bool copies = false, TimeSpan? timeout = null,
-            bool extraThread = false) =>
-            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, ExtraTestThread = extraThread },
+            bool extraThread = false, bool coverage = false) =>
+            NativeRunner.RunAsync(options with { BuildMutantsInMemory = true, WarmTestHost = warm || copies, MethodCopies = copies, Coverage = coverage, ExtraTestThread = extraThread },
                 timeout ?? TimeSpan.FromMinutes(2), log, default);
 
         public void WriteBytes(string relative, byte[] content) => File.WriteAllBytes(Path.Combine(root.FullName, relative), content);

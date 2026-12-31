@@ -18,6 +18,7 @@ enum Outcome {
     BuildFailed,
     TimedOut,
     RunnerError,
+    NoCoverage,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -401,7 +402,10 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             if sources.stryker_discovery
                 && matches!(
                     result.outcome,
-                    Outcome::Killed | Outcome::Survived | Outcome::TimedOut
+                    Outcome::Killed
+                        | Outcome::Survived
+                        | Outcome::TimedOut
+                        | Outcome::NoCoverage
                 )
             {
                 tested.push((range, mutant.id.clone()));
@@ -443,9 +447,19 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
         .iter()
         .filter(|mutant| matches!(mutant.result.outcome, Outcome::Survived))
         .count();
+    let uncovered = report
+        .mutants
+        .iter()
+        .filter(|mutant| matches!(mutant.result.outcome, Outcome::NoCoverage))
+        .count();
+    let uncovered = if uncovered == 0 {
+        String::new()
+    } else {
+        format!(" Reached by no test: {uncovered}.")
+    };
     host.send(Request::Log {
         text: format!(
-            "Mutants: {}. Killed: {killed}. Survived: {survived}.",
+            "Mutants: {}. Killed: {killed}. Survived: {survived}.{uncovered}",
             report.mutants.len()
         ),
     })?;

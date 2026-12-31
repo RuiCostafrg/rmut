@@ -12,7 +12,8 @@ namespace Rmut.Compiler;
 /// copy that an environment variable selects. A constructor holds its mutated bodies itself. Only the kinds of members
 /// listed here get a copy, because only those are tested against normal builds.
 /// </summary>
-internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string, SyntaxTree> trees, string selector)
+internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string, SyntaxTree> trees, string selector,
+    bool coverage = false)
 {
     private const string Mark = "rmut-mutant";
     private const string MemberMark = "rmut-member";
@@ -32,7 +33,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         SyntaxKind.NewKeyword, SyntaxKind.ReadOnlyKeyword
     ];
 
-    private sealed record Mutant(string Id, int Number, string Path, int Member, BlockSyntax Body);
+    private sealed record Mutant(string Id, int Number, string Path, int Member, BlockSyntax Body, StatementSyntax? Place);
 
     private readonly Dictionary<int, Mutant> mutants = [];
     private readonly Dictionary<string, MemberDeclarationSyntax[]> members = new(StringComparer.Ordinal);
@@ -76,9 +77,46 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         var number = mutants.Count + Refused.Count + 1;
         // Capture the line while the method still belongs to the changed tree. The new block
         // has no parent, so keeping it does not keep the entire file alive for each mutant.
-        mutants.Add(number, new Mutant(id, number, path, at, Body(now)));
+        mutants.Add(number, new Mutant(id, number, path, at, Body(now), PlaceOf(old, now, span, longer)));
         return null;
     }
+
+    /// <summary>
+    /// The smallest statement of the original method that must run before the change can matter, or null for the whole
+    /// method. Code outside this statement is the same in the mutant.
+    /// </summary>
+    private static StatementSyntax? PlaceOf(BaseMethodDeclarationSyntax old, BaseMethodDeclarationSyntax now,
+        Microsoft.CodeAnalysis.Text.TextSpan span, int longer)
+    {
+        var place = old.Body?.DescendantNodesAndSelf().OfType<StatementSyntax>().LastOrDefault(statement => statement.Span.Contains(span));
+        for (; place is not null && place != old.Body; place = place.Parent!.FirstAncestorOrSelf<StatementSyntax>())
+        {
+            // The control flow does not pass through a declaration of a function or a constant when the code after it runs.
+            // A label before a declaration would need the declaration to stay where it is.
+            if (place is LocalFunctionStatementSyntax or LocalDeclarationStatementSyntax { IsConst: true } or LabeledStatementSyntax ||
+                (place is LocalDeclarationStatementSyntax && place.Parent is LabeledStatementSyntax))
+                continue;
+            if (IsSameAround(place))
+                return place;
+        }
+        return null;
+
+        // The parser must have read the changed text as the same kind of statements around the same place.
+        bool IsSameAround(StatementSyntax statement)
+        {
+            var moved = Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(statement.Span.Start, statement.Span.End + longer);
+            var after = now.Body?.DescendantNodesAndSelf(node => node.Span.Contains(moved)).OfType<StatementSyntax>()
+                .FirstOrDefault(other => other.Span == moved && Depth(other) == Depth(statement));
+            return after is not null && statement.Ancestors().TakeWhile(node => node != old).Select(Shape)
+                .SequenceEqual(after.Ancestors().TakeWhile(node => node != now).Select(Shape));
+        }
+
+        static int Depth(SyntaxNode node) => node.Ancestors().Count();
+        static (int, int) Shape(SyntaxNode node) => (node.RawKind, node.ChildNodesAndTokens().Count);
+    }
+
+    /// <summary>The number of the place whose code has to run before the mutant can matter, for each mutant with a copy.</summary>
+    public Dictionary<string, int> Places { get; } = new(StringComparer.Ordinal);
 
     private static MemberDeclarationSyntax[] Members(SyntaxTree tree) =>
         [.. tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>()];
@@ -159,13 +197,21 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
     public CSharpCompilation Build()
     {
         var result = original;
+        // Mutants in one statement share their place. A method as a whole is a place too.
+        Places.Clear();
+        var places = mutants.Values.Where(_ => coverage).GroupBy(mutant => (mutant.Path, mutant.Member, mutant.Place)).ToArray();
+        for (var place = 0; place < places.Length; place++)
+        {
+            foreach (var mutant in places[place])
+                Places.Add(mutant.Id, place);
+        }
         foreach (var file in mutants.Values.GroupBy(mutant => mutant.Path))
         {
             var tree = trees[file.Key];
             var all = members[file.Key];
             var changed = file.GroupBy(mutant => mutant.Member).ToDictionary(member => all[member.Key], member => member.ToArray());
             var types = changed.Keys.Select(member => (TypeDeclarationSyntax)member.Parent!).Distinct();
-            var root = tree.GetRoot().ReplaceNodes(types, (before, now) => Expand(before, now, changed));
+            var root = tree.GetRoot().ReplaceNodes(types, (before, now) => Expand(before, now, changed, Places));
             result = result.ReplaceSyntaxTree(tree, CSharpSyntaxTree.Create((CSharpSyntaxNode)root, (CSharpParseOptions)tree.Options,
                 tree.FilePath, tree.Encoding ?? Encoding.UTF8));
         }
@@ -176,18 +222,54 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             {
                 public static readonly int Active =
                     global::System.Environment.GetEnvironmentVariable("{{selector}}") switch { {{cases}}_ => 0 };
+
+                {{(coverage ? Recording(places.Length) : "")}}
             }
             """, (CSharpParseOptions)original.SyntaxTrees[0].Options, $"{Switch}.cs", Encoding.UTF8));
     }
 
+    /// <summary>The part of the class that writes the numbers of the places that a run reaches.</summary>
+    private string Recording(int places) => $$"""
+        // Each process and each load context writes a file of its own.
+        private static readonly string Hits =
+            global::System.Environment.GetEnvironmentVariable("{{selector}}{{CopiesRequest.HitsSuffix}}") is { } directory
+                ? global::System.IO.Path.Combine(directory, global::System.Guid.NewGuid().ToString("N")) : "";
+        private static readonly bool[] Seen = new bool[Hits.Length == 0 ? 0 : {{places}}];
+
+        public static void Hit(int place)
+        {
+            if (Seen.Length != 0 && !Seen[place])
+                Record(place);
+        }
+
+        private static void Record(int place)
+        {
+            lock (Seen)
+            {
+                if (Seen[place])
+                    return;
+                try
+                {
+                    global::System.IO.File.AppendAllText(Hits, place + "\n");
+                }
+                catch (global::System.Exception)
+                {
+                    // Without the record, a mutant that a test reaches would count as one that no test reaches.
+                    global::System.Environment.FailFast("Rmut could not record which code the tests reach.");
+                }
+                Seen[place] = true;
+            }
+        }
+        """;
+
     private static TypeDeclarationSyntax Expand(TypeDeclarationSyntax before, TypeDeclarationSyntax now,
-        Dictionary<MemberDeclarationSyntax, Mutant[]> changed)
+        Dictionary<MemberDeclarationSyntax, Mutant[]> changed, Dictionary<string, int> places)
     {
         var expanded = new List<MemberDeclarationSyntax>();
         var moved = false;
         foreach (var (old, member) in before.Members.Zip(now.Members))
         {
-            var copies = changed.TryGetValue(old, out var versions) ? Expand((BaseMethodDeclarationSyntax)old, versions).ToArray() : [member];
+            var copies = changed.TryGetValue(old, out var versions) ? Expand((BaseMethodDeclarationSyntax)old, versions, places).ToArray() : [member];
             expanded.Add(moved ? copies[0].WithLeadingTrivia(AtLine(old.GetFirstToken(), copies[0].GetLeadingTrivia())) : copies[0]);
             expanded.AddRange(copies.Skip(1));
             moved = versions is not null;
@@ -207,12 +289,15 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         return ParseLeadingTrivia($"\n#line {line}\n").AddRange(trivia);
     }
 
-    private static IEnumerable<MemberDeclarationSyntax> Expand(BaseMethodDeclarationSyntax method, Mutant[] versions)
+    private static IEnumerable<MemberDeclarationSyntax> Expand(BaseMethodDeclarationSyntax method, Mutant[] versions,
+        Dictionary<string, int> places)
     {
+        var original = Body(method, [.. versions.Where(version => places.ContainsKey(version.Id))
+            .Select(version => (version.Place, places[version.Id])).Distinct()]);
         var member = new SyntaxAnnotation(MemberMark, $"{versions[0].Number}");
         if (method is ConstructorDeclarationSyntax constructor)
         {
-            StatementSyntax body = Body(constructor);
+            StatementSyntax body = original;
             foreach (var version in versions)
             {
                 body = IfStatement(ParseExpression($"global::{Switch}.Active == {version.Number}"),
@@ -225,8 +310,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
 
         var cases = string.Join(" ", versions.Select(version => $"case {version.Number}: {Call(method, version.Number)}"));
         var dispatch = ParseStatement($"switch (global::{Switch}.Active) {{ {cases} }} ");
-        var dispatched = Body(method);
-        dispatched = dispatched.WithStatements(dispatched.Statements.Insert(0, dispatch));
+        var dispatched = original.WithStatements(original.Statements.Insert(0, dispatch));
         BaseMethodDeclarationSyntax made = method switch
         {
             MethodDeclarationSyntax ordinary => ordinary.WithExpressionBody(null).WithSemicolonToken(default).WithBody(dispatched),
@@ -283,10 +367,57 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         return ReturnsNothing(method) ? $"{call} return;" : $"return {call}";
     }
 
-    private static BlockSyntax Body(BaseMethodDeclarationSyntax method)
+    /// <param name="places">The statements whose start is recorded, with their numbers. Null stands for the whole body.</param>
+    private static BlockSyntax Body(BaseMethodDeclarationSyntax method, params (StatementSyntax? Statement, int Number)[] places)
+    {
+        var body = Body(method, method.Body is null ? null : Record(method.Body, places));
+        foreach (var place in places.Where(place => place.Statement is null))
+            body = body.WithStatements(body.Statements.Insert(0, Hit(place.Number)));
+        return body;
+    }
+
+    // On the line of the code around it, so that no line number changes.
+    private static StatementSyntax Hit(int number) => ParseStatement($"global::{Switch}.Hit({number}); ");
+
+    private static BlockSyntax Record(BlockSyntax body, (StatementSyntax? Statement, int Number)[] places)
+    {
+        var numbers = places.Where(place => place.Statement is not null).ToDictionary(place => place.Statement!, place => place.Number);
+        // From the inside out, because one place can hold another. ReplaceNodes hands over the changed inner nodes.
+        return numbers.Count == 0 ? body : (BlockSyntax)new Recorder(numbers).Visit(body);
+    }
+
+    private sealed class Recorder(Dictionary<StatementSyntax, int> numbers) : CSharpSyntaxRewriter
+    {
+        public override SyntaxNode? Visit(SyntaxNode? node)
+        {
+            var now = base.Visit(node);
+            if (node is not StatementSyntax statement || !numbers.TryGetValue(statement, out var number))
+                return now;
+            // A block records its own start. Any other statement gets a block, unless it is in a list, which the lists below handle.
+            return now is BlockSyntax block ? block.WithStatements(block.Statements.Insert(0, Hit(number)))
+                : statement.Parent is BlockSyntax or SwitchSectionSyntax ? now
+                : Block(Hit(number), (StatementSyntax)now!);
+        }
+
+        public override SyntaxList<TNode> VisitList<TNode>(SyntaxList<TNode> list)
+        {
+            if (list is not SyntaxList<StatementSyntax> statements)
+                return base.VisitList(list);
+            var result = new List<StatementSyntax>();
+            foreach (var statement in statements)
+            {
+                if (statement is not BlockSyntax && numbers.TryGetValue(statement, out var number))
+                    result.Add(Hit(number));
+                result.Add((StatementSyntax)Visit(statement)!);
+            }
+            return (SyntaxList<TNode>)(object)List(result);
+        }
+    }
+
+    private static BlockSyntax Body(BaseMethodDeclarationSyntax method, BlockSyntax? recorded)
     {
         if (method.Body is { } block)
-            return block.WithOpenBraceToken(block.OpenBraceToken.WithLeadingTrivia(AtLine(block.OpenBraceToken, block.OpenBraceToken.LeadingTrivia)));
+            return recorded!.WithOpenBraceToken(block.OpenBraceToken.WithLeadingTrivia(AtLine(block.OpenBraceToken, block.OpenBraceToken.LeadingTrivia)));
         var expression = method.ExpressionBody!.Expression;
         var made = Block(expression is ThrowExpressionSyntax thrown ? ThrowStatement(thrown.ThrowKeyword, thrown.Expression, Token(SyntaxKind.SemicolonToken))
             : ReturnsNothing(method) ? ExpressionStatement(expression)
