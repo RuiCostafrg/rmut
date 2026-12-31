@@ -9,7 +9,6 @@ use tree_sitter::{Node, Parser};
 
 pub struct Mutation<'a> {
     pub id: String,
-    pub probably_ignored: bool,
     pub line: usize,
     pub original: &'a str,
     pub replacement: Replacement<'a>,
@@ -19,13 +18,14 @@ pub struct Mutation<'a> {
     switch: Option<Rc<Switch>>,
 }
 
-/// What an edit puts in place of the original. The two block forms use spare values of
-/// the text, so that they do not make every mutation larger.
+/// What an edit puts in place of the original. Keep both block flags in the
+/// block variant so they do not make every mutation larger.
 pub enum Replacement<'a> {
     Text(Cow<'a, str>),
-    EmptyBlock,
-    /// The body of a method that must return a value.
-    DefaultReturn,
+    Block {
+        returns_default: bool,
+        probably_ignored: bool,
+    },
 }
 
 impl Replacement<'_> {
@@ -33,7 +33,7 @@ impl Replacement<'_> {
     pub fn text(&self) -> &str {
         match self {
             Self::Text(text) => text,
-            Self::EmptyBlock | Self::DefaultReturn => "{}",
+            Self::Block { .. } => "{}",
         }
     }
 }
@@ -51,6 +51,16 @@ impl Mutation<'_> {
         !matches!(self.replacement, Replacement::Text(_))
     }
 
+    pub fn probably_ignored(&self) -> bool {
+        matches!(
+            self.replacement,
+            Replacement::Block {
+                probably_ignored: true,
+                ..
+            }
+        )
+    }
+
     pub fn range(&self) -> Range<usize> {
         self.start..self.end
     }
@@ -59,7 +69,10 @@ impl Mutation<'_> {
         let left = &source[..self.start];
         let right = &source[self.end..];
         let replacement = match &self.replacement {
-            Replacement::DefaultReturn => "{ return default; }",
+            Replacement::Block {
+                returns_default: true,
+                ..
+            } => "{ return default; }",
             replacement => replacement.text(),
         };
         let before = separator(left, replacement);
@@ -727,7 +740,6 @@ pub fn discover<'a>(
                 previous = range.start;
                 let identity = format!("{offset}:{original}:{}:{path}", replacement.text());
                 Mutation {
-                    probably_ignored: false,
                     id: format!("{:X}", Sha256::digest(identity.as_bytes())),
                     line,
                     original,
@@ -1065,10 +1077,9 @@ fn stryker_edits<'a>(
         let returns_default = needs_default_return(node, source);
         edits.push(Edit {
             range: node.byte_range(),
-            replacement: if returns_default {
-                Replacement::DefaultReturn
-            } else {
-                Replacement::EmptyBlock
+            replacement: Replacement::Block {
+                returns_default,
+                probably_ignored: false,
             },
             switch: switched
                 .then(|| switch_block(node, source, returns_default).map(Rc::new))

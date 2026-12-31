@@ -172,10 +172,16 @@ fn mark_nested_edits(mutations: &mut [Mutation<'_>]) {
         }
         let block = mutant.range();
         let first = mutations.partition_point(|m| m.range().start < block.start);
-        mutations[i].probably_ignored = mutations[first..]
+        let nested = mutations[first..]
             .iter()
             .take_while(|m| m.range().start <= block.end)
             .any(|m| m.range().end <= block.end && m.id != mutant.id);
+        if let discovery::Replacement::Block {
+            probably_ignored, ..
+        } = &mut mutations[i].replacement
+        {
+            *probably_ignored = nested;
+        }
     }
 }
 
@@ -290,7 +296,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             .flat_map(|(file, _)| {
                 file.mutations
                     .iter()
-                    .filter(|mutant| mutant.can_switch() && !mutant.probably_ignored)
+                    .filter(|mutant| mutant.can_switch() && !mutant.probably_ignored())
             })
             .map(|mutant| mutant.id.clone())
             .collect();
@@ -321,7 +327,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                 continue;
             }
             for mutant in &file.mutations {
-                if !mutant.probably_ignored {
+                if !mutant.probably_ignored() {
                     host.send(Request::Announce {
                         id: &mutant.id,
                         index,
@@ -472,10 +478,10 @@ mod tests {
                 .unwrap()
                 .mutations;
         super::mark_nested_edits(&mut mutations);
-        assert!(mutations.iter().any(|m| m.probably_ignored));
+        assert!(mutations.iter().any(|m| m.probably_ignored()));
         assert!(mutations
             .iter()
-            .any(|m| m.removes_block() && !m.probably_ignored));
+            .any(|m| m.removes_block() && !m.probably_ignored()));
         for m in &mutations {
             let expected = m.removes_block()
                 && mutations.iter().any(|other| {
@@ -483,7 +489,7 @@ mod tests {
                         && m.range().start <= other.range().start
                         && other.range().end <= m.range().end
                 });
-            assert_eq!(m.probably_ignored, expected);
+            assert_eq!(m.probably_ignored(), expected);
         }
     }
 
