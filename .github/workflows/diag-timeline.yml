@@ -1,0 +1,48 @@
+name: SmartEnum timeline
+on:
+  push:
+    branches: [diag/coverage-timeline]
+permissions:
+  contents: read
+jobs:
+  timeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - run: |
+          set -o pipefail
+          grep -m1 'model name' /proc/cpuinfo; nproc
+          up="$RUNNER_TEMP/upstream"; git init -q "$up"
+          git -C "$up" fetch -q --depth=1 https://github.com/ardalis/SmartEnum.git 3a33e77dc2693c8064b79bff2414aa1bcda92529
+          git -C "$up" checkout -q FETCH_HEAD; git -C "$up" apply "$PWD/benchmarks/patches/smart-enum.patch"
+          dotnet tool install dotnet-stryker --version 5.1.0 --tool-path "$RUNNER_TEMP/stryker"
+          dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-benchmark -o "$RUNNER_TEMP/feed"
+          dotnet tool install Rmut --version 0.0.1-benchmark --tool-path "$RUNNER_TEMP/rmut" --add-source "$RUNNER_TEMP/feed"
+          mkdir "$RUNNER_TEMP/out"; cores=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          cat > "$RUNNER_TEMP/stamp.py" <<'P'
+          import sys, time
+          start = time.monotonic()
+          for line in sys.stdin: print(f"{time.monotonic()-start:8.2f} {line}", end="", flush=True)
+          print(f"{time.monotonic()-start:8.2f} END")
+          P
+          r() { name=$1; shift; rm -rf "$RUNNER_TEMP/w"; cp -r "$up" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"
+            taskset --cpu-list "$cores" "$RUNNER_TEMP/rmut/rmut" run --project src/SmartEnum/SmartEnum.csproj --test-project test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj \
+              --discovery stryker --mutant-build method-copies --test-host warm --json "$RUNNER_TEMP/out/$name.json" "$@" 2>&1 | python3 "$RUNNER_TEMP/stamp.py" > "$RUNNER_TEMP/out/$name.log" || true
+            tail -1 "$RUNNER_TEMP/out/$name.log"; }
+          r warmup; r normal; r no-analyzers --original-build without-analyzers
+          rm -rf "$RUNNER_TEMP/w"; cp -r "$up" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w/test/SmartEnum.UnitTests"
+          taskset --cpu-list "$cores" "$RUNNER_TEMP/stryker/dotnet-stryker" --skip-version-check -r json -c 1 2>&1 | python3 "$RUNNER_TEMP/stamp.py" > "$RUNNER_TEMP/out/stryker.log" || true
+          tail -1 "$RUNNER_TEMP/out/stryker.log"; cp StrykerOutput/*/reports/*.json "$RUNNER_TEMP/out/stryker.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: timeline
+          path: ${{ runner.temp }}/out
