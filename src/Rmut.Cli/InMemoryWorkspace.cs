@@ -70,7 +70,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             log?.Invoke("Coverage unavailable. The tests recorded nothing.");
             return;
         }
-        reached = ReadPlaces(records.Select(File.ReadAllText));
+        reached = ReadPlaces(records.Select(File.ReadAllText), [.. mutants.Select(mutant => mutant.Place).OfType<int>()]);
         if (reached is null)
         {
             log?.Invoke("Coverage unavailable. The record is damaged.");
@@ -80,7 +80,8 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     }
 
     /// <summary>The numbers in these records, or null when one of them is damaged or incomplete.</summary>
-    internal static HashSet<int>? ReadPlaces(IEnumerable<string> records)
+    /// <param name="known">Every number that the assembly can write.</param>
+    internal static HashSet<int>? ReadPlaces(IEnumerable<string> records, HashSet<int> known)
     {
         var places = new HashSet<int>();
         foreach (var record in records)
@@ -91,7 +92,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
                 return null;
             foreach (var line in lines.SkipLast(1))
             {
-                if (!int.TryParse(line, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var place))
+                if (!int.TryParse(line, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var place) || !known.Contains(place))
                     return null;
                 places.Add(place);
             }

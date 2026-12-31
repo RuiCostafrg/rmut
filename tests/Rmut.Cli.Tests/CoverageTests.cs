@@ -137,8 +137,9 @@ public sealed partial class MutationRunnerTests
     [InlineData(new[] { "1\n12" }, null)]
     [InlineData(new[] { "1\n", "1x\n" }, null)]
     [InlineData(new[] { "1\n\n" }, null)]
+    [InlineData(new[] { "1\n999\n" }, null)]
     public void ADamagedRecordIsNoRecord(string[] records, int[]? places) =>
-        Assert.Equal(places, InMemoryWorkspace.ReadPlaces(records)?.Order().ToArray());
+        Assert.Equal(places, InMemoryWorkspace.ReadPlaces(records, [1, 3, 12])?.Order().ToArray());
 
     [Fact]
     public async Task WithoutARecordEveryMutantIsTested()
