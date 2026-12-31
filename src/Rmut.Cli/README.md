@@ -23,4 +23,11 @@ These are median times with one worker and with Rmut's fast options, which are n
 
 New in version 0.2.0: `--coverage all` skips the mutants that no test reaches. With it, Rmut took 0.81 times as long as Stryker.NET's defaults on the whole SmartEnum project, and 0.86 times in the slowest of 15 pairs of runs.
 
+```sh
+rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp.Tests.csproj \
+  --discovery stryker --mutant-build method-copies --test-host warm --coverage all
+```
+
+`--coverage all` needs `--mutant-build method-copies` and `--test-host warm`.
+
 [Read how we measured, how to turn on the fast options, and all other options](https://github.com/RuiCostafrg/rmut#readme).
