@@ -40,7 +40,7 @@ public sealed class StoppedRunTests
     {
         await using var host = CreateHost();
 
-        var result = await RunAsync(host, "crash", stop: true);
+        var result = await RunAsync(host, "crash", stop: true, ["Crashes.Works"]);
 
         Assert.Equal(WarmOutcome.Crashed, result.Outcome);
         Assert.Contains("OperationCanceledException", result.Detail);
@@ -65,7 +65,7 @@ public sealed class StoppedRunTests
     }
 
     private static void AssertClean(WarmResult result) =>
-        Assert.True(result is { Outcome: WarmOutcome.Passed, Passed: 14 }, result.ToString());
+        Assert.True(result is { Outcome: WarmOutcome.Passed, Passed: 15 }, result.ToString());
 
     private static Task<WarmResult> RunAsync(WarmTestHost host, string mutant, bool stop, string[]? tests = null) =>
         host.RunAsync(new Dictionary<string, string> { ["RMUT"] = mutant }, new WarmRun(tests, stop));

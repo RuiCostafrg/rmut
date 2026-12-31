@@ -74,6 +74,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly Action<string>? log;
     private Workspace? replaySnapshot;
     private readonly bool useWarmHost;
+    private readonly bool coverage;
     private readonly int killsPerControl;
     private int executedTests;
     private WarmExecution? warm;
@@ -145,6 +146,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (options.ProjectArtifacts is not null)
             execution += ":seeded-project-artifacts";
         buildMutantsInMemory = options.BuildMutantsInMemory;
+        coverage = options.Coverage;
         copySelector = options.MethodCopies ? $"RMUT_MUTANT_{Guid.NewGuid():N}" : null;
         cache = OutcomeCache.Open(options.OutcomeCache, root, project, testProject, execution);
         if (options.RunRecord is { } record)
@@ -984,7 +986,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
                 productionOutput ?? "", productionReference, timeout, cancellation, reuseFailures);
         log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
             $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
-        return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector);
+        return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector, coverage);
     }
 
     private async Task StopInMemoryAsync(Exception reason)
@@ -1019,6 +1021,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     await StartWarmWithCopiesAsync(projectBuildSnapshot!, mutants, source, cancellation);
                 if (await mutants.HasCopyAsync(id, cancellation) && warm is not null)
                 {
+                    mutants.ReadCoverage();
+                    if (mutants.IsUncovered(id))
+                    {
+                        log?.Invoke($"No test reaches {id}.");
+                        return new RunResult(Outcome.NoCoverage);
+                    }
                     if (await warm.EvaluateAsync(id, cancellation) is { } copied)
                     {
                         log?.Invoke($"Method copy {id}");
