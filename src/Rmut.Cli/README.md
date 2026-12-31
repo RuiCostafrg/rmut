@@ -19,6 +19,6 @@ Rmut works with xUnit, NUnit and MSTest projects and needs the .NET 10 SDK. It r
 | FluentValidation | One file, 19 mutants | 59.1 s | **25.1 s** | **2.4×** |
 | Noda Time | One file, 5 mutants | 27.7 s | **12.2 s** | **2.3×** |
 
-These are median times with one worker and with Rmut's fast options, which are not its defaults. In the SmartEnum row, both tools ran every test for every mutant. By default, Stryker.NET runs only the tests that cover a mutant, and then it finished that project in about 59 s, faster than Rmut.
+These are median times with one worker and with Rmut's fast options, which are not its defaults. In the FluentValidation and Noda Time rows, Rmut also skipped the code analyzers, which Stryker.NET runs. In the SmartEnum row, both tools ran every test for every mutant. By default, Stryker.NET runs only the tests that cover a mutant, and then it finished that project in about 59 s, faster than Rmut.
 
 [Read how we measured, how to turn on the fast options, and all other options](https://github.com/RuiCostafrg/rmut#readme).
