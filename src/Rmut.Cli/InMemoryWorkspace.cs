@@ -10,15 +10,18 @@ namespace Rmut.Cli;
 /// <param name="original">A copy of the finished original build.</param>
 /// <param name="workspace">Holds the same files as <paramref name="original"/>.</param>
 /// <param name="selector">The environment variable that selects a method copy, or null to compile every mutant on its own.</param>
+/// <param name="coverage">Whether to find the mutants whose code no test reaches.</param>
 /// <param name="room">Compiled mutants may take about this many bytes on disk. More of them are compiled later.</param>
 internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original, Workspace workspace, Action<string>? log,
-    string? selector = null, long room = 256L << 20) : IDisposable
+    string? selector = null, bool coverage = false, long room = 256L << 20) : IDisposable
 {
     private sealed record Mutant(string Id, string Source)
     {
         public Reply? Reply { get; set; }
         /// <summary>Whether the assembly with the method copies holds this mutant.</summary>
         public bool HasCopy { get; set; }
+        /// <summary>The place in the original code that has to run before this mutant can matter.</summary>
+        public int? Place { get; set; }
     }
 
     // The files that any mutant has replaced so far, relative to the workspace.
@@ -30,6 +33,9 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     private bool useCopies;
     private bool testsRan;
     private string? current;
+    // The places that the original code reached while it ran the whole suite. Null until that is known for certain.
+    private HashSet<int>? reached;
+    private bool coverageRead;
     private bool disposed;
 
     /// <summary>Adds a mutant. Those that are added before the first test are compiled together.</summary>
@@ -48,6 +54,55 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             await CompileAsync(positions[id], cancellation);
         return useCopies && mutants[positions[id]].HasCopy;
     }
+
+    /// <summary>
+    /// Reads what the original code recorded during the full suite. The caller must know that this run passed. Without a
+    /// record, every mutant is tested.
+    /// </summary>
+    public void ReadCoverage()
+    {
+        if (!coverage || !useCopies || coverageRead)
+            return;
+        coverageRead = true;
+        var records = Directory.Exists(Hits) ? Directory.GetFiles(Hits) : [];
+        if (records.Length == 0)
+        {
+            log?.Invoke("Coverage unavailable. The tests recorded nothing.");
+            return;
+        }
+        reached = ReadPlaces(records.Select(File.ReadAllText), [.. mutants.Select(mutant => mutant.Place).OfType<int>()]);
+        if (reached is null)
+        {
+            log?.Invoke("Coverage unavailable. The record is damaged.");
+            return;
+        }
+        log?.Invoke($"Coverage ready. No test reaches {mutants.Count(mutant => IsUncovered(mutant.Id))} of {mutants.Count} mutants.");
+    }
+
+    /// <summary>The numbers in these records, or null when one of them is damaged or incomplete.</summary>
+    /// <param name="known">Every number that the assembly can write.</param>
+    internal static HashSet<int>? ReadPlaces(IEnumerable<string> records, HashSet<int> known)
+    {
+        var places = new HashSet<int>();
+        foreach (var record in records)
+        {
+            // The end of the last line shows that its number is complete.
+            var lines = record.Split('\n');
+            if (lines[^1].Length != 0)
+                return null;
+            foreach (var line in lines.SkipLast(1))
+            {
+                if (!int.TryParse(line, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var place) || !known.Contains(place))
+                    return null;
+                places.Add(place);
+            }
+        }
+        return places;
+    }
+
+    /// <summary>True only when the whole suite never reached the code that this mutant changes.</summary>
+    public bool IsUncovered(string id) => useCopies && reached is not null &&
+        mutants[positions[id]] is { HasCopy: true, Place: { } place } && !reached.Contains(place);
 
     /// <summary>Compiles this mutant on its own from now on.</summary>
     public void DropCopy(string id) => mutants[positions[id]].HasCopy = false;
@@ -133,7 +188,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         var started = Stopwatch.GetTimestamp();
         Directory.CreateDirectory(Path.GetDirectoryName(CopiesAssembly)!);
         var reply = await build.CompileCopiesAsync([.. mutants.Select(mutant => new MutantSource(mutant.Id, mutant.Source, Content(mutant.Id)))],
-            variable, CopiesAssembly, CopiesSymbols, cancellation);
+            variable, CopiesAssembly, CopiesSymbols, coverage, cancellation);
         useCopies = reply.Refusal is null;
         if (!useCopies)
         {
@@ -143,6 +198,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         foreach (var mutant in mutants)
         {
             mutant.HasCopy = !reply.Refused.TryGetValue(mutant.Id, out var reason);
+            mutant.Place = reply.Places?.TryGetValue(mutant.Id, out var place) == true ? place : null;
             if (reason is not null)
                 log?.Invoke($"No method copy for {mutant.Id}. {reason}");
         }
@@ -172,7 +228,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     public async Task<WarmMutant?> SelectAsync(string? id, CancellationToken cancellation)
     {
         if (useCopies && !disposed && (id is null || mutants[positions[id]].HasCopy))
-            return new WarmMutant(id is null ? [] : new() { [selector!] = id }, replaced.ToDictionary(file => file,
+            return new WarmMutant(id is not null ? new() { [selector!] = id } : coverage && !coverageRead ? Recording() : [], replaced.ToDictionary(file => file,
                 file => build.OutputFor(file, CopiesAssembly, CopiesSymbols) ?? Path.Combine(original.Root, file)));
         if (id is not null && (id != current || testsRan))
         {
@@ -190,6 +246,13 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         return new WarmMutant([], replaced.ToDictionary(file => file, file => Path.Combine(root, file)));
     }
 
+    private Dictionary<string, string> Recording()
+    {
+        Directory.CreateDirectory(Hits);
+        return new() { [selector + CopiesRequest.HitsSuffix] = Hits };
+    }
+
+    private string Hits => Path.Combine(files.FullName, "hits");
     private string Content(string id) => Path.Combine(files.FullName, id + ".cs");
     private string Assembly(string id) => Path.Combine(files.FullName, id + ".dll");
     private string Symbols(string id) => Path.Combine(files.FullName, id + ".pdb");

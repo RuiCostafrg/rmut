@@ -15,17 +15,29 @@ public sealed record MutantSource(string Id, string Source, string Content);
 
 /// <summary>
 /// Compiles the project once with a copy of each mutated method. The environment variable <paramref name="Selector"/>
-/// selects the mutant with that ID, and the original code runs without it.
+/// selects the mutant with that ID, and the original code runs without it. With <paramref name="Coverage"/>, the original
+/// code can also record which places it reaches.
 /// </summary>
-public sealed record CopiesRequest(MutantSource[] Mutants, string Selector, string Assembly, string Symbols)
+public sealed record CopiesRequest(MutantSource[] Mutants, string Selector, string Assembly, string Symbols,
+    bool Coverage = false)
 {
     /// <summary>Stands before the request on its line.</summary>
     public const string Prefix = "copies ";
+
+    /// <summary>
+    /// Ends the name of a second environment variable, which starts with the selector. It names a directory, and each process
+    /// writes the numbers of the places there that it reaches.
+    /// </summary>
+    public const string HitsSuffix = "_HITS";
 }
 
 /// <param name="Refusal">Why no assembly was written.</param>
 /// <param name="Refused">The mutants without a copy, with the reason. All others have one.</param>
-public sealed record CopiesReply(string? Refusal, Dictionary<string, string> Refused);
+/// <param name="Places">
+/// The number of a place in the original code for each mutant with a copy. A run that never reaches the place gives the same
+/// result with the mutant.
+/// </param>
+public sealed record CopiesReply(string? Refusal, Dictionary<string, string> Refused, Dictionary<string, int>? Places = null);
 
 public enum CompileStatus
 {

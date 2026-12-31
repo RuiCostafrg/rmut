@@ -201,7 +201,7 @@ internal sealed class ProjectCompiler
             return None(noCopies);
         try
         {
-            var copies = new MethodCopies(original, trees, request.Selector);
+            var copies = new MethodCopies(original, trees, request.Selector, request.Coverage);
             foreach (var mutant in request.Mutants)
             {
                 if (arguments.AdditionalFiles.Any(file => file.Path == mutant.Source))
@@ -235,7 +235,7 @@ internal sealed class ProjectCompiler
                     return None("The copies change which libraries the assembly uses.");
                 File.WriteAllBytes(request.Assembly, files.Assembly);
                 File.WriteAllBytes(request.Symbols, files.Symbols);
-                return new CopiesReply(null, copies.Refused);
+                return new CopiesReply(null, copies.Refused, copies.Places);
             }
             return None(copies.Count == 0 ? "No mutant can have a copy." : "The copies do not compile together.");
         }

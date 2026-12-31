@@ -78,6 +78,8 @@ public sealed class RunOptionsTests
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, StrykerDiscovery: true, TestFramework: "net10.0", BuildMutantsInMemory: true), options);
         Assert.True(RunOptions.TryParse($"{Required} --mutant-build method-copies --test-host warm".Split(' '), out options));
         Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, WarmTestHost: true, BuildMutantsInMemory: true, MethodCopies: true), options);
+        Assert.True(RunOptions.TryParse($"{Required} --mutant-build method-copies --test-host warm --coverage all".Split(' '), out options));
+        Assert.Equal(new RunOptions("a.csproj", "b.csproj", null, WarmTestHost: true, BuildMutantsInMemory: true, MethodCopies: true, Coverage: true), options);
         // The older name of the option keeps working.
         foreach (var name in new[] { "--test-host", "--switched-test-host" })
         {
@@ -146,6 +148,8 @@ public sealed class RunOptionsTests
     [InlineData(Reuse + " --original-build normal --switched-original-build normal")]
     [InlineData(Required + " --mutant-build other")]
     [InlineData(Required + " --mutant-build method-copies")]
+    [InlineData(Required + " --mutant-build in-memory --test-host warm --coverage all")]
+    [InlineData(Required + " --mutant-build method-copies --test-host warm --coverage other")]
     [InlineData(Reuse + " --mutant-build method-copies --test-host warm")]
     [InlineData(Required + " --test-host warm")]
     [InlineData(Required + " --mutant-build in-memory --test-host other")]

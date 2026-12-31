@@ -158,7 +158,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
 
     /// <summary>Compiles one assembly with a copy of each method that a mutant changes.</summary>
     public async Task<CopiesReply> CompileCopiesAsync(IReadOnlyList<MutantSource> mutants, string selector, string newAssembly,
-        string newSymbols, CancellationToken cancellation)
+        string newSymbols, bool coverage, CancellationToken cancellation)
     {
         var refused = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var mutant in mutants)
@@ -166,7 +166,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             if (CheckSource(mutant.Source) is { } refusal)
                 refused.Add(mutant.Id, refusal);
         }
-        var request = new CopiesRequest([.. mutants.Where(mutant => !refused.ContainsKey(mutant.Id))], selector, newAssembly, newSymbols);
+        var request = new CopiesRequest([.. mutants.Where(mutant => !refused.ContainsKey(mutant.Id))], selector, newAssembly, newSymbols, coverage);
         var reply = await AskAsync<CopiesReply>(process ?? throw new IOException("The compiler process does not run."),
             CopiesRequest.Prefix + JsonSerializer.Serialize(request), cancellation);
         if (reply.Refusal is null)
