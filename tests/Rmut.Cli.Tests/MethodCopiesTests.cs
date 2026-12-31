@@ -290,6 +290,16 @@ public sealed partial class MutationRunnerTests
                 .Select(pair => $"{pair.First.Line}: {pair.First.Original} {pair.First.Outcome} {pair.Second.Outcome}")) + "\n" + lines);
         Assert.True(log.Any(line => line.StartsWith("Method copies ready for ", StringComparison.Ordinal)), lines);
         Assert.False(log.Any(line => line.Contains("control failed") || line.StartsWith("Starting over") || line.StartsWith("Method copies not used")), lines);
+
+        // The record of what the tests reach may only turn survivors into mutants that no test reaches.
+        var coverageLog = new List<string>();
+        var covered = await fixture.RunInMemoryAsync(coverageLog.Add, copies: true, coverage: true);
+        lines = string.Join('\n', coverageLog);
+        Assert.True(coverageLog.Any(line => line.StartsWith("Coverage ready. ", StringComparison.Ordinal)), lines);
+        Assert.True(report.Mutants.Select(Identity).SequenceEqual(covered.Mutants.Select(mutant =>
+            Identity(mutant.Outcome == Outcome.NoCoverage ? mutant with { Outcome = Outcome.Survived } : mutant))), lines);
+        Assert.Equal(coverageLog.Count(line => line.StartsWith("No test reaches ", StringComparison.Ordinal)),
+            covered.Mutants.Count(mutant => mutant.Outcome == Outcome.NoCoverage));
         return (report, log);
     }
 }

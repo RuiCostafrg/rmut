@@ -28,7 +28,7 @@ The times are medians across the machines. "Slowest pair" is Rmut's worst result
 
 **Read this before you compare:**
 
-- **On a whole project, Stryker.NET's defaults can be faster.** By default, Stryker.NET runs only the tests that cover a mutant. Rmut does not do that yet. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
+- **On a whole project, Stryker.NET's defaults can be faster.** By default, Stryker.NET runs only the tests that cover a mutant. The runs in the table are from before Rmut could skip mutants that no test reaches. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
 - **These are Rmut's fast options, not its defaults.** The next section shows them. Except in the whole-project row, Rmut also skipped the code analyzers, which Stryker.NET runs.
 - **Both tools used one worker.** The runs are from December 2026, on development builds from before version 0.1.0.
 
@@ -43,6 +43,7 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 This finds Stryker.NET's kinds of mutants, puts many of them into one build, and runs the tests in a process that stays alive. If your project cannot use a shortcut, Rmut builds those mutants normally and logs why. [Read how the tested assembly differs](#many-mutants-in-one-assembly).
 
+- **To skip mutants that no test reaches,** add [`--coverage all`](#skipping-mutants-that-no-test-reaches).
 - **After an edit,** add [`--since-last-run`](#testing-only-what-changed) and [`--last-build reuse`](#reusing-the-last-build) to test only the files you changed.
 - **For a signed project,** such as FluentValidation or Noda Time, use the [project build options](#reusing-the-project-build) instead.
 
@@ -56,7 +57,8 @@ This finds Stryker.NET's kinds of mutants, puts many of them into one build, and
 | Many mutants in one build | Yes, optional | Yes |
 | Test process that stays alive between mutants | Yes, optional | Yes |
 | Tests that killed recent mutants run first | Yes, with `--test-host warm` | Not documented |
-| Runs only the tests that cover a mutant | No | Yes |
+| Skips mutants that no test reaches | Yes, optional | Yes |
+| Runs only the tests that cover a mutant | No, a mutant survives only after the full suite | Yes |
 | Parallel workers | Up to 2, in one mode | Yes |
 | **After an edit** | | |
 | Tests only what changed | Yes, by comparing every input with the last run | Yes, with Git |
@@ -96,7 +98,7 @@ rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp
 
 Add `--json report.json` to save the baseline and individual mutant outcomes.
 
-The exit code is 0 when every mutant was killed, survived or ignored. It is 1 when the baseline or the run failed, and also
+The exit code is 0 when every mutant was killed, survived, ignored or reached by no test. It is 1 when the baseline or the run failed, and also
 when any mutant could not be built, timed out or ended with a runner error, even if the run finished. The report says
 which mutants those are. It is 2 for options that Rmut does not accept, and 130 when you cancel the run.
 
@@ -403,6 +405,30 @@ Rmut guards against these differences:
 Every limit of `in-memory` applies here too, so a project that is signed or whose build makes resources gets no
 copies. FluentValidation and Noda Time are such projects. They are signed and treat warnings as errors, so expect no
 gain there.
+
+### Skipping mutants that no test reaches
+
+`--coverage all` finds the mutants whose code no test runs, and reports them as `noCoverage` without testing them. It is
+off by default, and it needs `--mutant-build method-copies`. A test cannot detect such a mutant, so Rmut would report it as
+a survivor without this option.
+
+Before the first mutant, Rmut runs the full suite once on the original code in the warm process. It does that without the
+option too. With it, the original code also records which of the places with a mutant it reaches. That includes code
+that runs before the first test, such as static initialization, and processes that inherit the environment of the tests.
+A place is one statement, or a whole method when the statement is not certain.
+
+Rmut skips a mutant only when that run passed and never reached its place. In every other case it tests the mutant as
+before: tests that killed recent mutants run first, and **only the full suite can say that a mutant survives**. Rmut does
+not leave out tests that did not reach a mutant, because one test can leave something behind that makes another one fail.
+These mutants are always tested:
+
+- mutants without a method copy, such as those in properties and async methods
+- every mutant, when nothing was recorded, for example because a test removed the environment variables first. The log
+  says so.
+
+The record comes from one run. If your tests reach other code from run to run, such as with random input, a mutant can be
+reported as `noCoverage` although another run would reach it. With this option, the original methods also contain calls
+to `RmutSwitch.Hit`, and tests can see a second environment variable that ends with `_HITS`.
 
 Tests compare method copies with normal builds. The [proof](verification/README.md) does not cover them.
 

@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        workload: [smart-enum, smart-enum-in-memory, smart-enum-in-memory-warm, smart-enum-method-copies, fluent-validation]
+        workload: [smart-enum, smart-enum-in-memory, smart-enum-in-memory-warm, smart-enum-method-copies, smart-enum-coverage, fluent-validation]
     env:
       WORKLOAD: ${{ matrix.workload }}
       TOOL_TIMEOUT: 7200
@@ -175,6 +175,11 @@ jobs:
               copied = len(re.findall(r"^Method copy [0-9A-F]{64}$", logs, re.MULTILINE))
               print(f"rmut: {copied} mutants tested as method copies")
               assert copied, "No mutant was tested as a method copy"
+          if os.environ["WORKLOAD"] == "smart-enum-coverage":
+              skipped = {tool: sum(record["outcome"] == "noCoverage" for record in pair[tool]["mutants"])
+                         for tool in ("stryker", "rmut")}
+              print(f"no test reaches: {skipped}")
+              assert all(skipped.values()), "A tool found a test for every mutant"
           if os.environ["WORKLOAD"].startswith("smart-enum"):
               assert all(len(pair[tool].get("mutants", [])) == 396 for tool in ("stryker", "rmut")), {
                   tool: pair[tool].get("error") for tool in ("stryker", "rmut")
