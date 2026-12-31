@@ -365,7 +365,7 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             } else if let Some((_, inner)) = inner {
                 Some(RunResult {
                     outcome: Outcome::Ignored,
-                    details: Some(format!("A mutant inside this block was tested: {inner}")),
+                    details: Some(inner.clone()),
                 })
             } else if let Some(outcomes) = reused.as_mut() {
                 host.send(Request::Log {
@@ -402,13 +402,15 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             if sources.stryker_discovery
                 && matches!(
                     result.outcome,
-                    Outcome::Killed
-                        | Outcome::Survived
-                        | Outcome::TimedOut
-                        | Outcome::NoCoverage
+                    Outcome::Killed | Outcome::Survived | Outcome::TimedOut | Outcome::NoCoverage
                 )
             {
-                tested.push((range, mutant.id.clone()));
+                // The same blocks are left out with and without coverage.
+                let reason = match result.outcome {
+                    Outcome::NoCoverage => "No test reaches a mutant inside this block",
+                    _ => "A mutant inside this block was tested",
+                };
+                tested.push((range, format!("{reason}: {}", mutant.id)));
             }
             // The host reports skipped files once for all of them.
             if source.skipped.is_none() {

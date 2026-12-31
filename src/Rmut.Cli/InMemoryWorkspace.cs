@@ -70,8 +70,33 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             log?.Invoke("Coverage unavailable. The tests recorded nothing.");
             return;
         }
-        reached = [.. records.SelectMany(File.ReadLines).Select(int.Parse)];
+        reached = ReadPlaces(records.Select(File.ReadAllText));
+        if (reached is null)
+        {
+            log?.Invoke("Coverage unavailable. The record is damaged.");
+            return;
+        }
         log?.Invoke($"Coverage ready. No test reaches {mutants.Count(mutant => IsUncovered(mutant.Id))} of {mutants.Count} mutants.");
+    }
+
+    /// <summary>The numbers in these records, or null when one of them is damaged or incomplete.</summary>
+    internal static HashSet<int>? ReadPlaces(IEnumerable<string> records)
+    {
+        var places = new HashSet<int>();
+        foreach (var record in records)
+        {
+            // The end of the last line shows that its number is complete.
+            var lines = record.Split('\n');
+            if (lines[^1].Length != 0)
+                return null;
+            foreach (var line in lines.SkipLast(1))
+            {
+                if (!int.TryParse(line, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var place))
+                    return null;
+                places.Add(place);
+            }
+        }
+        return places;
     }
 
     /// <summary>True only when the whole suite never reached the code that this mutant changes.</summary>

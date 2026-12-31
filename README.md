@@ -412,8 +412,9 @@ gain there.
 off by default, and it needs `--mutant-build method-copies`. A test cannot detect such a mutant, so Rmut would report it as
 a survivor without this option.
 
-Before the first mutant, Rmut runs the full suite once on the original code in the warm process. It does that without the
-option too. With it, the original code also records which of the places with a mutant it reaches. That includes code
+When a project can use method copies, Rmut runs the full suite once on the original code in the warm process before the
+first mutant. It does that without the option too. A project that cannot use them, such as a signed one, gets no record,
+and Rmut tests every mutant. With it, the original code also records which of the places with a mutant it reaches. That includes code
 that runs before the first test, such as static initialization, and processes that inherit the environment of the tests.
 A place is one statement, or a whole method when the statement is not certain.
 

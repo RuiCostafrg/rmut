@@ -179,7 +179,8 @@ jobs:
               skipped = {tool: sum(record["outcome"] == "noCoverage" for record in pair[tool]["mutants"])
                          for tool in ("stryker", "rmut")}
               print(f"no test reaches: {skipped}")
-              assert all(skipped.values()), "A tool found a test for every mutant"
+              # The one that only Rmut reports does not compile in Stryker.NET's build.
+              assert skipped == {"stryker": 188, "rmut": 189}, skipped
           if os.environ["WORKLOAD"].startswith("smart-enum"):
               assert all(len(pair[tool].get("mutants", [])) == 396 for tool in ("stryker", "rmut")), {
                   tool: pair[tool].get("error") for tool in ("stryker", "rmut")
