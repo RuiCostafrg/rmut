@@ -20,11 +20,37 @@ public abstract class Waiting
     {
         Mutant.OthersRan.Set();
         Thread.Sleep(30);
-        // An exception of the project must still end the process, even one of the kind that stopping xUnit causes.
-        if (Mutant.Is("crash"))
-            new Thread(() => new SemaphoreSlim(0).Wait(new CancellationTokenSource(20).Token)).Start();
-        Assert.False(Mutant.Is("fail") || Mutant.Is("crash"));
+        Assert.False(Mutant.Is("fail"));
         Assert.True(Mutant.Is("late") || Environment.GetEnvironmentVariable(Late.Trace) is null);
+    }
+}
+
+/// <summary>
+/// Fails, and then throws an exception on another thread. The exception must still end the process, even though it is of
+/// the kind that stopping xUnit causes. When this class runs alone, the run cannot end first, because it waits for the
+/// fixture.
+/// </summary>
+public class Crashes(Crashes.AfterTheTest fixture) : IClassFixture<Crashes.AfterTheTest>
+{
+    [Fact]
+    public void Works()
+    {
+        Assert.NotNull(fixture);
+        Mutant.OthersRan.Set();
+        Assert.False(Mutant.Is("crash"));
+    }
+
+    public class AfterTheTest : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!Mutant.Is("crash"))
+                return;
+            // The delay gives the host time to stop the run because of the failure.
+            var thread = new Thread(() => new SemaphoreSlim(0).Wait(new CancellationTokenSource(20).Token));
+            thread.Start();
+            thread.Join();
+        }
     }
 }
 
