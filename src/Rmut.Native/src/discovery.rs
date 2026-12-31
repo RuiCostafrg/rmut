@@ -338,22 +338,26 @@ fn switch_method(method: Node<'_>, source: &str) -> Option<Switch> {
     if !matches!(returns, "int" | "bool") {
         return None;
     }
+    fn only_child(node: Node<'_>) -> Option<Node<'_>> {
+        let mut cursor = node.walk();
+        let mut children = node
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() != "comment");
+        let child = children.next()?;
+        children.next().is_none().then_some(child)
+    }
+
     let body = method.child_by_field_name("body")?;
-    let expression = match body.kind() {
-        "arrow_expression_clause" => body,
-        "block" if body.named_child_count() == 1 => {
-            let statement = body.named_child(0)?;
-            if statement.kind() != "return_statement" || statement.named_child_count() != 1 {
-                return None;
-            }
-            statement
+    let node = match body.kind() {
+        "arrow_expression_clause" => body
+            .named_children(&mut body.walk())
+            .find(|child| child.kind() == "binary_expression")?,
+        "block" => {
+            let statement = only_child(body).filter(|child| child.kind() == "return_statement")?;
+            only_child(statement).filter(|child| child.kind() == "binary_expression")?
         }
         _ => return None,
     };
-    let mut cursor = expression.walk();
-    let node = expression
-        .named_children(&mut cursor)
-        .find(|child| child.kind() == "binary_expression")?;
     if !is_single_line(node, source) {
         return None;
     }
@@ -1669,6 +1673,16 @@ mod tests {
             ("bool M(bool a, bool b) { return a && b; }", vec!["a && b"]),
             ("int M(int a) { return a + 2 * a; }", vec!["a + 2 * a"; 2]),
             ("int M(int a) { return F(a + 1); }", vec![""]),
+            (
+                "int M(int a) { // note\n return a + 1; /* end */ }",
+                vec!["a + 1"],
+            ),
+            (
+                "int M(int a) { return /* value */ a + 1 /* end */; }",
+                vec!["a + 1"],
+            ),
+            ("int M(int a) { return a /* inside */ + 1; }", vec![""]),
+            ("int M(int a) { /* note */ N(); return a + 1; }", vec![""]),
             ("int M(int a) { N(); return a + 1; }", vec![""]),
             ("int M(int a) { return a + \n1; }", vec![""]),
             ("int M(long a) { return a + 1; }", vec![""]),
