@@ -1,0 +1,46 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 432" role="img" aria-labelledby="t d">
+<title id="t">Rmut takes 35% to 44% of Stryker.NET's time</title>
+<desc id="d">SmartEnum, whole project: Stryker.NET 260.7 s, Rmut 102.5 s; SmartEnum, after an edit: Stryker.NET 27.4 s, Rmut 11.8 s; FluentValidation, one file: Stryker.NET 59.1 s, Rmut 25.1 s; FluentValidation, after an edit: Stryker.NET 61.8 s, Rmut 24.7 s; Noda Time, one file: Stryker.NET 27.7 s, Rmut 12.2 s; Noda Time, after an edit: Stryker.NET 30.4 s, Rmut 10.5 s</desc>
+<style>
+text{font-family:system-ui,-apple-system,"Segoe UI",Helvetica,Arial,sans-serif;font-size:14px;fill:#191919}
+.bg{fill:#fff}.h{font-size:20px;font-weight:600}.m{fill:#666;font-size:13px}.b{font-weight:600}.s{fill:#c4c4c4}.r{fill:#257de0}
+@media (prefers-color-scheme:dark){text{fill:#efefef}.bg{fill:#191919}.m{fill:#9c9c9c}.s{fill:#555}.r{fill:#338ced}}
+</style>
+<rect class="bg" width="800" height="432" rx="8"/>
+<text class="h" x="24" y="36">2.3 to 2.9 times as fast as Stryker.NET</text>
+<text class="m" x="24" y="58">Time for the same mutants, as a share of Stryker.NET 5.1.0. Shorter is faster.</text>
+<rect class="r" x="24" y="74" width="12" height="12" rx="2"/><text class="m" x="42" y="85">Rmut</text>
+<rect class="s" x="94" y="74" width="12" height="12" rx="2"/><text class="m" x="112" y="85">Stryker.NET</text>
+<text class="b" x="24" y="119">SmartEnum</text><text class="m" x="24" y="136">whole project</text>
+<path class="r" d="M220 106h153.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-153.3z"/>
+<path class="s" d="M220 122h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="385.3" y="118">102.5 s</text><text class="m" x="628" y="134">260.7 s</text>
+<text class="b" x="776" y="126" text-anchor="end">2.5×</text>
+<text class="b" x="24" y="165">SmartEnum</text><text class="m" x="24" y="182">after an edit</text>
+<path class="r" d="M220 152h168.3a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-168.3z"/>
+<path class="s" d="M220 168h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="400.3" y="164">11.8 s</text><text class="m" x="628" y="180">27.4 s</text>
+<text class="b" x="776" y="172" text-anchor="end">2.3×</text>
+<text class="b" x="24" y="211">FluentValidation</text><text class="m" x="24" y="228">one file</text>
+<path class="r" d="M220 198h165.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-165.9z"/>
+<path class="s" d="M220 214h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="397.9" y="210">25.1 s</text><text class="m" x="628" y="226">59.1 s</text>
+<text class="b" x="776" y="218" text-anchor="end">2.4×</text>
+<text class="b" x="24" y="257">FluentValidation</text><text class="m" x="24" y="274">after an edit</text>
+<path class="r" d="M220 244h155.9a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-155.9z"/>
+<path class="s" d="M220 260h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="387.9" y="256">24.7 s</text><text class="m" x="628" y="272">61.8 s</text>
+<text class="b" x="776" y="264" text-anchor="end">2.5×</text>
+<text class="b" x="24" y="303">Noda Time</text><text class="m" x="24" y="320">one file</text>
+<path class="r" d="M220 290h172.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-172.2z"/>
+<path class="s" d="M220 306h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="404.2" y="302">12.2 s</text><text class="m" x="628" y="318">27.7 s</text>
+<text class="b" x="776" y="310" text-anchor="end">2.3×</text>
+<text class="b" x="24" y="349">Noda Time</text><text class="m" x="24" y="366">after an edit</text>
+<path class="r" d="M220 336h134.2a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-134.2z"/>
+<path class="s" d="M220 352h396.0a4 4 0 0 1 4 4v6a4 4 0 0 1 -4 4h-396.0z"/>
+<text x="366.2" y="348">10.5 s</text><text class="m" x="628" y="364">30.4 s</text>
+<text class="b" x="776" y="356" text-anchor="end">2.9×</text>
+<text class="m" x="24" y="398">Medians across GitHub machines, one worker per tool, Rmut's speed options on. On SmartEnum, Stryker.NET</text>
+<text class="m" x="24" y="416">ran every test for each mutant. With its default test selection, it is faster on the whole project (59 s).</text>
+</svg>
