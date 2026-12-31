@@ -2,7 +2,80 @@
 
 # Rmut
 
-Rmut is a .NET tool that checks how well your tests detect changes to C# code. It runs the original tests first, then runs them with one operator changed at a time. A mutant is killed when the change causes a test to fail. It survives when the tests still pass.
+**Fast mutation testing for C#, with a Rust engine.** Code coverage tells you which lines your tests run. Rmut tells you which bugs they would miss. It changes your code in small ways, such as `>` to `>=`, and runs your tests against each change. A changed copy is called a mutant. If a test fails, the mutant is killed. If every test still passes, the mutant survives, and you have found a gap in your tests.
+
+```sh
+dotnet tool install --global Rmut
+rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp.Tests.csproj
+```
+
+## How fast is it?
+
+![Rmut finishes the same mutants 2.3 to 2.9 times as fast as Stryker.NET 5.1.0 on SmartEnum, FluentValidation and Noda Time](https://raw.githubusercontent.com/RuiCostafrg/rmut/main/assets/speed.svg)
+
+We ran Rmut and Stryker.NET 5.1.0 in turns on the same GitHub machines, against three well-known open source libraries. **In all 195 pairs of runs, Rmut was at least 2.1 times as fast, used at least 46% less CPU time and needed at least 20% less memory.**
+
+| Project | What was tested | Stryker.NET | Rmut | Faster | Slowest pair | CPU time | Peak memory |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| SmartEnum | Whole project, 299 mutants | 260.7 s | **102.5 s** | **2.5×** | 2.3× | at least 46% less | at least 20% less |
+| SmartEnum | One file after an edit, 8 mutants | 27.4 s | **11.8 s** | **2.3×** | 2.2× | at least 56% less | at least 28% less |
+| FluentValidation | One file, 19 mutants | 59.1 s | **25.1 s** | **2.4×** | 2.1× | at least 70% less | at least 40% less |
+| FluentValidation | The same file after an edit | 61.8 s | **24.7 s** | **2.5×** | 2.1× | at least 70% less | at least 38% less |
+| Noda Time | One file, 5 mutants | 27.7 s | **12.2 s** | **2.3×** | 2.2× | at least 56% less | at least 21% less |
+| Noda Time | The same file after an edit | 30.4 s | **10.5 s** | **2.9×** | 2.8× | at least 67% less | at least 29% less |
+
+The times are medians across the machines. "Slowest pair" is Rmut's worst result, and the CPU and memory columns come from the worst pair too. [Every run is linked here](https://github.com/RuiCostafrg/rmut/blob/main/PLAN.md#status-on-27-december-2026).
+
+**Read this before you compare:**
+
+- **On a whole project, Stryker.NET's defaults can be faster.** By default, Stryker.NET runs only the tests that cover a mutant. Rmut does not do that yet. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
+- **These are Rmut's fast options, not its defaults.** The next section shows them. Except in the whole-project row, Rmut also skipped the code analyzers, which Stryker.NET runs.
+- **Both tools used one worker.** The runs are from December 2026, on development builds from before version 0.1.0.
+
+## Make it fast
+
+The default mode builds and tests every mutant separately, which is simple but slow. Start with these options, which the whole-project row used:
+
+```sh
+rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp.Tests.csproj \
+  --discovery stryker --mutant-build method-copies --test-host warm
+```
+
+This finds Stryker.NET's kinds of mutants, puts many of them into one build, and runs the tests in a process that stays alive. If your project cannot use a shortcut, Rmut builds those mutants normally and logs why. [Read how the tested assembly differs](#many-mutants-in-one-assembly).
+
+- **After an edit,** add [`--since-last-run`](#testing-only-what-changed) and [`--last-build reuse`](#reusing-the-last-build) to test only the files you changed.
+- **For a signed project,** such as FluentValidation or Noda Time, use the [project build options](#reusing-the-project-build) instead.
+
+## Rmut and Stryker.NET
+
+[Stryker.NET](https://stryker-mutator.io/docs/stryker-net/introduction/) is the established tool and has more features. This table compares Rmut with version 5.1.0.
+
+| | Rmut | Stryker.NET 5.1.0 |
+| --- | --- | --- |
+| **Speed** | | |
+| Many mutants in one build | Yes, optional | Yes |
+| Test process that stays alive between mutants | Yes, optional | Yes |
+| Tests that killed recent mutants run first | Yes, with `--test-host warm` | Not documented |
+| Runs only the tests that cover a mutant | No | Yes |
+| Parallel workers | Up to 2, in one mode | Yes |
+| **After an edit** | | |
+| Tests only what changed | Yes, by comparing every input with the last run | Yes, with Git |
+| Reuses the last build and its build failures | Yes, optional | Not documented |
+| **Mutants** | | |
+| Arithmetic, comparison, logical and bitwise operators | Yes | Yes |
+| Statements, blocks, conditions, strings, assignments, initializers and LINQ | Yes, with `--discovery stryker` | Yes |
+| Regular expressions, `Math` methods and `checked` | No | Yes |
+| Choosing operators, methods or line ranges | Only one source file, with `--mutate-file` | Yes |
+| **Trust** | | |
+| Verdict rules of the engine proved for every input | [Yes, with Verus](https://github.com/RuiCostafrg/rmut/blob/main/verification/README.md) | Not documented |
+| **Projects and reports** | | |
+| Test frameworks | xUnit, NUnit and MSTest, through VSTest | The same, and Microsoft.Testing.Platform |
+| .NET Framework, or several test projects in one run | No | Yes |
+| Reports | Console and JSON | Also HTML, Markdown, dashboard and more |
+| Configuration file and score thresholds | No | Yes |
+| Homebrew package from the project | Yes | Not documented |
+
+On SmartEnum, Rmut found the same 396 mutants as Stryker.NET, and [all but 8 had the same outcome](https://github.com/RuiCostafrg/rmut/blob/main/benchmarks/STRYKER-5.1.0.md#smartenum-discovery).
 
 ## Install and run
 
@@ -15,7 +88,7 @@ brew install RuiCostafrg/tap/rmut
 
 The package has a Rust engine for Linux (x64 and arm64, with glibc 2.35 or newer), macOS (Apple silicon and Intel) and Windows (x64). Alpine Linux and Windows on Arm are not supported.
 
-From your project directory, point `rmut` at the production and xUnit test projects.
+From your project directory, point `rmut` at the production project and its test project.
 
 ```sh
 rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp.Tests.csproj
@@ -374,8 +447,6 @@ A tag of the form `vMAJOR.MINOR.PATCH` starts a release. The NuGet version is th
 
 The workflow signs in with [trusted publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing), so no lasting API key exists. The policy on NuGet.org names repository `RuiCostafrg/rmut`, workflow file `ci.yml`, environment `nuget` and package `Rmut`. Its only scope is "Stage packages", so even a compromised workflow cannot publish. The `NUGET_USER` secret of the `nuget` environment holds the owner's NuGet.org profile name.
 
-Created in [T3 Code](https://t3.codes).
-
 ### Reuse mutation outcomes
 
 For deterministic builds and tests, opt in with `--outcome-cache PATH --cache-inputs MANIFEST`.
@@ -463,3 +534,5 @@ tests every file, and the log says that the environment changed.
 ## License
 
 Rmut is available under the [MIT License](LICENSE).
+
+Created in [T3 Code](https://t3.codes).
