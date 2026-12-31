@@ -331,20 +331,33 @@ fn is_simple_condition(node: Node<'_>) -> bool {
             .all(|side| node.child_by_field_name(side).is_some_and(accepts))
 }
 
-// Switch only complete expression-bodied methods with known primitive operands.
+// Switch only complete return expressions with known primitive operands.
 fn switch_method(method: Node<'_>, source: &str) -> Option<Switch> {
     let text = |node: Node<'_>| &source[node.byte_range()];
     let returns = text(method.child_by_field_name("returns")?);
     if !matches!(returns, "int" | "bool") {
         return None;
     }
-    let arrow = method
-        .child_by_field_name("body")
-        .filter(|body| body.kind() == "arrow_expression_clause")?;
-    let mut cursor = arrow.walk();
-    let node = arrow
-        .named_children(&mut cursor)
-        .find(|child| child.kind() == "binary_expression")?;
+    fn only_child(node: Node<'_>) -> Option<Node<'_>> {
+        let mut cursor = node.walk();
+        let mut children = node
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() != "comment");
+        let child = children.next()?;
+        children.next().is_none().then_some(child)
+    }
+
+    let body = method.child_by_field_name("body")?;
+    let node = match body.kind() {
+        "arrow_expression_clause" => body
+            .named_children(&mut body.walk())
+            .find(|child| child.kind() == "binary_expression")?,
+        "block" => {
+            let statement = only_child(body).filter(|child| child.kind() == "return_statement")?;
+            only_child(statement).filter(|child| child.kind() == "binary_expression")?
+        }
+        _ => return None,
+    };
     if !is_single_line(node, source) {
         return None;
     }
@@ -1655,7 +1668,24 @@ mod tests {
             ("int M(int a, long b) => a + b;", vec![""]),
             ("long M(int a, int b) => a + b;", vec![""]),
             ("int M(int a, int b) => (a + b);", vec![""]),
-            ("int M(int a, int b) { return a + b; }", vec![""]),
+            ("int M(int a, int b) { return a + b; }", vec!["a + b"]),
+            ("bool M(int a) { return a > 0; }", vec!["a > 0"; 2]),
+            ("bool M(bool a, bool b) { return a && b; }", vec!["a && b"]),
+            ("int M(int a) { return a + 2 * a; }", vec!["a + 2 * a"; 2]),
+            ("int M(int a) { return F(a + 1); }", vec![""]),
+            (
+                "int M(int a) { // note\n return a + 1; /* end */ }",
+                vec!["a + 1"],
+            ),
+            (
+                "int M(int a) { return /* value */ a + 1 /* end */; }",
+                vec!["a + 1"],
+            ),
+            ("int M(int a) { return a /* inside */ + 1; }", vec![""]),
+            ("int M(int a) { /* note */ N(); return a + 1; }", vec![""]),
+            ("int M(int a) { N(); return a + 1; }", vec![""]),
+            ("int M(int a) { return a + \n1; }", vec![""]),
+            ("int M(long a) { return a + 1; }", vec![""]),
             ("int P => 1 + 2;", vec![""]),
             // A property after a switched method must not inherit its range.
             ("int M(int a) => a + 1; int P => 1 + 2;", vec!["a + 1", ""]),
