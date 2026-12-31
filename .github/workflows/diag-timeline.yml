@@ -37,7 +37,7 @@ jobs:
             taskset --cpu-list "$cores" "$RUNNER_TEMP/rmut/rmut" run --project src/SmartEnum/SmartEnum.csproj --test-project test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj \
               --discovery stryker --mutant-build method-copies --test-host warm --json "$RUNNER_TEMP/out/$name.json" "$@" 2>&1 | python3 "$RUNNER_TEMP/stamp.py" > "$RUNNER_TEMP/out/$name.log" || true
             tail -1 "$RUNNER_TEMP/out/$name.log"; }
-          r warmup; r normal; r no-analyzers --original-build without-analyzers
+          r warmup --coverage all; r coverage --coverage all; r no-analyzers --coverage all --original-build without-analyzers
           rm -rf "$RUNNER_TEMP/w"; cp -r "$up" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w/test/SmartEnum.UnitTests"
           taskset --cpu-list "$cores" "$RUNNER_TEMP/stryker/dotnet-stryker" --skip-version-check -r json -c 1 2>&1 | python3 "$RUNNER_TEMP/stamp.py" > "$RUNNER_TEMP/out/stryker.log" || true
           tail -1 "$RUNNER_TEMP/out/stryker.log"; cp StrykerOutput/*/reports/*.json "$RUNNER_TEMP/out/stryker.json"
