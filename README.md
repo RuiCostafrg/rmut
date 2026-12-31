@@ -6,7 +6,7 @@ Rmut is a .NET tool that checks how well your tests detect changes to C# code. I
 
 ## Install and run
 
-Install the .NET 10 SDK, then install Rmut from NuGet.org or with Homebrew, once a release is available.
+Install the .NET 10 SDK, then install Rmut from NuGet.org or with Homebrew.
 
 ```sh
 dotnet tool install --global Rmut --source https://api.nuget.org/v3/index.json
