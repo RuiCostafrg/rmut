@@ -1,0 +1,54 @@
+name: SmartEnum timeline
+on:
+  push:
+    branches: [diag/coverage-timeline]
+permissions:
+  contents: read
+jobs:
+  timeline:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.404
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/benchmark-dotnet
+      - run: |
+          set -eo pipefail
+          grep -m1 'model name' /proc/cpuinfo
+          up="$RUNNER_TEMP/upstream"; git init -q "$up"
+          git -C "$up" fetch -q --depth=1 https://github.com/ardalis/SmartEnum.git 3a33e77dc2693c8064b79bff2414aa1bcda92529
+          git -C "$up" checkout -q FETCH_HEAD; git -C "$up" apply "$PWD/benchmarks/patches/smart-enum.patch"
+          for v in main:1b4af30f repeats:bfa854d8de93cfa2f74c4b62d3b5a1b4be421750 both:854d4547fbac790d74bf4630a8150d2493c8d1f8; do name=${v%%:*}
+            git worktree add -q "$RUNNER_TEMP/src-$name" "${v#*:}"
+            (cd "$RUNNER_TEMP/src-$name"; dotnet pack src/Rmut.Cli -c Release -p:PackageVersion=0.0.1-$name -o "$RUNNER_TEMP/feed" | tail -1
+             dotnet tool install Rmut --version 0.0.1-$name --tool-path "$RUNNER_TEMP/rmut-$name" --add-source "$RUNNER_TEMP/feed")
+          done
+          mkdir "$RUNNER_TEMP/out"; cores=$(python3 -c 'import os; print(",".join(map(str, sorted(os.sched_getaffinity(0))[:2])))')
+          cat > "$RUNNER_TEMP/stamp.py" <<'P'
+          import sys, time
+          start = time.monotonic()
+          for line in sys.stdin: print(f"{time.monotonic()-start:8.2f} {line}", end="", flush=True)
+          print(f"{time.monotonic()-start:8.2f} END")
+          P
+          for run in 0 1 2 3 4; do order="main repeats both"; [ $((run % 2)) = 1 ] && order="both repeats main"
+            for name in $order; do rm -rf "$RUNNER_TEMP/w"; cp -r "$up" "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"
+              taskset --cpu-list "$cores" "$RUNNER_TEMP/rmut-$name/rmut" run --project src/SmartEnum/SmartEnum.csproj --test-project test/SmartEnum.UnitTests/SmartEnum.UnitTests.csproj \
+                --discovery stryker --mutant-build method-copies --test-host warm --coverage all --json "$RUNNER_TEMP/out/$run-$name.json" 2>&1 | python3 "$RUNNER_TEMP/stamp.py" > "$RUNNER_TEMP/out/$run-$name.log" || true
+              echo "RESULT $run $name $(tail -1 "$RUNNER_TEMP/out/$run-$name.log")"
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: timeline-${{ matrix.copy }}
+          path: ${{ runner.temp }}/out
