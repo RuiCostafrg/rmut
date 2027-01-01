@@ -1589,6 +1589,11 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 
+        return ReadTestResults(results, test, ref executedTests);
+    }
+
+    internal static RunResult ReadTestResults(string results, ProcessResult test, ref int executedTests)
+    {
         try
         {
             if (!Directory.Exists(results))
@@ -1598,8 +1603,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             var failed = 0;
             foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
             {
-                var summary = XDocument.Load(path).Root?.Elements()
-                    .SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
+                var summary = ReadSummary(path);
                 var counters = summary?.Elements().SingleOrDefault(element => element.Name.LocalName == "Counters");
                 if (counters is null || (string?)summary?.Attribute("outcome") is not ("Completed" or "Failed" or "Passed") ||
                     summary.Descendants().Any(IsInfrastructureError) ||
@@ -1625,6 +1629,37 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             return new RunResult(Outcome.RunnerError, $"Invalid test results: {ex.Message}");
         }
+    }
+
+    private static XElement? ReadSummary(string path)
+    {
+        // Match XDocument.Load's whitespace and bounded internal entity handling.
+        using var reader = XmlReader.Create(path, new XmlReaderSettings
+        {
+            IgnoreWhitespace = true,
+            DtdProcessing = DtdProcessing.Parse,
+            XmlResolver = null,
+            MaxCharactersFromEntities = 10_000_000
+        });
+        XElement? summary = null;
+        var duplicate = false;
+        // Read through EOF so a valid summary cannot hide a truncated or malformed report.
+        while (!reader.EOF)
+        {
+            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 && reader.LocalName == "ResultSummary")
+            {
+                if (summary is null)
+                {
+                    summary = (XElement)XNode.ReadFrom(reader);
+                    continue; // ReadFrom already advanced to the next node.
+                }
+                duplicate = true;
+            }
+            reader.Read();
+        }
+        if (duplicate)
+            throw new InvalidOperationException("Sequence contains more than one matching element");
+        return summary;
     }
 
     private static bool IsInfrastructureError(XElement element)
