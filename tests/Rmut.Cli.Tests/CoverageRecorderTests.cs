@@ -40,12 +40,6 @@ public sealed partial class MutationRunnerTests
         // With no coverage request even an out-of-range hit must do nothing.
         RunRecorder(assembly, hit => hit(int.MaxValue));
         using var enabled = new EnvironmentVariable(variable, directory.FullName);
-        RunRecorder(assembly, hit =>
-        {
-            hit(0);
-            Assert.Single(directory.GetFiles()).Delete();
-            GC.KeepAlive(hit);
-        });
         var partial = RunRecorder(assembly, hit =>
         {
             Parallel.For(0, 1000, i => hit(i % 2));
@@ -56,7 +50,11 @@ public sealed partial class MutationRunnerTests
                 other(2);
                 var second = Assert.Single(directory.GetFiles(), candidate => candidate.Name != file.Name);
                 Assert.Equal("2\n", File.ReadAllText(second.FullName));
+                // Another context's file alone would make this run look like valid, incomplete coverage.
+                second.Delete();
                 other(0);
+                other(2);
+                Assert.Equal("2\n0\n", File.ReadAllText(second.FullName));
                 other(1);
                 other(2);
                 Assert.Equal("2\n0\n1\n", File.ReadAllText(second.FullName));
