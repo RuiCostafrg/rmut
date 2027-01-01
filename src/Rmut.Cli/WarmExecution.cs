@@ -35,6 +35,8 @@ internal sealed class WarmExecution : IAsyncDisposable
     // A process that ends has all its kills repeated, unless a control covered them before. A control costs a full suite.
     public const int DefaultKillsPerControl = 50;
 
+    private sealed record Kill(string Id, string? Test);
+
     private readonly int expectedTests;
     private readonly int killsPerControl;
     private ILookup<string, string> testsByClass = Array.Empty<string>().ToLookup(ClassOf);
@@ -47,9 +49,9 @@ internal sealed class WarmExecution : IAsyncDisposable
     private HashSet<string> confirmed = new(StringComparer.Ordinal);
     private readonly HashSet<string> rejected = new(StringComparer.Ordinal);
     // A kill is clear when no other mutant ran in its process before. The others need a control of that process.
-    private readonly List<string> unconfirmed = [];
+    private readonly List<Kill> unconfirmed = [];
     // Their process ended before its control.
-    private readonly List<string> lost = [];
+    private readonly List<Kill> lost = [];
     private int ranSinceStart;
     private bool usable;
     private bool canRunFirst = true;
@@ -121,20 +123,7 @@ internal sealed class WarmExecution : IAsyncDisposable
 
     public async Task<RunResult?> EvaluateAsync(string id, CancellationToken cancellation)
     {
-        WarmResult? result = null;
-        bool unclear = false;
-        if (await FirstTestsAsync(cancellation) is { } first)
-        {
-            (result, unclear) = await RunAsync(id, new WarmRun([.. first], StopAtFirstFailure: true), cancellation);
-            if (result.Outcome == WarmOutcome.Failed && result.FailedTest is { } failed && first.Contains(failed))
-                log?.Invoke($"Warm first tests killed {id}.");
-            else if (result.Outcome is not (WarmOutcome.TimedOut or WarmOutcome.Crashed))
-                result = null;
-            guess = [];
-        }
-        if (result is null)
-            (result, unclear) = await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
-
+        var (result, unclear) = await RunFirstAndRestAsync(id, cancellation);
         switch (result.Outcome)
         {
             case WarmOutcome.Passed:
@@ -143,11 +132,7 @@ internal sealed class WarmExecution : IAsyncDisposable
             case WarmOutcome.Failed:
                 log?.Invoke($"Warm execution {id}");
                 RecordKill(id, result, unclear);
-                if (result.FailedTest is { } killer && !rejected.Contains(killer))
-                {
-                    killers.Remove(killer);
-                    killers.Insert(0, killer);
-                }
+                TryFirst(result.FailedTest);
                 if (unconfirmed.Count >= killsPerControl && !await ControlAsync("Warm control", cancellation))
                     throw new WarmControlFailedException();
                 return new RunResult(Outcome.TestFailed, result.Detail);
@@ -155,6 +140,31 @@ internal sealed class WarmExecution : IAsyncDisposable
                 log?.Invoke($"Warm execution refused {id}. {result.Outcome}: {result.Detail}".TrimEnd());
                 return null;
         }
+    }
+
+    /// <summary>Runs the full suite, unless one of the first tests already fails.</summary>
+    private async Task<(WarmResult Result, bool Unclear)> RunFirstAndRestAsync(string id, CancellationToken cancellation)
+    {
+        if (await FirstTestsAsync(cancellation) is { } first)
+        {
+            var (result, unclear) = await RunAsync(id, new WarmRun([.. first], StopAtFirstFailure: true), cancellation);
+            guess = [];
+            var killed = result.Outcome == WarmOutcome.Failed && result.FailedTest is { } failed && first.Contains(failed);
+            if (killed)
+                log?.Invoke($"Warm first tests killed {id}.");
+            if (killed || result.Outcome is WarmOutcome.TimedOut or WarmOutcome.Crashed)
+                return (result, unclear);
+        }
+        return await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
+    }
+
+    /// <summary>Puts a test that killed a mutant at the start of the tests to run first.</summary>
+    private void TryFirst(string? killer)
+    {
+        if (killer is null || rejected.Contains(killer))
+            return;
+        killers.Remove(killer);
+        killers.Insert(0, killer);
     }
 
     private async Task<WarmResult> SelectAndRunAsync(string? id, WarmRun run, CancellationToken cancellation) =>
@@ -181,9 +191,9 @@ internal sealed class WarmExecution : IAsyncDisposable
             return;
         // A mutant that ended its process goes first, because it may end the next one too. In a new process its kill is clear.
         if (result.Retired is null)
-            unconfirmed.Add(id);
+            unconfirmed.Add(new Kill(id, result.FailedTest));
         else
-            lost.Insert(0, id);
+            lost.Insert(0, new Kill(id, result.FailedTest));
     }
 
     private void ProcessEnded()
@@ -257,9 +267,12 @@ internal sealed class WarmExecution : IAsyncDisposable
         var repetitions = 2 * lost.Count;
         while (lost.Count > 0)
         {
-            var id = lost[0];
+            var (id, test) = lost[0];
             lost.RemoveAt(0);
-            var (result, unclear) = await RunAsync(id, new WarmRun(StopAtFirstFailure: true), cancellation);
+            // A change of the first tests costs a control of them, so change them only for a test that is not among them.
+            if (test is not null && !confirmed.Contains(test))
+                TryFirst(test);
+            var (result, unclear) = await RunFirstAndRestAsync(id, cancellation);
             if (result.Outcome != WarmOutcome.Failed || repetitions-- == 0)
             {
                 log?.Invoke($"Warm final control failed. Repeating {id} ended as {result.Outcome}.");
