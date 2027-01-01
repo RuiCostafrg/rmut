@@ -91,7 +91,7 @@ internal sealed class ProcessState(string root)
 
     private string? DescribeFileChange()
     {
-        var current = ReadFiles(root);
+        var current = ReadFiles(root, files.Count);
         var changed = current.FirstOrDefault(file => !files.TryGetValue(file.Key, out var before) || before != file.Value).Key ??
             files.Keys.FirstOrDefault(path => !current.ContainsKey(path));
         return changed is null ? null : $"The run changed {Path.GetRelativePath(root, changed)}.";
@@ -101,7 +101,7 @@ internal sealed class ProcessState(string root)
         Environment.GetEnvironmentVariables().Cast<DictionaryEntry>()
             .ToDictionary(entry => (string)entry.Key, entry => (string?)entry.Value ?? "");
 
-    private static Dictionary<string, (long, long)> ReadFiles(string root)
+    private static Dictionary<string, (long, long)> ReadFiles(string root, int capacity = 0)
     {
         var options = new EnumerationOptions
         {
@@ -110,9 +110,12 @@ internal sealed class ProcessState(string root)
             IgnoreInaccessible = false
         };
         // A directory's own time also changes when an entry is added and removed again, so compare entries only.
-        return new DirectoryInfo(root).EnumerateFileSystemInfos("*", options)
-            .ToDictionary(entry => entry.FullName,
-                entry => entry is FileInfo file ? (file.Length, file.LastWriteTimeUtc.Ticks) : (-1L, 0L));
+        var entries = new DirectoryInfo(root).EnumerateFileSystemInfos("*", options);
+        var snapshot = new Dictionary<string, (long, long)>(capacity);
+        foreach (var entry in entries)
+            snapshot.Add(entry.FullName, entry is FileInfo file ? (file.Length, file.LastWriteTimeUtc.Ticks) : (-1L, 0L));
+
+        return snapshot;
     }
 
     private delegate void ReadThreads(out int worker, out int port);
