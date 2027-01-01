@@ -1027,13 +1027,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         log?.Invoke($"No test reaches {id}.");
                         return new RunResult(Outcome.NoCoverage);
                     }
-                    if (await warm.EvaluateAsync(id, cancellation) is { } copied)
+                    if (mutants.CallsItself(id))
+                        log?.Invoke($"Method copy not used for {id}. The change makes a method call itself, so a fresh process runs the mutant.");
+                    else if (await warm.EvaluateAsync(id, cancellation) is { } copied)
                     {
                         log?.Invoke($"Method copy {id}");
                         return copied;
                     }
-                    // Calls go through one more method, so a copy can also run out of stack earlier.
-                    log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    else
+                    {
+                        // Calls go through one more method, so a copy can also run out of stack earlier.
+                        log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    }
                     copyFailed = true;
                     mutants.DropCopy(id);
                     if (warm.Unsupported)
@@ -1055,7 +1060,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             if (reply.Status == CompileStatus.Rejected)
                 result = new RunResult(Outcome.BuildFailed, reply.Detail);
-            else if (!copyFailed && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+            else if (!copyFailed && !mutants.CallsItself(id) && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
                 result = warmResult;
             else
             {

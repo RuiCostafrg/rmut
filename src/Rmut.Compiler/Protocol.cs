@@ -37,7 +37,9 @@ public sealed record CopiesRequest(MutantSource[] Mutants, string Selector, stri
 /// The number of a place in the original code for each mutant with a copy. A run that never reaches the place gives the same
 /// result with the mutant.
 /// </param>
-public sealed record CopiesReply(string? Refusal, Dictionary<string, string> Refused, Dictionary<string, int>? Places = null);
+/// <param name="SelfCalling">The mutants with a copy that make a method call itself where the original does not.</param>
+public sealed record CopiesReply(string? Refusal, Dictionary<string, string> Refused, Dictionary<string, int>? Places = null,
+    string[]? SelfCalling = null);
 
 public enum CompileStatus
 {
