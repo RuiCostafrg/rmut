@@ -1641,25 +1641,24 @@ internal sealed class EvaluationSession : IAsyncDisposable
             XmlResolver = null,
             MaxCharactersFromEntities = 10_000_000
         });
-        XElement? summary = null;
-        var duplicate = false;
-        // Read through EOF so a valid summary cannot hide a truncated or malformed report.
+        var summaries = new List<XElement>(2);
+        // Read through EOF before SingleOrDefault so malformed XML takes precedence over duplicates.
         while (!reader.EOF)
         {
             if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 && reader.LocalName == "ResultSummary")
             {
-                if (summary is null)
+                if (summaries.Count == 0)
                 {
-                    summary = (XElement)XNode.ReadFrom(reader);
+                    summaries.Add((XElement)XNode.ReadFrom(reader));
                     continue; // ReadFrom already advanced to the next node.
                 }
-                duplicate = true;
+                // Only the name of a second match is needed for LINQ's localized diagnostic.
+                if (summaries.Count == 1)
+                    summaries.Add(new XElement(reader.LocalName));
             }
             reader.Read();
         }
-        if (duplicate)
-            throw new InvalidOperationException("Sequence contains more than one matching element");
-        return summary;
+        return summaries.SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
     }
 
     private static bool IsInfrastructureError(XElement element)

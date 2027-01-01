@@ -1,3 +1,5 @@
+using System.Xml;
+using System.Xml.Linq;
 using Xunit;
 
 namespace Rmut.Cli.Tests;
@@ -30,6 +32,26 @@ public sealed class TrxResultsTests
     {
         var (result, executed) = Read(0, $"<TestRun>{Summary}</TestRun>", report);
         Assert.Equal(Outcome.RunnerError, result.Outcome);
+        Assert.Equal(-1, executed);
+    }
+
+    [Theory]
+    [InlineData("</TestRun>", false)]
+    [InlineData("<Broken></TestRun>", true)]
+    [InlineData("</TestRun><Extra/>", true)]
+    public void DuplicateDiagnosticsMatchDocumentParser(string suffix, bool malformed)
+    {
+        var report = $"<TestRun>{Summary}{Summary}{suffix}";
+        var error = Record.Exception(() => XDocument.Parse(report).Root!.Elements()
+            .SingleOrDefault(element => element.Name.LocalName == "ResultSummary"));
+        if (malformed)
+            Assert.IsType<XmlException>(error);
+        else
+            Assert.IsType<InvalidOperationException>(error);
+
+        var (result, executed) = Read(0, report);
+        Assert.Equal(Outcome.RunnerError, result.Outcome);
+        Assert.Equal($"Invalid test results: {error.Message}", result.Details);
         Assert.Equal(-1, executed);
     }
 
