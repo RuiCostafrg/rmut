@@ -111,9 +111,16 @@ internal sealed class ProcessState(string root)
         };
         // A directory's own time also changes when an entry is added and removed again, so compare entries only.
         var entries = new DirectoryInfo(root).EnumerateFileSystemInfos("*", options);
-        var snapshot = new Dictionary<string, (long, long)>(capacity);
+        var snapshot = new Dictionary<string, (long, long)>();
+        // A test may have emptied the workspace. Defer allocation until the first
+        // entry and keep the initial bucket and entry arrays below the large object heap threshold.
+        const int maxInitialCapacity = 1536;
         foreach (var entry in entries)
+        {
+            if (snapshot.Count == 0 && capacity > 0)
+                snapshot.EnsureCapacity(Math.Min(capacity, maxInitialCapacity));
             snapshot.Add(entry.FullName, entry is FileInfo file ? (file.Length, file.LastWriteTimeUtc.Ticks) : (-1L, 0L));
+        }
 
         return snapshot;
     }
