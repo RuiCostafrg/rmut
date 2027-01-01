@@ -20,6 +20,8 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         public Reply? Reply { get; set; }
         /// <summary>Whether the assembly with the method copies holds this mutant.</summary>
         public bool HasCopy { get; set; }
+        /// <summary>Whether it will probably use up the stack, so that it must not run in the warm process.</summary>
+        public bool CallsItself { get; set; }
         /// <summary>The place in the original code that has to run before this mutant can matter.</summary>
         public int? Place { get; set; }
     }
@@ -104,6 +106,12 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
     public bool IsUncovered(string id) => useCopies && reached is not null &&
         mutants[positions[id]] is { HasCopy: true, Place: { } place } && !reached.Contains(place);
 
+    /// <summary>
+    /// Whether the mutant makes a method call itself where the original does not. Most of these end the test process, and the
+    /// kills of a warm process that ends have to be repeated.
+    /// </summary>
+    public bool CallsItself(string id) => mutants[positions[id]].CallsItself;
+
     /// <summary>Compiles this mutant on its own from now on.</summary>
     public void DropCopy(string id) => mutants[positions[id]].HasCopy = false;
 
@@ -155,7 +163,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             }
             if (selector is not null && !compiledOnce)
                 await CompileCopiesAsync(selector, cancellation);
-            foreach (var mutant in mutants.Skip(first).Where(mutant => !(useCopies && mutant.HasCopy) && !IsReady(mutant) &&
+            foreach (var mutant in mutants.Skip(first).Where(mutant => !(useCopies && mutant.HasCopy && !mutant.CallsItself) && !IsReady(mutant) &&
                 mutant.Reply is null or { Status: CompileStatus.Emitted }))
             {
                 if (used >= room)
@@ -195,8 +203,10 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
             log?.Invoke($"Method copies unavailable. {reply.Refusal}");
             return;
         }
+        var selfCalling = reply.SelfCalling?.ToHashSet(StringComparer.Ordinal) ?? [];
         foreach (var mutant in mutants)
         {
+            mutant.CallsItself = selfCalling.Contains(mutant.Id);
             mutant.HasCopy = !reply.Refused.TryGetValue(mutant.Id, out var reason);
             mutant.Place = reply.Places?.TryGetValue(mutant.Id, out var place) == true ? place : null;
             if (reason is not null)

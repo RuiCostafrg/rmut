@@ -118,6 +118,9 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
     /// <summary>The number of the place whose code has to run before the mutant can matter, for each mutant with a copy.</summary>
     public Dictionary<string, int> Places { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The mutants that make a method call itself where the original does not. Most of them never return.</summary>
+    public HashSet<string> SelfCalling { get; } = new(StringComparer.Ordinal);
+
     private static MemberDeclarationSyntax[] Members(SyntaxTree tree) =>
         [.. tree.GetRoot().DescendantNodes().OfType<MemberDeclarationSyntax>()];
 
@@ -188,7 +191,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
         .Any(node => node is YieldStatementSyntax);
 
     // The attributes that a copy repeats, word for word. Another attribute can have one of these names, so
-    // DropThoseThatSeeTheirName checks the type. The compiler stores SuppressMessage only for a project that defines
+    // CheckMeaning checks the type. The compiler stores SuppressMessage only for a project that defines
     // CODE_ANALYSIS. Otherwise only analyzers see it, and they have to see it on the copy too.
     private static bool IsRepeated(AttributeSyntax attribute) =>
         attribute.Name.ToString().Split('.')[^1] is "MethodImpl" or "MethodImplAttribute" or "SuppressMessage" or "SuppressMessageAttribute";
@@ -242,6 +245,10 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                 Record(place);
         }
 
+        // Owned by this load context. A partial run releases the handle when the context is collected.
+        private static global::System.IO.FileStream Output;
+        private static int Written;
+
         private static void Record(int place)
         {
             lock (Seen)
@@ -250,7 +257,18 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                     return;
                 try
                 {
-                    global::System.IO.File.AppendAllText(Hits, place + "\n");
+                    // An unlinked file still accepts writes on Unix, but the reader cannot find them.
+                    if (Written != 0 && !global::System.IO.File.Exists(Hits))
+                    {
+                        Output?.Dispose();
+                        Output = null;
+                        for (var previous = 0; previous < Seen.Length; previous++)
+                            if (Seen[previous])
+                                Write(previous);
+                    }
+                    Write(place);
+                    if (++Written == Seen.Length)
+                        Output?.Dispose();
                 }
                 catch (global::System.Exception)
                 {
@@ -259,6 +277,22 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                 }
                 Seen[place] = true;
             }
+        }
+
+        private static void Write(int place)
+        {
+            var line = place + "\n";
+            // On Windows File.ReadAllText does not share write access with an open recorder.
+            if (global::System.IO.Path.DirectorySeparatorChar == '\\')
+            {
+                global::System.IO.File.AppendAllText(Hits, line);
+                return;
+            }
+            // Disable buffering so even a short run leaves every completed hit visible.
+            Output ??= new global::System.IO.FileStream(Hits, global::System.IO.FileMode.CreateNew,
+                global::System.IO.FileAccess.Write, global::System.IO.FileShare.Read | global::System.IO.FileShare.Delete, 1);
+            var bytes = global::System.Text.Encoding.UTF8.GetBytes(line);
+            Output.Write(bytes, 0, bytes.Length);
         }
         """;
 
@@ -454,11 +488,13 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
     }
 
     /// <summary>
-    /// Drops copies whose meaning depends on the name of the method around them. True when there was one.
+    /// Drops copies whose meaning depends on the name of the method around them. True when there was one. Also finds
+    /// <see cref="SelfCalling"/> mutants.
     /// </summary>
-    public bool DropThoseThatSeeTheirName(CSharpCompilation compilation)
+    public bool CheckMeaning(CSharpCompilation compilation)
     {
         var before = mutants.Count;
+        SelfCalling.Clear();
         foreach (var tree in compilation.SyntaxTrees.Where(tree => mutants.Values.Any(mutant => mutant.Path == tree.FilePath)))
         {
             var model = compilation.GetSemanticModel(tree);
@@ -473,9 +509,29 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                 // A block of a constructor is a part of its operation, and the model finds that part as well.
                 if (model.GetOperation(body) is not { } operation || operation.DescendantsAndSelf().Any(SeesItsName))
                     Drop(number, "The method calls one that asks for the name, file or line of its caller.");
+                else if (copy is MethodDeclarationSyntax && CallsItself(model, copy, operation) && mutants.TryGetValue(number, out var mutant))
+                    SelfCalling.Add(mutant.Id);
             }
         }
         return mutants.Count != before;
+    }
+
+    /// <summary>Whether a copy calls the method that it was made from more often than that method calls itself.</summary>
+    private static bool CallsItself(SemanticModel model, SyntaxNode copy, IOperation operation)
+    {
+        var method = (BaseMethodDeclarationSyntax)copy.Parent!.ChildNodes().TakeWhile(node => node != copy).Last(node => node.HasAnnotations(MemberMark));
+        var symbol = model.GetDeclaredSymbol(method);
+        var calls = Calls(operation);
+        return calls > 0 && calls > Calls(model.GetOperation(method.Body!));
+
+        int Calls(IOperation? body) => body?.DescendantsAndSelf().Count(node => SymbolEqualityComparer.Default.Equals(symbol, (node switch
+        {
+            IInvocationOperation call => call.TargetMethod,
+            IBinaryOperation binary => binary.OperatorMethod,
+            IUnaryOperation unary => unary.OperatorMethod,
+            IConversionOperation conversion => conversion.OperatorMethod,
+            _ => null
+        })?.OriginalDefinition)) ?? 0;
     }
 
     private static bool SeesItsName(IOperation operation) =>
