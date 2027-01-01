@@ -266,7 +266,7 @@ must first pass that way without a mutant. A project with its own xUnit test fra
 an `xunit.runner.json` setting that Rmut does not know, lists every test. After every 50 kills, and
 after the last mutant, Rmut runs the unchanged tests once more in that process. If they do not
 pass, it starts over without the warm host. If the process ends before such a check, the mutants
-killed since the last check run again. State that .NET itself keeps, and files outside the
+killed since the last check run again, starting with the tests that killed them. State that .NET itself keeps, and files outside the
 workspace copy, can still pass from one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
 name still works.
@@ -398,6 +398,9 @@ Rmut guards against these differences:
 - A copy that does not compile is left out, and the mutant's own compile decides whether it is a build failure.
 - A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra
   call can use up the stack earlier.
+- A mutant that makes a method call itself where the original does not, such as `!(left == right)` changed to
+  `!(left != right)` inside `operator !=`, usually never returns. Rmut compiles it on its own together with the others and
+  runs it in a fresh process, so that it does not end the warm one. It finds only direct calls.
 - A project that treats warnings as errors, or that has an active analyzer rule that can stop the build, gets no
   copies. The few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with
   the copies against them.
