@@ -253,6 +253,51 @@ public sealed partial class MutationRunnerTests
             line.StartsWith("In-memory build compiled ", StringComparison.Ordinal) ? int.Parse(line.Split(' ')[3]) : 0));
     }
 
+    [Fact]
+    public async Task AMutantThatMakesAMethodCallItselfDoesNotEndTheWarmProcess()
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Calculator.Tested());
+            Assert.False(new Endless(1) != new Endless(1));
+            Assert.False(new Ending(1) != new Ending(1));
+            """, """
+            #pragma warning disable CS0660, CS0661
+            public static class Calculator { public static int Tested() => 3 + 2; }
+            public class Endless(int value)
+            {
+                public readonly int Value = value;
+                public static bool operator ==(Endless left, Endless right) => left.Value.Equals(right.Value);
+                public static bool operator !=(Endless left, Endless right) =>
+                    !(left == right);
+            }
+            public class Ending(int value)
+            {
+                public readonly int Value = value;
+                public static bool operator ==(Ending left, Ending right) => left.Value.Equals(right.Value);
+                public static bool operator !=(Ending left, Ending right) => !left.Value.Equals(right.Value) &&
+                    !(left == right);
+            }
+            public class Unused(int value)
+            {
+                public readonly int Value = value;
+                public static bool operator ==(Unused left, Unused right) => left.Value.Equals(right.Value);
+                public static bool operator !=(Unused left, Unused right) =>
+                    !(left == right);
+            }
+            """);
+
+        var (report, log) = await CompareCopiesWithNormalBuildsAsync(fixture);
+
+        Outcome Of(int line) => report.Mutants.Single(mutant => mutant.Line == line && mutant.Original == "==").Outcome;
+        // The second one calls itself only for values that no test uses.
+        Assert.Equal((Outcome.RunnerError, Outcome.Survived, Outcome.Survived), (Of(8), Of(15), Of(22)));
+        Assert.Equal(3, log.Count(line => line.EndsWith(" The change makes a method call itself, so a fresh process runs the mutant.", StringComparison.Ordinal)));
+        Assert.DoesNotContain(log, line => line.StartsWith("Warm process retired", StringComparison.Ordinal) || line.StartsWith("Warm kill repeated", StringComparison.Ordinal));
+        // They were compiled together with the other mutants that need a compile of their own.
+        Assert.Single(log, line => line.StartsWith("In-memory build compiled ", StringComparison.Ordinal));
+    }
+
     [Theory]
     [InlineData("<TreatWarningsAsErrors>true</TreatWarningsAsErrors>", "", "", "Method copies unavailable. The project treats a warning as an error.")]
     [InlineData("<WarningsAsErrors>CS0652</WarningsAsErrors>", "", "", "Method copies unavailable. The project treats a warning as an error.")]
@@ -290,6 +335,16 @@ public sealed partial class MutationRunnerTests
                 .Select(pair => $"{pair.First.Line}: {pair.First.Original} {pair.First.Outcome} {pair.Second.Outcome}")) + "\n" + lines);
         Assert.True(log.Any(line => line.StartsWith("Method copies ready for ", StringComparison.Ordinal)), lines);
         Assert.False(log.Any(line => line.Contains("control failed") || line.StartsWith("Starting over") || line.StartsWith("Method copies not used")), lines);
+
+        // The record of what the tests reach may only turn survivors into mutants that no test reaches.
+        var coverageLog = new List<string>();
+        var covered = await fixture.RunInMemoryAsync(coverageLog.Add, copies: true, coverage: true);
+        lines = string.Join('\n', coverageLog);
+        Assert.True(coverageLog.Any(line => line.StartsWith("Coverage ready. ", StringComparison.Ordinal)), lines);
+        Assert.True(report.Mutants.Select(Identity).SequenceEqual(covered.Mutants.Select(mutant =>
+            Identity(mutant.Outcome == Outcome.NoCoverage ? mutant with { Outcome = Outcome.Survived } : mutant))), lines);
+        Assert.Equal(coverageLog.Count(line => line.StartsWith("No test reaches ", StringComparison.Ordinal)),
+            covered.Mutants.Count(mutant => mutant.Outcome == Outcome.NoCoverage));
         return (report, log);
     }
 }

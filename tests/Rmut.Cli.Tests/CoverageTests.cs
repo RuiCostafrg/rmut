@@ -131,6 +131,16 @@ public sealed partial class MutationRunnerTests
         fixture.AssertInputsUnchanged();
     }
 
+    [Theory]
+    [InlineData(new[] { "1\n12\n", "3\n" }, new[] { 1, 3, 12 })]
+    [InlineData(new[] { "" }, new int[0])]
+    [InlineData(new[] { "1\n12" }, null)]
+    [InlineData(new[] { "1\n", "1x\n" }, null)]
+    [InlineData(new[] { "1\n\n" }, null)]
+    [InlineData(new[] { "1\n999\n" }, null)]
+    public void ADamagedRecordIsNoRecord(string[] records, int[]? places) =>
+        Assert.Equal(places, InMemoryWorkspace.ReadPlaces(records, [1, 3, 12])?.Order().ToArray());
+
     [Fact]
     public async Task WithoutARecordEveryMutantIsTested()
     {

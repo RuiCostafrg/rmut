@@ -186,6 +186,23 @@ fn mark_nested_edits(mutations: &mut [Mutation<'_>]) {
     }
 }
 
+/// The stable block sort leaves non-block edits in source order. Tested blocks
+/// follow in size order, so search them separately to preserve the first reason.
+fn first_tested_inside(
+    tested: &[(Range<usize>, String)],
+    non_blocks: usize,
+    block: Range<usize>,
+) -> Option<&str> {
+    let (edits, blocks) = tested.split_at(non_blocks);
+    let first = edits.partition_point(|(range, _)| range.start < block.start);
+    edits[first..]
+        .iter()
+        .take_while(|(range, _)| range.start <= block.end)
+        .chain(blocks)
+        .find(|(range, _)| block.start <= range.start && range.end <= block.end)
+        .map(|(_, reason)| reason.as_str())
+}
+
 fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     let baseline: BaselineReply = host.call(Request::Baseline)?;
     if !baseline.deferred {
@@ -340,14 +357,16 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
     }
     for (index, (source, file)) in sources.paths.iter().zip(candidates).enumerate() {
         let first = report.mutants.len();
-        let mut tested: Vec<(Range<usize>, String)> = Vec::new();
+        let mut tested = Vec::new();
+        let mut non_blocks = 0;
         for mutant in file.mutations {
             let range = mutant.range();
             // Stryker.NET does not test the removal of a block when it tests a mutant inside it.
-            let inner = tested
-                .iter()
-                .filter(|_| mutant.removes_block())
-                .find(|(inner, _)| range.start <= inner.start && inner.end <= range.end);
+            let inner = if mutant.removes_block() {
+                first_tested_inside(&tested, non_blocks, range.clone())
+            } else {
+                None
+            };
             let failure = source
                 .failures
                 .as_ref()
@@ -362,10 +381,10 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
                     outcome: Outcome::Ignored,
                     details: source.skipped.clone(),
                 })
-            } else if let Some((_, inner)) = inner {
+            } else if let Some(inner) = inner {
                 Some(RunResult {
                     outcome: Outcome::Ignored,
-                    details: Some(format!("A mutant inside this block was tested: {inner}")),
+                    details: Some(inner.to_owned()),
                 })
             } else if let Some(outcomes) = reused.as_mut() {
                 host.send(Request::Log {
@@ -402,13 +421,19 @@ fn run(host: &mut Host) -> Result<Report, Box<dyn std::error::Error>> {
             if sources.stryker_discovery
                 && matches!(
                     result.outcome,
-                    Outcome::Killed
-                        | Outcome::Survived
-                        | Outcome::TimedOut
-                        | Outcome::NoCoverage
+                    Outcome::Killed | Outcome::Survived | Outcome::TimedOut | Outcome::NoCoverage
                 )
             {
-                tested.push((range, mutant.id.clone()));
+                // The same blocks are left out with and without coverage.
+                let reason = match result.outcome {
+                    Outcome::NoCoverage => "No test reaches a mutant inside this block",
+                    _ => "A mutant inside this block was tested",
+                };
+                if !mutant.removes_block() {
+                    debug_assert_eq!(non_blocks, tested.len());
+                    non_blocks += 1;
+                }
+                tested.push((range, format!("{reason}: {}", mutant.id)));
             }
             // The host reports skipped files once for all of them.
             if source.skipped.is_none() {
@@ -504,6 +529,28 @@ mod tests {
                         && other.range().end <= m.range().end
                 });
             assert_eq!(m.probably_ignored(), expected);
+        }
+    }
+
+    #[test]
+    fn tested_blocks_keep_the_first_matching_reason() {
+        let tested: [(_, String); 7] = [
+            (1..3, "before".into()),
+            (4..15, "overlap".into()),
+            (4..6, "no coverage".into()),
+            (5..7, "tested".into()),
+            (30..31, "after".into()),
+            (20..22, "small block".into()),
+            (16..19, "earlier block".into()),
+        ];
+        for start in 0..=32 {
+            for end in start..=32 {
+                let expected = tested
+                    .iter()
+                    .find(|(range, _)| start <= range.start && range.end <= end)
+                    .map(|(_, reason)| reason.as_str());
+                assert_eq!(super::first_tested_inside(&tested, 5, start..end), expected);
+            }
         }
     }
 

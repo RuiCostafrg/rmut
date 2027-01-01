@@ -1027,13 +1027,18 @@ internal sealed class EvaluationSession : IAsyncDisposable
                         log?.Invoke($"No test reaches {id}.");
                         return new RunResult(Outcome.NoCoverage);
                     }
-                    if (await warm.EvaluateAsync(id, cancellation) is { } copied)
+                    if (mutants.CallsItself(id))
+                        log?.Invoke($"Method copy not used for {id}. The change makes a method call itself, so a fresh process runs the mutant.");
+                    else if (await warm.EvaluateAsync(id, cancellation) is { } copied)
                     {
                         log?.Invoke($"Method copy {id}");
                         return copied;
                     }
-                    // Calls go through one more method, so a copy can also run out of stack earlier.
-                    log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    else
+                    {
+                        // Calls go through one more method, so a copy can also run out of stack earlier.
+                        log?.Invoke($"Method copy not used for {id}. The mutant runs again with a compile of its own.");
+                    }
                     copyFailed = true;
                     mutants.DropCopy(id);
                     if (warm.Unsupported)
@@ -1055,7 +1060,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             }
             if (reply.Status == CompileStatus.Rejected)
                 result = new RunResult(Outcome.BuildFailed, reply.Detail);
-            else if (!copyFailed && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
+            else if (!copyFailed && !mutants.CallsItself(id) && warm is not null && await warm.EvaluateAsync(id, cancellation) is { } warmResult)
                 result = warmResult;
             else
             {
@@ -1589,17 +1594,21 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 
+        if (!Directory.Exists(results))
+            return new RunResult(Outcome.RunnerError, test.Diagnostics);
+
+        return ReadTestResults(Directory.EnumerateFiles(results, "*.trx"), test, ref executedTests);
+    }
+
+    internal static RunResult ReadTestResults(IEnumerable<string> paths, ProcessResult test, ref int executedTests)
+    {
         try
         {
-            if (!Directory.Exists(results))
-                return new RunResult(Outcome.RunnerError, test.Diagnostics);
-
             var total = 0;
             var failed = 0;
-            foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
+            foreach (var path in paths)
             {
-                var summary = XDocument.Load(path).Root?.Elements()
-                    .SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
+                var summary = ReadSummary(path);
                 var counters = summary?.Elements().SingleOrDefault(element => element.Name.LocalName == "Counters");
                 if (counters is null || (string?)summary?.Attribute("outcome") is not ("Completed" or "Failed" or "Passed") ||
                     summary.Descendants().Any(IsInfrastructureError) ||
@@ -1625,6 +1634,36 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             return new RunResult(Outcome.RunnerError, $"Invalid test results: {ex.Message}");
         }
+    }
+
+    private static XElement? ReadSummary(string path)
+    {
+        // Match XDocument.Load's whitespace and bounded internal entity handling.
+        using var reader = XmlReader.Create(path, new XmlReaderSettings
+        {
+            IgnoreWhitespace = true,
+            DtdProcessing = DtdProcessing.Parse,
+            XmlResolver = null,
+            MaxCharactersFromEntities = 10_000_000
+        });
+        var summaries = new List<XElement>(2);
+        // Read through EOF before SingleOrDefault so malformed XML takes precedence over duplicates.
+        while (!reader.EOF)
+        {
+            if (reader.NodeType == XmlNodeType.Element && reader.Depth == 1 && reader.LocalName == "ResultSummary")
+            {
+                if (summaries.Count == 0)
+                {
+                    summaries.Add((XElement)XNode.ReadFrom(reader));
+                    continue; // ReadFrom already advanced to the next node.
+                }
+                // Only the name of a second match is needed for LINQ's localized diagnostic.
+                if (summaries.Count == 1)
+                    summaries.Add(new XElement(reader.LocalName));
+            }
+            reader.Read();
+        }
+        return summaries.SingleOrDefault(element => element.Name.LocalName == "ResultSummary");
     }
 
     private static bool IsInfrastructureError(XElement element)
