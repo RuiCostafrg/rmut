@@ -11,8 +11,9 @@ public sealed class TrxResultsTests
     [Fact]
     public void CountsOnlyDirectSummariesAcrossReports()
     {
+        const string nested = "<ResultSummary outcome='Completed'><Counters executed='99' failed='0'/></ResultSummary>";
         var (result, executed) = Read(0,
-            $"<TestRun xmlns='urn:trx'><Results>{Summary}</Results>{Summary}<Other/></TestRun>",
+            $"<TestRun xmlns='urn:trx'><Results>{nested}</Results>{Summary}<Other/></TestRun>",
             "<TestRun xmlns:t='urn:trx'><t:ResultSummary outcome='Passed'><t:Counters executed='2' failed='0'/></t:ResultSummary></TestRun>");
         Assert.Equal(Outcome.Passed, result.Outcome);
         Assert.Equal(5, executed);
@@ -91,11 +92,15 @@ public sealed class TrxResultsTests
         var directory = Directory.CreateTempSubdirectory();
         try
         {
+            var paths = new string[reports.Length];
             for (var i = 0; i < reports.Length; i++)
-                File.WriteAllText(Path.Combine(directory.FullName, $"{i}.trx"), reports[i]);
+            {
+                paths[i] = Path.Combine(directory.FullName, $"{i}.trx");
+                File.WriteAllText(paths[i], reports[i]);
+            }
             var executed = -1;
             var test = new ProcessResult(exitCode, "diagnostics", "");
-            var result = EvaluationSession.ReadTestResults(directory.FullName, test, ref executed);
+            var result = EvaluationSession.ReadTestResults(paths, test, ref executed);
             return (result, executed);
         }
         finally

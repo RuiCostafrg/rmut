@@ -1589,19 +1589,19 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (test.TimedOut)
             return new RunResult(Outcome.TimedOut, "Tests timed out.");
 
-        return ReadTestResults(results, test, ref executedTests);
+        if (!Directory.Exists(results))
+            return new RunResult(Outcome.RunnerError, test.Diagnostics);
+
+        return ReadTestResults(Directory.EnumerateFiles(results, "*.trx"), test, ref executedTests);
     }
 
-    internal static RunResult ReadTestResults(string results, ProcessResult test, ref int executedTests)
+    internal static RunResult ReadTestResults(IEnumerable<string> paths, ProcessResult test, ref int executedTests)
     {
         try
         {
-            if (!Directory.Exists(results))
-                return new RunResult(Outcome.RunnerError, test.Diagnostics);
-
             var total = 0;
             var failed = 0;
-            foreach (var path in Directory.EnumerateFiles(results, "*.trx"))
+            foreach (var path in paths)
             {
                 var summary = ReadSummary(path);
                 var counters = summary?.Elements().SingleOrDefault(element => element.Name.LocalName == "Counters");
