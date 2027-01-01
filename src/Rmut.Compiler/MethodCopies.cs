@@ -245,6 +245,10 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                 Record(place);
         }
 
+        // Owned by this load context. A partial run releases the handle when the context is collected.
+        private static global::System.IO.FileStream Output;
+        private static int Written;
+
         private static void Record(int place)
         {
             lock (Seen)
@@ -253,7 +257,18 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                     return;
                 try
                 {
-                    global::System.IO.File.AppendAllText(Hits, place + "\n");
+                    // An unlinked file still accepts writes on Unix, but the reader cannot find them.
+                    if (Written != 0 && !global::System.IO.File.Exists(Hits))
+                    {
+                        Output?.Dispose();
+                        Output = null;
+                        for (var previous = 0; previous < Seen.Length; previous++)
+                            if (Seen[previous])
+                                Write(previous);
+                    }
+                    Write(place);
+                    if (++Written == Seen.Length)
+                        Output?.Dispose();
                 }
                 catch (global::System.Exception)
                 {
@@ -262,6 +277,22 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
                 }
                 Seen[place] = true;
             }
+        }
+
+        private static void Write(int place)
+        {
+            var line = place + "\n";
+            // On Windows File.ReadAllText does not share write access with an open recorder.
+            if (global::System.IO.Path.DirectorySeparatorChar == '\\')
+            {
+                global::System.IO.File.AppendAllText(Hits, line);
+                return;
+            }
+            // Disable buffering so even a short run leaves every completed hit visible.
+            Output ??= new global::System.IO.FileStream(Hits, global::System.IO.FileMode.CreateNew,
+                global::System.IO.FileAccess.Write, global::System.IO.FileShare.Read | global::System.IO.FileShare.Delete, 1);
+            var bytes = global::System.Text.Encoding.UTF8.GetBytes(line);
+            Output.Write(bytes, 0, bytes.Length);
         }
         """;
 
