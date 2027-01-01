@@ -28,7 +28,7 @@ The times are medians across the machines. "Slowest pair" is Rmut's worst result
 
 **Read this before you compare:**
 
-- **The whole-project row does not use Stryker.NET's defaults.** By default, Stryker.NET runs only the tests that cover a mutant. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. [With `--coverage all`](#skipping-mutants-that-no-test-reaches), a later version of Rmut took 0.81 times as long as those defaults. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
+- **The whole-project row does not use Stryker.NET's defaults.** By default, Stryker.NET runs only the tests that cover a mutant. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. [With `--coverage all`](#skipping-mutants-that-no-test-reaches), a later version of Rmut took 0.64 times as long as those defaults. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
 - **These are Rmut's fast options, not its defaults.** The next section shows them. Except in the whole-project row, Rmut also skipped the code analyzers, which Stryker.NET runs.
 - **Both tools used one worker.** The runs are from December 2026, on development builds from before version 0.1.0.
 
@@ -432,8 +432,9 @@ These mutants are always tested:
 
 On SmartEnum, no test reaches 189 of the 299 mutants that Rmut tests otherwise. We compared this mode with Stryker.NET 5.1.0
 and its default test selection and early stop, both with one worker, in
-[15 pairs of runs on three machines](https://github.com/RuiCostafrg/rmut/actions/runs/53032034062). Rmut took 0.81 times as
-long (0.86 in the worst pair), with 0.92 times the CPU time and 0.81 times the memory. Both tools killed 86 mutants.
+[15 pairs of runs on three machines](https://github.com/RuiCostafrg/rmut/actions/runs/53129297412). Rmut took 0.64 times as
+long (0.68 in the worst pair), with 0.73 times the CPU time and 0.73 times the memory. Both tools killed 86 mutants.
+[Version 0.2.0](https://github.com/RuiCostafrg/rmut/actions/runs/53032034062) took 0.81 times as long.
 
 The record comes from one run. If your tests reach other code from run to run, such as with random input, a mutant can be
 reported as `noCoverage` although another run would reach it. With this option, the original methods also contain calls
