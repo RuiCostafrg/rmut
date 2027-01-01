@@ -87,5 +87,29 @@ public sealed class WorkspaceTests : IDisposable
         Assert.False(Directory.Exists(Destination));
     }
 
+    [Fact]
+    public void CancellationDuringParallelCopyWaitsForInFlightFilesBeforeCleanup()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var started = 0;
+        var completed = 0;
+        void Copy(string source, string target)
+        {
+            // Eight serial copies precede the first parallel work item.
+            if (Interlocked.Increment(ref started) == 9)
+                cancellation.Cancel();
+
+            File.Copy(source, target);
+            Interlocked.Increment(ref completed);
+        }
+
+        var error = Assert.Throws<OperationCanceledException>(() =>
+            new Workspace(Source, cancellation.Token, false, Destination, Copy));
+        Assert.Equal(cancellation.Token, error.CancellationToken);
+        Assert.True(started >= 9);
+        Assert.Equal(started, completed);
+        Assert.False(Directory.Exists(Destination));
+    }
+
     public void Dispose() => Directory.Delete(root, recursive: true);
 }

@@ -16,6 +16,12 @@ internal sealed class Workspace : IDisposable
     public string Root { get; }
 
     public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null)
+        : this(sourceRoot, cancellation, includeBuildOutputs, destination, File.Copy)
+    {
+    }
+
+    internal Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs,
+        string? destination, Action<string, string> copyFile)
     {
         SourceRoot = sourceRoot;
         // Restore omits project references when the path goes through a link, as the
@@ -25,7 +31,7 @@ internal sealed class Workspace : IDisposable
         {
             if (Contains(RealPath(SourceRoot), Root))
                 throw new IOException("The temporary directory is inside the input workspace.");
-            CopyFiles(cancellation, includeBuildOutputs);
+            CopyFiles(cancellation, includeBuildOutputs, copyFile);
         }
         catch
         {
@@ -96,15 +102,25 @@ internal sealed class Workspace : IDisposable
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private void CopyFiles(CancellationToken cancellation, bool includeBuildOutputs)
+    private void CopyFiles(CancellationToken cancellation, bool includeBuildOutputs, Action<string, string> copyFile)
     {
+        void Copy((string Source, string Target) file)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            // The source may have changed since enumeration, even during the serial prefix.
+            if ((File.GetAttributes(file.Source) & FileAttributes.ReparsePoint) != 0)
+                SkippedLinks = true;
+            else
+                copyFile(file.Source, file.Target);
+        }
+
         using var files = EnumerateFiles(SourceRoot, Root, cancellation, includeBuildOutputs).GetEnumerator();
         // Avoid starting a parallel loop for a handful of files.
         for (var i = 0; i < 8; i++)
         {
             if (!files.MoveNext())
                 return;
-            File.Copy(files.Current.Source, files.Current.Target);
+            Copy(files.Current);
         }
 
         IEnumerable<(string Source, string Target)> Remaining()
@@ -119,15 +135,7 @@ internal sealed class Workspace : IDisposable
         var options = new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellation };
         try
         {
-            Parallel.ForEach(work, options, file =>
-            {
-                cancellation.ThrowIfCancellationRequested();
-                // Enumeration may have cached attributes before this worker got the file.
-                if ((File.GetAttributes(file.Source) & FileAttributes.ReparsePoint) != 0)
-                    SkippedLinks = true;
-                else
-                    File.Copy(file.Source, file.Target);
-            });
+            Parallel.ForEach(work, options, Copy);
         }
         catch (AggregateException error)
         {
