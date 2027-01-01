@@ -399,8 +399,8 @@ Rmut guards against these differences:
 - A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra
   call can use up the stack earlier.
 - A mutant that makes a method call itself where the original does not, such as `!(left == right)` changed to
-  `!(left != right)` inside `operator !=`, usually never returns. Rmut compiles it on its own together with the others and
-  runs it in a fresh process, so that it does not end the warm one. It finds only direct calls.
+  `!(left != right)` inside `operator !=`, usually never returns. Rmut compiles it on its own together with the others. When it
+  has to be tested, it runs in a fresh process, so that it does not end the warm one. Rmut finds only direct calls.
 - A project that treats warnings as errors, or that has an active analyzer rule that can stop the build, gets no
   copies. The few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with
   the copies against them.

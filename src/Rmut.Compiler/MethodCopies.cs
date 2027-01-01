@@ -498,6 +498,7 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             IInvocationOperation call => call.TargetMethod,
             IBinaryOperation binary => binary.OperatorMethod,
             IUnaryOperation unary => unary.OperatorMethod,
+            IConversionOperation conversion => conversion.OperatorMethod,
             _ => null
         })?.OriginalDefinition)) ?? 0;
     }

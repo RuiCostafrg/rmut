@@ -261,6 +261,7 @@ public sealed partial class MutationRunnerTests
             Assert.Equal(5, Calculator.Tested());
             Assert.False(new Endless(1) != new Endless(1));
             Assert.False(new Ending(1) != new Ending(1));
+            Assert.Equal(3, (int)new Converted(2));
             """, """
             #pragma warning disable CS0660, CS0661
             public static class Calculator { public static int Tested() => 3 + 2; }
@@ -285,6 +286,14 @@ public sealed partial class MutationRunnerTests
                 public static bool operator !=(Unused left, Unused right) =>
                     !(left == right);
             }
+            public class Converted(int value)
+            {
+                public readonly int Value = value;
+                public static int operator +(Converted left, int right) => left.Value + right;
+                // There is no such operator for "-", so that one converts its operand first.
+                public static implicit operator int(Converted value) =>
+                    value + 1;
+            }
             """);
 
         var (report, log) = await CompareCopiesWithNormalBuildsAsync(fixture);
@@ -292,7 +301,8 @@ public sealed partial class MutationRunnerTests
         Outcome Of(int line) => report.Mutants.Single(mutant => mutant.Line == line && mutant.Original == "==").Outcome;
         // The second one calls itself only for values that no test uses.
         Assert.Equal((Outcome.RunnerError, Outcome.Survived, Outcome.Survived), (Of(8), Of(15), Of(22)));
-        Assert.Equal(3, log.Count(line => line.EndsWith(" The change makes a method call itself, so a fresh process runs the mutant.", StringComparison.Ordinal)));
+        Assert.Equal(Outcome.RunnerError, report.Mutants.Single(mutant => mutant.Line == 30).Outcome);
+        Assert.Equal(4, log.Count(line => line.EndsWith(" The change makes a method call itself, so a fresh process runs the mutant.", StringComparison.Ordinal)));
         Assert.DoesNotContain(log, line => line.StartsWith("Warm process retired", StringComparison.Ordinal) || line.StartsWith("Warm kill repeated", StringComparison.Ordinal));
         // They were compiled together with the other mutants that need a compile of their own.
         Assert.Single(log, line => line.StartsWith("In-memory build compiled ", StringComparison.Ordinal));
