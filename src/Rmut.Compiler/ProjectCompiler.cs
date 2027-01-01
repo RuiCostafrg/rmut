@@ -223,7 +223,7 @@ internal sealed class ProjectCompiler
                         return None($"The project does not compile with copies. {other}");
                     continue;
                 }
-                var changed = copies.DropThoseThatSeeTheirName(compilation);
+                var changed = copies.CheckMeaning(compilation);
                 if (!checkedLibraries)
                 {
                     checkedLibraries = true;
@@ -235,7 +235,7 @@ internal sealed class ProjectCompiler
                     return None("The copies change which libraries the assembly uses.");
                 File.WriteAllBytes(request.Assembly, files.Assembly);
                 File.WriteAllBytes(request.Symbols, files.Symbols);
-                return new CopiesReply(null, copies.Refused, copies.Places);
+                return new CopiesReply(null, copies.Refused, copies.Places, [.. copies.SelfCalling]);
             }
             return None(copies.Count == 0 ? "No mutant can have a copy." : "The copies do not compile together.");
         }

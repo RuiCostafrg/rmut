@@ -28,7 +28,7 @@ The times are medians across the machines. "Slowest pair" is Rmut's worst result
 
 **Read this before you compare:**
 
-- **The whole-project row does not use Stryker.NET's defaults.** By default, Stryker.NET runs only the tests that cover a mutant. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. [With `--coverage all`](#skipping-mutants-that-no-test-reaches), a later version of Rmut took 0.81 times as long as those defaults. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
+- **The whole-project row does not use Stryker.NET's defaults.** By default, Stryker.NET runs only the tests that cover a mutant. In the SmartEnum rows, that selection and Stryker.NET's early stop were off, so that both tools ran the same tests. With them on, Stryker.NET finished the whole SmartEnum project in about 59 s, and Rmut took 1.6 to 1.9 times as long. [With `--coverage all`](#skipping-mutants-that-no-test-reaches), a later version of Rmut took 0.64 times as long as those defaults. After the edit, Rmut was still about 1.8 times as fast as those defaults. In the FluentValidation and Noda Time rows, Stryker.NET used both.
 - **These are Rmut's fast options, not its defaults.** The next section shows them. Except in the whole-project row, Rmut also skipped the code analyzers, which Stryker.NET runs.
 - **Both tools used one worker.** The runs are from December 2026, on development builds from before version 0.1.0.
 
@@ -266,7 +266,7 @@ must first pass that way without a mutant. A project with its own xUnit test fra
 an `xunit.runner.json` setting that Rmut does not know, lists every test. After every 50 kills, and
 after the last mutant, Rmut runs the unchanged tests once more in that process. If they do not
 pass, it starts over without the warm host. If the process ends before such a check, the mutants
-killed since the last check run again. State that .NET itself keeps, and files outside the
+killed since the last check run again, starting with the tests that killed them. State that .NET itself keeps, and files outside the
 workspace copy, can still pass from one mutant to the next. See
 the [known gaps](src/Rmut.TestHost/README.md#known-gaps). The option was called `--switched-test-host` before, and that
 name still works.
@@ -398,6 +398,9 @@ Rmut guards against these differences:
 - A copy that does not compile is left out, and the mutant's own compile decides whether it is a build failure.
 - A mutant that crashes the test process or gives no clear result runs again with its own compile, because the extra
   call can use up the stack earlier.
+- A mutant that makes a method call itself where the original does not, such as `!(left == right)` changed to
+  `!(left != right)` inside `operator !=`, usually never returns. Rmut compiles it on its own together with the others. When it
+  has to be tested, it runs in a fresh process, so that it does not end the warm one. Rmut finds only direct calls.
 - A project that treats warnings as errors, or that has an active analyzer rule that can stop the build, gets no
   copies. The few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with
   the copies against them.
@@ -429,8 +432,9 @@ These mutants are always tested:
 
 On SmartEnum, no test reaches 189 of the 299 mutants that Rmut tests otherwise. We compared this mode with Stryker.NET 5.1.0
 and its default test selection and early stop, both with one worker, in
-[15 pairs of runs on three machines](https://github.com/RuiCostafrg/rmut/actions/runs/53032034062). Rmut took 0.81 times as
-long (0.86 in the worst pair), with 0.92 times the CPU time and 0.81 times the memory. Both tools killed 86 mutants.
+[15 pairs of runs on three machines](https://github.com/RuiCostafrg/rmut/actions/runs/53129297412). Rmut took 0.64 times as
+long (0.68 in the worst pair), with 0.73 times the CPU time and 0.73 times the memory. Both tools killed 86 mutants.
+[Version 0.2.0](https://github.com/RuiCostafrg/rmut/actions/runs/53032034062) took 0.81 times as long.
 
 The record comes from one run. If your tests reach other code from run to run, such as with random input, a mutant can be
 reported as `noCoverage` although another run would reach it. With this option, the original methods also contain calls
