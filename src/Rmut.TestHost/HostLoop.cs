@@ -109,8 +109,8 @@ internal sealed class HostLoop
 
         // Anything that still refers to the mutant's code keeps its context alive: a thread, a timer,
         // an event handler, or a cache. A live context therefore means state could leak.
-        var unloaded = Unloaded(context, out var waited);
-        var retired = changed ?? (unloaded ? null : "The mutant's code is still in use." +
+        var waited = false;
+        var retired = changed ?? (Unloaded(context, out waited) ? null : "The mutant's code is still in use." +
             (unknown.Count == 0 ? "" : $" This version of the test framework has no known form of: {string.Join(", ", unknown)}."));
         // xUnit can report the end of a stopped run while tests of other classes still finish. They ended by now, because
         // the code of the mutant is gone, but they may have changed the process after the first check. So may any thread
