@@ -21,7 +21,7 @@ public abstract class Waiting
         Mutant.OthersRan.Set();
         Thread.Sleep(30);
         Assert.False(Mutant.Is("fail"));
-        Assert.True(Mutant.Is("late") || Mutant.Is("later") || Environment.GetEnvironmentVariable(Late.Trace) is null);
+        Assert.True(Mutant.Is("late") || Environment.GetEnvironmentVariable(Late.Trace) is null);
     }
 }
 
@@ -62,11 +62,13 @@ public class Late
     public void Works()
     {
         Mutant.OthersRan.Set();
-        if (!Mutant.Is("late") && !Mutant.Is("later"))
+        if (Mutant.Is("thread"))
+            new Thread(() => { Thread.Sleep(250); Environment.SetEnvironmentVariable(Trace, "1"); }) { IsBackground = true }.Start();
+        if (!Mutant.Is("late"))
             return;
         // The other class now fails and stops the run while this test still works.
         Mutant.LateStarted.Set();
-        Thread.Sleep(Mutant.Is("later") ? 250 : 50);
+        Thread.Sleep(50);
         Environment.SetEnvironmentVariable(Trace, "1");
     }
 }
@@ -77,7 +79,7 @@ public class Stops
     public void Works()
     {
         Mutant.OthersRan.Set();
-        if (Mutant.Is("late") || Mutant.Is("later"))
+        if (Mutant.Is("late"))
             Assert.False(Mutant.LateStarted.Wait(TimeSpan.FromSeconds(10)));
         // .NET reads this setting from the runtime configuration of the process.
         if (Mutant.Is("profiled"))
