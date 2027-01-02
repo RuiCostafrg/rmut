@@ -52,6 +52,8 @@ internal sealed class ProjectCompiler
     private readonly string? noCopies;
     private GeneratorDriver? generators;
     private Files expected = new([], [], [], []);
+    // The files with the text of mutants whose method copy did not compile.
+    private readonly HashSet<string> suspects = new(StringComparer.Ordinal);
 
     private sealed record Files(byte[] Assembly, byte[] Symbols, byte[] Reference, byte[] Documentation);
 
@@ -175,7 +177,11 @@ internal sealed class ProjectCompiler
         if (arguments.AdditionalFiles.Any(file => file.Path == request.Source))
             return new Reply(CompileStatus.Unsupported, "Analyzers also read this file.");
 
-        var reply = Emit(original.ReplaceSyntaxTree(tree, ReadTree(arguments, request.Source, request.Content)), out var files, out _);
+        var mutated = ReadTree(arguments, request.Source, request.Content);
+        var compilation = original.ReplaceSyntaxTree(tree, mutated);
+        if (suspects.Contains(request.Content) && FindErrors(compilation, mutated) is { } rejected)
+            return rejected;
+        var reply = Emit(compilation, out var files, out _);
         if (files is null)
             return reply;
         // Other projects compile against the reference assembly. It holds everything that they can copy into their own
@@ -191,6 +197,19 @@ internal sealed class ProjectCompiler
         File.WriteAllBytes(request.Assembly, files.Assembly);
         File.WriteAllBytes(request.Symbols, files.Symbols);
         return reply;
+    }
+
+    /// <summary>
+    /// Looks for errors only in the file with the mutant, which is much faster than compiling the project. The mutant changes
+    /// the body of one method, so no other file can have an error. Returns null when the whole project has to be compiled.
+    /// </summary>
+    private Reply? FindErrors(Compilation compilation, SyntaxTree mutated)
+    {
+        // Without the code that source generators add, the original would have errors too.
+        if (!Generate(ref compilation, out _))
+            return null;
+        var errors = compilation.GetSemanticModel(mutated).GetDiagnostics().Where(Stops).ToArray();
+        return errors.Any(error => error.DefaultSeverity == DiagnosticSeverity.Error) ? Rejection(errors) : null;
     }
 
     /// <summary>Compiles many mutants into one assembly, each as a copy of the method that it changes.</summary>
@@ -219,7 +238,9 @@ internal sealed class ProjectCompiler
                 {
                     if (errors.Length == 0)
                         return None(reply.Detail!);
-                    if (copies.Drop(errors) is { } other)
+                    var other = copies.Drop(errors);
+                    suspects.UnionWith(request.Mutants.Where(mutant => copies.Invalid.Contains(mutant.Id)).Select(mutant => mutant.Content));
+                    if (other is not null)
                         return None($"The project does not compile with copies. {other}");
                     continue;
                 }
@@ -269,18 +290,8 @@ internal sealed class ProjectCompiler
     {
         files = null;
         errors = [];
-        EmbeddedText[] generated = [];
-        if (generators is not null)
-        {
-            var result = generators.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var reported);
-            // The first run is the original's. Every mutant starts from its cached results.
-            if (expected.Assembly.Length == 0)
-                generators = result;
-            if (result.GetRunResult().Results.Any(generator => generator.Exception is not null) || reported.Any(Stops))
-                return new Reply(CompileStatus.Unsupported, "A source generator reported an error.");
-            // Generated files are not on disk, so the compiler puts their text into the symbol file.
-            generated = [.. result.GetRunResult().GeneratedTrees.Select(tree => EmbeddedText.FromSource(tree.FilePath, tree.GetText()))];
-        }
+        if (!Generate(ref compilation, out var generated))
+            return new Reply(CompileStatus.Unsupported, "A source generator reported an error.");
 
         using var assembly = new MemoryStream();
         using var symbols = new MemoryStream();
@@ -293,10 +304,7 @@ internal sealed class ProjectCompiler
         errors = [.. emitted.Diagnostics.Where(Stops)];
         if (!emitted.Success || errors.Length != 0)
         {
-            // Project settings decide whether a warning stops the build, so a normal build has to confirm those.
-            var certain = errors.Any(error => error.DefaultSeverity == DiagnosticSeverity.Error);
-            return new Reply(certain ? CompileStatus.Rejected : CompileStatus.Unsupported,
-                string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
+            return Rejection(errors);
         }
 
         if (analyzers.Length != 0)
@@ -314,6 +322,31 @@ internal sealed class ProjectCompiler
 
         files = new Files(assembly.ToArray(), symbols.ToArray(), reference.ToArray(), documentation.ToArray());
         return new Reply(CompileStatus.Emitted);
+    }
+
+    /// <summary>Adds the code of the source generators. Returns false when one of them reported an error.</summary>
+    private bool Generate(ref Compilation compilation, out EmbeddedText[] generated)
+    {
+        generated = [];
+        if (generators is null)
+            return true;
+        var result = generators.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var reported);
+        // The first run is the original's. Every mutant starts from its cached results.
+        if (expected.Assembly.Length == 0)
+            generators = result;
+        if (result.GetRunResult().Results.Any(generator => generator.Exception is not null) || reported.Any(Stops))
+            return false;
+        // Generated files are not on disk, so the compiler puts their text into the symbol file.
+        generated = [.. result.GetRunResult().GeneratedTrees.Select(tree => EmbeddedText.FromSource(tree.FilePath, tree.GetText()))];
+        return true;
+    }
+
+    private static Reply Rejection(Diagnostic[] errors)
+    {
+        // Project settings decide whether a warning stops the build, so a normal build has to confirm those.
+        var certain = errors.Any(error => error.DefaultSeverity == DiagnosticSeverity.Error);
+        return new Reply(certain ? CompileStatus.Rejected : CompileStatus.Unsupported,
+            string.Join(Environment.NewLine, errors.Select(error => error.ToString())));
     }
 
     private static bool Stops(Diagnostic diagnostic) =>

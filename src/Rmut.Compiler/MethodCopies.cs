@@ -41,6 +41,9 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
     /// <summary>Why a mutant has no copy. All others have one.</summary>
     public Dictionary<string, string> Refused { get; } = new(StringComparer.Ordinal);
 
+    /// <summary>The mutants whose own copy caused a compiler error. Most of them do not compile without a copy either.</summary>
+    public HashSet<string> Invalid { get; } = new(StringComparer.Ordinal);
+
     public int Count => mutants.Count;
 
     public void Add(string id, string path, SyntaxTree changed)
@@ -468,7 +471,11 @@ internal sealed class MethodCopies(CSharpCompilation original, Dictionary<string
             string? Marked(string mark) => node?.AncestorsAndSelf().SelectMany(ancestor => ancestor.GetAnnotations(mark)).FirstOrDefault()?.Data;
             var reason = $"The copy does not compile. {error}";
             if (Marked(Mark) is { } number)
+            {
+                if (mutants.TryGetValue(int.Parse(number), out var invalid))
+                    Invalid.Add(invalid.Id);
                 Drop(int.Parse(number), reason);
+            }
             // An error can name a whole constructor, whose copies are inside it.
             else if (Marked(MemberMark) is { } first)
             {
