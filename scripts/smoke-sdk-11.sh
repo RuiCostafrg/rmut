@@ -30,6 +30,13 @@ run() {
   "$work/tools/rmut" run --project Calculator/Calculator.csproj \
     --test-project Calculator.Tests/Calculator.Tests.csproj "$@" | tee "$work/log"
   grep -Fx 'Mutants: 3. Killed: 1. Survived: 2.' "$work/log"
+  # The same mutant must be killed in each mode, not only as many.
+  sed -nE 's/^[0-9A-F]{64} //p' "$work/log" | LC_ALL=C sort > "$work/outcomes"
+  diff - "$work/outcomes" <<'END'
+Calculator/Calculator.cs:5 + → -: Killed
+Calculator/Calculator.cs:7 > → <: Survived
+Calculator/Calculator.cs:7 > → >=: Survived
+END
 }
 run
 run --mutant-build in-memory

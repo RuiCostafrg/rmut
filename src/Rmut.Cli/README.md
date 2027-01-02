@@ -7,7 +7,7 @@ dotnet tool install --global Rmut
 rmut run --project src/MyApp/MyApp.csproj --test-project tests/MyApp.Tests/MyApp.Tests.csproj
 ```
 
-Rmut works with xUnit, NUnit and MSTest projects and needs the .NET 10 SDK. It runs on Linux (x64 and arm64, with glibc 2.35 or newer), macOS and Windows (x64), but not on Alpine Linux or Windows on Arm.
+Rmut works with xUnit, NUnit and MSTest projects and needs the .NET 10 or 11 SDK. It runs on Linux (x64 and arm64, with glibc 2.35 or newer), macOS and Windows (x64), but not on Alpine Linux or Windows on Arm.
 
 ## How fast is it?
 
