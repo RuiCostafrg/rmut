@@ -84,6 +84,12 @@ public class Stops
         // .NET reads this setting from the runtime configuration of the process.
         if (Mutant.Is("profiled"))
             Assert.True(AppContext.TryGetSwitch("System.Runtime.TieredPGO", out var profiled) && !profiled);
+        // The process that this test would start gets the variables that it sees here.
+        if (Mutant.Is("compiler"))
+            Assert.Null(Environment.GetEnvironmentVariable("DOTNET_JITMinOpts"));
+        // Linux shows the variables that the process started with.
+        if (Mutant.Is("quick") && OperatingSystem.IsLinux())
+            Assert.Contains("DOTNET_JITMinOpts=1", File.ReadAllText("/proc/self/environ").Split('\0'));
         if (!Mutant.CountRun(out var ends))
             return;
         // A file that changed ends the process after the run.

@@ -79,6 +79,22 @@ public sealed class StoppedRunTests
     }
 
     [Fact]
+    public async Task QuickCompilingStaysOutOfTheEnvironmentOfTheTests()
+    {
+        await using var host = CreateHost();
+        var normal = await RunAsync(host, "none", stop: false);
+        AssertClean(normal);
+        Assert.InRange(normal.CompileTime, 1, double.MaxValue);
+        Assert.InRange(normal.ProcessorTime, 1, double.MaxValue);
+
+        await host.RestartAsync(compilesQuickly: true);
+
+        AssertClean(await RunAsync(host, "compiler", stop: false));
+        AssertClean(await RunAsync(host, "quick", stop: false));
+        Assert.Equal(2, host.Starts);
+    }
+
+    [Fact]
     public async Task IgnoresOnlyTheCancellationOfAWaitingClass()
     {
         Assert.False(StoppedRun.IsWaitingClass(new OperationCanceledException()));

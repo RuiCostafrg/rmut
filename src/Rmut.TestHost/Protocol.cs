@@ -30,6 +30,12 @@ public sealed record WarmResult(
 
     /// <summary>The fully qualified name of the first test that failed, when the framework gave one.</summary>
     public string? FailedTest { get; init; }
+
+    /// <summary>The milliseconds that .NET spent compiling code during the run, on all threads together.</summary>
+    public double CompileTime { get; init; }
+
+    /// <summary>The milliseconds of processor time that the run took, on all threads together.</summary>
+    public double ProcessorTime { get; init; }
 }
 
 /// <param name="Tests">Run only the tests with these fully qualified names. Null runs every test.</param>
