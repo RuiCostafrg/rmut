@@ -36,6 +36,28 @@ public sealed class StoppedRunTests
     }
 
     [Fact]
+    public async Task ReusesTheProcessAfterAThreadOutlivesTheRun()
+    {
+        await using var host = CreateHost();
+
+        // A busy machine can delay the thread beyond the limit of the host, so one process that goes on is enough.
+        WarmResult result;
+        var round = 0;
+        do
+        {
+            result = await RunAsync(host, "thread", stop: false, ["Late.Works"]);
+            Assert.True(result is { Outcome: WarmOutcome.Passed, Passed: 1 }, result.ToString());
+        }
+        while (result.Retired is not null && ++round < 5);
+
+        Assert.Null(result.Retired);
+        var starts = host.Starts;
+        // The thread changed the environment after the run.
+        AssertClean(await RunAsync(host, "none", stop: false));
+        Assert.Equal(starts, host.Starts);
+    }
+
+    [Fact]
     public async Task AnUnhandledExceptionOfTheProjectStillEndsTheProcess()
     {
         await using var host = CreateHost();

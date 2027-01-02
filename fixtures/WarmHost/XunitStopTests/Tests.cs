@@ -62,6 +62,8 @@ public class Late
     public void Works()
     {
         Mutant.OthersRan.Set();
+        if (Mutant.Is("thread"))
+            new Thread(() => { Thread.Sleep(400); Environment.SetEnvironmentVariable(Trace, "1"); }) { IsBackground = true }.Start();
         if (!Mutant.Is("late"))
             return;
         // The other class now fails and stops the run while this test still works.
