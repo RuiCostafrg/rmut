@@ -81,7 +81,7 @@ On SmartEnum, Rmut found the same 396 mutants as Stryker.NET, and [all but 8 had
 
 ## Install and run
 
-Install the .NET 10 SDK, then install Rmut from NuGet.org or with Homebrew.
+Install the .NET 10 or 11 SDK, then install Rmut from NuGet.org or with Homebrew.
 
 ```sh
 dotnet tool install --global Rmut --source https://api.nuget.org/v3/index.json
