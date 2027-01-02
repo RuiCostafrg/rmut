@@ -27,7 +27,7 @@ class Rmut < Formula
     (bin/"rmut").write <<~SH
       #!/bin/sh
       if ! command -v dotnet >/dev/null; then
-        echo "Rmut needs the .NET 10 SDK, and dotnet is not on the PATH." >&2
+        echo "Rmut needs the .NET 10 or 11 SDK, and dotnet is not on the PATH." >&2
         exit 1
       fi
       exec dotnet "#{libexec}/Rmut.Cli.dll" "\$@"
@@ -36,7 +36,7 @@ class Rmut < Formula
 
   def caveats
     <<~TEXT
-      Rmut uses the dotnet on your PATH and needs the .NET 10 SDK.
+      Rmut uses the dotnet on your PATH and needs the .NET 10 or 11 SDK.
     TEXT
   end
 

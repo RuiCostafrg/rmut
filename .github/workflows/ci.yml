@@ -412,8 +412,29 @@ jobs:
             --test-project Calculator.Tests/Calculator.Tests.csproj | tee "$RUNNER_TEMP/brew.log"
           grep -Fx 'Mutants: 3. Killed: 1. Survived: 2.' "$RUNNER_TEMP/brew.log"
 
+  # The other jobs use .NET 10. This one runs the installed tool where .NET 11 is the only .NET.
+  sdk-11:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 10.0.x
+      - name: Pack the tool
+        run: dotnet pack src/Rmut.Cli --configuration Release -p:PackageVersion=0.0.0-ci --output "$RUNNER_TEMP/feed"
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        env:
+          DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-11
+        with:
+          dotnet-version: 11.0.x
+      - name: Use the tool on a .NET 11 project
+        run: bash scripts/smoke-sdk-11.sh "$RUNNER_TEMP/feed" 0.0.0-ci
+
   verify:
-    needs: [audit, workflow-lint, platforms, coverage, mutation, package, package-tests]
+    needs: [audit, workflow-lint, platforms, coverage, mutation, package, package-tests, sdk-11]
     if: always()
     permissions:
       contents: read
@@ -430,7 +451,7 @@ jobs:
         # The package jobs are skipped in some runs. The next step knows when they must have passed.
         run: >-
           jq -e 'map_values(.result) | (.package, ."package-tests") |= (if . == "skipped" then "success" else . end)
-          | length == 7 and all(. == "success")' <<< "$NEEDS"
+          | length == 8 and all(. == "success")' <<< "$NEEDS"
       # The result of a matrix says nothing about a job that is missing from it.
       - name: Require every part of the tests on every platform of this run and every coverage part
         env:
