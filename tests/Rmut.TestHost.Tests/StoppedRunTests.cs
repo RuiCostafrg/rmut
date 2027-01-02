@@ -36,6 +36,21 @@ public sealed class StoppedRunTests
     }
 
     [Fact]
+    public async Task ReusesTheProcessAfterATestThatOutlivesTheStoppedRun()
+    {
+        await using var host = CreateHost();
+
+        for (var round = 0; round < 3; round++)
+        {
+            var result = await RunAsync(host, "later", stop: true);
+            Assert.True(result is { Outcome: WarmOutcome.Failed, Failed: 1, Retired: null }, result.ToString());
+            AssertClean(await RunAsync(host, "none", stop: false));
+        }
+
+        Assert.Equal(1, host.Starts);
+    }
+
+    [Fact]
     public async Task AnUnhandledExceptionOfTheProjectStillEndsTheProcess()
     {
         await using var host = CreateHost();
