@@ -8,3 +8,7 @@ updates:
     directories: ["/src/*", "/tests/*", "/fixtures/Consumer/*"]
     schedule:
       interval: weekly
+    ignore:
+      # These run inside the user's SDK, so they stay on the versions of the first .NET 10 SDK.
+      - dependency-name: Microsoft.Build.Framework
+      - dependency-name: Microsoft.CodeAnalysis.CSharp
