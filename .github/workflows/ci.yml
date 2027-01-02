@@ -430,6 +430,8 @@ jobs:
           DOTNET_INSTALL_DIR: ${{ runner.temp }}/dotnet-11
         with:
           dotnet-version: 11.0.x
+          # Otherwise the action installs the .NET 10 runtime too.
+          skip-lts-prepass: true
       - name: Use the tool on a .NET 11 project
         run: bash scripts/smoke-sdk-11.sh "$RUNNER_TEMP/feed" 0.0.0-ci
 
