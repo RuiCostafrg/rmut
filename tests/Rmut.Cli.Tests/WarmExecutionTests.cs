@@ -584,6 +584,44 @@ public sealed partial class MutationRunnerTests
         }
     }
 
+    [Theory]
+    [InlineData(false, new[] { "Warm process compiles quickly." })]
+    // The original code passes normally and then fails with quick compiling, so the process must compile normally again.
+    [InlineData(true, new[] { "Warm process compiles normally." })]
+    public async Task TheProcessCompilesQuicklyOnlyAfterTheOriginalCodePassedThatWay(bool fails, string[] expected)
+    {
+        // This assembly runs from <repository>/tests/Rmut.Cli.Tests/bin/<configuration>/net10.0.
+        var output = new DirectoryInfo(AppContext.BaseDirectory);
+        var repository = output.Parent!.Parent!.Parent!.Parent!.Parent!.FullName;
+        using var template = new Workspace(Path.Combine(repository, "fixtures", "WarmHost", "XunitStopTests", "bin", output.Parent.Name, "net10.0"),
+            CancellationToken.None, includeBuildOutputs: true);
+        var log = new List<string>();
+        var controls = 0;
+        Task<WarmMutant?> SelectAsync(string? id, CancellationToken cancellation) => Task.FromResult<WarmMutant?>(
+            new WarmMutant(id is null && ++controls == 2 && fails ? new() { ["RMUT"] = "fail" } : id is null ? [] : new() { ["RMUT"] = id }, []));
+        await using var warm = await WarmExecution.TryStartAsync(template, Path.Combine(template.Root, "XunitStopTests.dll"), SelectAsync, 15,
+            TimeSpan.FromSeconds(30), log.Add, CancellationToken.None, mutantCount: int.MaxValue, compileShare: 0);
+
+        Assert.True(warm is not null, string.Join('\n', log));
+        Assert.Equal(2, controls);
+        Assert.Equal(expected, log.Where(line => line.StartsWith("Warm process compiles ", StringComparison.Ordinal)).Select(line => line[..(line.IndexOf('.') + 1)]));
+        // This mutant fails its test in a process that compiles normally.
+        if (OperatingSystem.IsLinux())
+            Assert.Equal(fails ? Outcome.TestFailed : Outcome.Passed, (await warm.EvaluateAsync("quick", CancellationToken.None))?.Outcome);
+    }
+
+    [Theory]
+    [InlineData(600, 800, 1.0, 100, true)]
+    // Most of the time goes into the tests themselves.
+    [InlineData(4900, 34300, 32.0, 10000, false)]
+    // Too few mutants to earn back another control.
+    [InlineData(600, 800, 1.0, 10, false)]
+    [InlineData(600, 800, 1.0, 0, false)]
+    public void QuickCompilingHasToPayOff(double compiling, double processor, double seconds, int mutants, bool expected) =>
+        Assert.Equal(expected, WarmExecution.IsWorthCompilingQuickly(
+            new Rmut.TestHost.WarmResult(Rmut.TestHost.WarmOutcome.Passed) { CompileTime = compiling, ProcessorTime = processor },
+            TimeSpan.FromSeconds(seconds), mutants, WarmExecution.DefaultCompileShare));
+
     private sealed partial class Fixture
     {
         public Task<RunReport> RunWarmAssemblyAsync(Action<string> log, int killsPerControl = WarmExecution.DefaultKillsPerControl) => NativeRunner.RunAsync(options with

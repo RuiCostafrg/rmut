@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Reflection;
+using System.Runtime;
 using System.Runtime.CompilerServices;
 
 namespace Rmut.TestHost;
@@ -88,7 +89,10 @@ internal sealed class HostLoop
             Environment.SetEnvironmentVariable(name, value);
 
         StoppedRun.End();
+        var (compiled, used) = ReadTimes();
         var (result, context, isolated, unsafeCode, other) = RunOnce(run);
+        var (compiledAfter, usedAfter) = ReadTimes();
+        result = result with { CompileTime = compiledAfter - compiled, ProcessorTime = usedAfter - used };
         if (other is not null)
         {
             var problem = $"The run loaded another {other} than the one put in place.";
@@ -134,6 +138,12 @@ internal sealed class HostLoop
         var other = placed.FindOther();
         context.Unload();
         return (result, new WeakReference(context), isolated, context.Unsafe, other);
+    }
+
+    private static (double Compiled, double Used) ReadTimes()
+    {
+        using var process = Process.GetCurrentProcess();
+        return (JitInfo.GetCompilationTime().TotalMilliseconds, process.TotalProcessorTime.TotalMilliseconds);
     }
 
     private string? Scan(string path) => scanned.GetOrAdd(path, ProjectScan.FindUnsafe);

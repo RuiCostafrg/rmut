@@ -6,7 +6,10 @@ using Rmut.TestHost;
 
 switch (args)
 {
-    case ["--serve", var pipeName, var root, var testAssembly]:
+    case ["--serve", var pipeName, var root, var testAssembly, .. var options]:
+        // .NET read this when the process started. A process that a test starts must not get it.
+        if (options is [WarmTestHost.QuickOption])
+            Environment.SetEnvironmentVariable(WarmTestHost.QuickVariable, null);
         await using (var pipe = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut,
             PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly))
         {

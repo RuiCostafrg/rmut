@@ -1116,7 +1116,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
             return;
         }
         warm = await WarmExecution.TryStartAsync(snapshot, snapshot.Map(target), mutants.SelectAsync, executedTests, timeout,
-            log, cancellation, source, killsPerControl, testThreads);
+            log, cancellation, source, killsPerControl, testThreads, mutants.Count);
     }
 
     public async Task<bool> PrepareSwitchedAsync(IReadOnlyList<InstrumentedFile> files, CancellationToken cancellation)

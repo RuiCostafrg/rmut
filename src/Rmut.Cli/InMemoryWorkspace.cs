@@ -102,6 +102,8 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
         return places;
     }
 
+    public int Count => mutants.Count;
+
     /// <summary>True only when the whole suite never reached the code that this mutant changes.</summary>
     public bool IsUncovered(string id) => useCopies && reached is not null &&
         mutants[positions[id]] is { HasCopy: true, Place: { } place } && !reached.Contains(place);

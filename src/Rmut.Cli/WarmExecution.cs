@@ -34,6 +34,9 @@ internal sealed class WarmExecution : IAsyncDisposable
     private const int MaximumFirst = 50;
     // A process that ends has all its kills repeated, unless a control covered them before. A control costs a full suite.
     public const int DefaultKillsPerControl = 50;
+    // Compiling takes about 75% of the processor time of the first run for SmartEnum, 55% for FluentValidation and 15% for
+    // Noda Time. Quick compiling makes the first a quarter faster, changes nothing for the second and slows the third down by 40%.
+    public const double DefaultCompileShare = 0.5;
 
     private sealed record Kill(string Id, string? Test);
 
@@ -81,24 +84,33 @@ internal sealed class WarmExecution : IAsyncDisposable
     /// Runs the original code, or the switched build with every switch off. The build is accepted only when the warm process passes
     /// exactly as many tests as the original code did under dotnet test.
     /// </summary>
+    /// <param name="mutantCount">About how many mutants follow. A few do not earn back the time to look for a faster process.</param>
+    /// <param name="compileShare">The share of the processor time that compiling must take before it is made quicker.</param>
     public static async Task<WarmExecution?> TryStartAsync(Workspace template, string testAssembly, SelectMutant select,
         int expectedTests, TimeSpan timeout, Action<string>? log, CancellationToken cancellation, string? mutatedFile = null,
-        int killsPerControl = DefaultKillsPerControl, int? minimumThreads = null)
+        int killsPerControl = DefaultKillsPerControl, int? minimumThreads = null, int mutantCount = 0, double compileShare = DefaultCompileShare)
     {
         var execution = new WarmExecution(template, testAssembly, select, expectedTests, timeout, log, killsPerControl, minimumThreads);
         try
         {
+            var started = Stopwatch.GetTimestamp();
             var control = await execution.SelectAndRunAsync(null, new WarmRun(), cancellation);
-            execution.usable = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+            var elapsed = Stopwatch.GetElapsedTime(started);
+            execution.usable = execution.Passes(control);
             execution.testsByClass = control.Tests.ToLookup(ClassOf, StringComparer.Ordinal);
             if (execution.usable)
+            {
                 execution.ChooseGuess(Path.GetFileNameWithoutExtension(mutatedFile));
+                if (!WarmTestHost.CompilerIsConfigured && IsWorthCompilingQuickly(control, elapsed, mutantCount, compileShare))
+                    await execution.TryCompileQuicklyAsync(control, cancellation);
+            }
             if (!execution.usable)
                 log?.Invoke($"Warm execution unavailable. The control ended as {control.Outcome} with {control.Passed} of " +
                     $"{expectedTests} tests passed. {control.Detail}".TrimEnd());
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Win32Exception)
         {
+            execution.usable = false;
             log?.Invoke($"Warm execution unavailable. {ex.Message}");
         }
         finally
@@ -108,6 +120,31 @@ internal sealed class WarmExecution : IAsyncDisposable
         }
 
         return execution.usable ? execution : null;
+    }
+
+    private bool Passes(WarmResult control) => control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+
+    /// <summary>
+    /// Whether quick compiling should save more time than another control costs. One mutant saves about a sixth of the time
+    /// that the first run spends compiling, so this leaves a margin.
+    /// </summary>
+    internal static bool IsWorthCompilingQuickly(WarmResult control, TimeSpan elapsed, int mutantCount, double compileShare) =>
+        control.CompileTime > compileShare * control.ProcessorTime && control.CompileTime * mutantCount > 10 * elapsed.TotalMilliseconds;
+
+    /// <summary>Replaces the process with one that compiles quickly, if the original code passes its tests there too.</summary>
+    private async Task TryCompileQuicklyAsync(WarmResult first, CancellationToken cancellation)
+    {
+        await host.RestartAsync(compilesQuickly: true);
+        var control = await SelectAndRunAsync(null, new WarmRun(), cancellation);
+        var share = FormattableString.Invariant($"Compiling took {100 * first.CompileTime / first.ProcessorTime:F0}% of the processor time.");
+        if (Passes(control))
+        {
+            log?.Invoke($"Warm process compiles quickly. {share}");
+            return;
+        }
+        await host.RestartAsync(compilesQuickly: false);
+        log?.Invoke($"Warm process compiles normally. {share} The control with quick compiling ended as {control.Outcome} with " +
+            $"{control.Passed} of {expectedTests} tests passed. {control.Detail}".TrimEnd());
     }
 
     private void ChooseGuess(string? file)
@@ -299,7 +336,7 @@ internal sealed class WarmExecution : IAsyncDisposable
             return true;
         var started = Stopwatch.GetTimestamp();
         var control = await SelectAndRunAsync(null, new WarmRun(), cancellation);
-        var passed = control.Outcome == WarmOutcome.Passed && control.Passed == expectedTests;
+        var passed = Passes(control);
         log?.Invoke(FormattableString.Invariant(
             $"{name}: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         if (!passed)
