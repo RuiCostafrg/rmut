@@ -91,6 +91,11 @@ public sealed partial class MutationRunnerTests
             public class Base { public virtual int Overridden(int value) => value + 1; }
             public class Derived : Base { public override int Overridden(int value) => base.Overridden(value) + 4; }
             public static class More { public static int Extended(this int value) => Calculator.Inlined(value) + 0; }
+            public static partial class Generated
+            {
+                [System.Text.RegularExpressions.GeneratedRegex("a+")]
+                public static partial System.Text.RegularExpressions.Regex Pattern();
+            }
             """;
         int LineOf(string text) => source[..source.IndexOf(text, StringComparison.Ordinal)].Count(character => character == '\n') + 1;
         // Copies must not move the lines that tests can see in the rest of the file or in the copies themselves.
@@ -120,6 +125,9 @@ public sealed partial class MutationRunnerTests
         // The mutant of the constant and the one that reads a variable before it is assigned do not compile.
         Assert.Equal(["The change is not inside a method.", "The copy does not compile"], refused.Order());
         Assert.Equal(2, report.Mutants.Count(mutant => mutant.Outcome == Outcome.BuildFailed));
+        // Only the error of the mutant itself, and none about the code that the source generator adds to this file.
+        var unassigned = Assert.Single(report.Mutants, mutant => mutant.Outcome == Outcome.BuildFailed && mutant.Original == "&&");
+        Assert.Matches($@"^[^\n]*Calculator\.cs\({LineOf("return result;")},\d+\): error CS0165: [^\n]*$", unassigned.Details!);
         Assert.Contains(report.Mutants, mutant => mutant.Outcome == Outcome.Survived);
         Assert.Equal(report.Mutants.Count - 2, log.Count(line => line.StartsWith("Method copy ", StringComparison.Ordinal) && line.Length == "Method copy ".Length + 64));
         fixture.AssertInputsUnchanged();
