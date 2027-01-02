@@ -333,16 +333,19 @@ In every run, Rmut first compiles the unchanged project this way. The assembly, 
 assembly and the documentation file must be byte for byte the ones that MSBuild wrote. If they are not, every mutant
 gets a normal build. The same happens, and the log gives the reason, when the project:
 
-- is built for more than one target framework, or is not a library
-- uses signing, resources or any other compiler option that Rmut does not know
-- uses a source generator that is not part of .NET
+- is not a library
+- uses a compiler option that Rmut does not know, such as one for an icon or a Windows manifest. Signing, resources and
+  embedded symbols are fine.
+- has a resource file (`.resx`) that stores the content of other files
 - has a build step that Rmut does not know, in any project of the build, such as one that runs a command or changes
   the assembly, or defines a build step inside a project file
 - lets MSBuild treat a warning as an error without telling the compiler, such as with `MSBuildTreatWarningsAsErrors`,
   or with `-warnaserror` in a `Directory.Build.rsp`. `WarningsAsErrors` and `TreatWarningsAsErrors` are fine.
 - selects another compiler with `CscToolPath` or `CscToolExe`
-- writes no reference assembly or no separate symbol file. .NET Standard projects write no reference assembly by
-  default.
+- writes no symbols, or not in the portable format
+
+The build may compile the project for several target frameworks, for example because another project uses it too. Rmut
+then mutates the one that the tests load, and compiles each mutant for the others as well, as a normal build does.
 
 A single mutant gets a normal build, and the log says why, when it:
 
@@ -405,9 +408,10 @@ Rmut guards against these differences:
   copies. The few such rules that are active in every .NET project are fine, and Rmut also checks the assembly with
   the copies against them.
 
-Every limit of `in-memory` applies here too, so a project that is signed or whose build makes resources gets no
-copies. FluentValidation and Noda Time are such projects. They are signed and treat warnings as errors, so expect no
-gain there.
+Every limit of `in-memory` applies here too. A project also gets no copies when the build compiles it for several target
+frameworks, or when it uses a source generator that is not part of .NET, because that could copy the code of a method
+elsewhere. Each mutant then gets its own compile in memory. FluentValidation and Noda Time are such projects. They also
+treat warnings as errors.
 
 ### Skipping mutants that no test reaches
 
@@ -416,7 +420,7 @@ off by default, and it needs `--mutant-build method-copies`. A test cannot detec
 a survivor without this option.
 
 When a project can use method copies, Rmut runs the full suite once on the original code in the warm process before the
-first mutant. It does that without the option too. A project that cannot use them, such as a signed one, gets no record,
+first mutant. It does that without the option too. A project that cannot use them gets no record,
 and Rmut tests every mutant. With it, the original code also records which of the places with a mutant it reaches. That includes code
 that runs before the first test, such as static initialization, and processes that inherit the environment of the tests.
 A place is one statement, or a whole method when the statement is not certain.
