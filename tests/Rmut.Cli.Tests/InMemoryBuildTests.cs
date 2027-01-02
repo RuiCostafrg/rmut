@@ -96,9 +96,7 @@ public sealed partial class MutationRunnerTests
         using var workspace = await fixture.BuildAsync();
         using var original = new Workspace(workspace.Root, default, includeBuildOutputs: true);
         var record = JsonSerializer.Deserialize<BuildRecord>(await File.ReadAllTextAsync(Path.Combine(workspace.Root, "record.result")))!;
-        var output = Path.Combine(workspace.Root, "prod", "obj", "Debug", "net10.0");
-        var (build, refusal) = await InMemoryBuild.TryStartAsync(record, original, workspace, Path.Combine(output, "Calculator.dll"),
-            Path.Combine(output, "refint", "Calculator.dll"), TimeSpan.FromMinutes(1), default);
+        var (build, refusal) = await InMemoryBuild.TryStartAsync(record, original, workspace, TimeSpan.FromMinutes(1), default);
         Assert.True(build is not null, refusal);
         await using var compiler = build;
         var log = new List<string>();
@@ -124,15 +122,156 @@ public sealed partial class MutationRunnerTests
         Assert.Equal(compiled, log.Where(line => line.StartsWith("In-memory build compiled ", StringComparison.Ordinal)).Select(line => int.Parse(line.Split(' ')[3])));
     }
 
+    private static string Resources(string data) => $"""
+        <root>
+          <resheader name="resmimetype"><value>text/microsoft-resx</value></resheader>
+          <resheader name="version"><value>2.0</value></resheader>
+          <resheader name="reader"><value>System.Resources.ResXResourceReader, System.Windows.Forms</value></resheader>
+          <resheader name="writer"><value>System.Resources.ResXResourceWriter, System.Windows.Forms</value></resheader>
+          {data}
+        </root>
+        """;
+
+    private static void AssertLikeNormal(RunReport normal, RunReport report, List<string> log, params Outcome[] outcomes)
+    {
+        var lines = string.Join('\n', log);
+        Assert.True(report.Baseline.Outcome == Outcome.Passed, $"{report.Baseline.Details}\n{lines}");
+        Assert.Equal(normal.Mutants.Select(Identity), report.Mutants.Select(Identity));
+        Assert.Equal(outcomes, report.Mutants.Select(mutant => mutant.Outcome));
+        Assert.All(report.Mutants, mutant => Assert.True(log.Contains($"In-memory build {mutant.Id}"), lines));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SignedProjectsWithResourcesAndTheirOwnGeneratorsMatchNormalBuilds(bool embedded)
+    {
+        using var outside = OutsideTheTestBuild();
+        // The generator puts the code of Tested into another method. Only the test of that method kills its mutant.
+        using var fixture = new Fixture("""
+            Assert.Equal(5, Generated.Copy());
+            Assert.NotEmpty(typeof(Calculator).Assembly.GetName().GetPublicKeyToken()!);
+            Assert.Equal("text", Calculator.Note());
+            Assert.Equal("words", new System.Resources.ResourceManager("Words", typeof(CalculatorTests).Assembly).GetString("Word"));
+            """, """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+                public static string Note()
+                {
+                    using var note = new System.IO.StreamReader(typeof(Calculator).Assembly.GetManifestResourceStream("note")!);
+                    return note.ReadToEnd();
+                }
+                public static int Untested() => 3 + 2;
+            }
+            """);
+        fixture.Replace("prod/Calculator.csproj", $"""
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup>
+                <SignAssembly>true</SignAssembly><AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile>
+                {(embedded ? "<DebugType>embedded</DebugType><EmbedAllSources>true</EmbedAllSources><ProduceReferenceAssembly>false</ProduceReferenceAssembly>" : "")}
+              </PropertyGroup>
+              <ItemGroup>
+                <EmbeddedResource Include="note.txt" LogicalName="note" />
+                <ProjectReference Include="../generator/Generator.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" />
+              </ItemGroup>
+            </Project>
+            """);
+        fixture.Add("prod/note.txt", "text");
+        fixture.Add("prod/key.snk", "");
+        using (var key = new RSACryptoServiceProvider(1024))
+            fixture.WriteBytes("prod/key.snk", key.ExportCspBlob(includePrivateParameters: true));
+        fixture.Add("generator/Generator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" /></ItemGroup></Project>
+            """);
+        // Its steps never notice a change, as in a generator with a mistake, so earlier results must not be used again.
+        fixture.Add("generator/Generator.cs", """
+            using System.Linq;
+            using Microsoft.CodeAnalysis;
+            using Microsoft.CodeAnalysis.CSharp.Syntax;
+            [Generator(LanguageNames.CSharp)]
+            public sealed class Generator : IIncrementalGenerator
+            {
+                private sealed record Code(string Text)
+                {
+                    public bool Equals(Code? other) => true;
+                    public override int GetHashCode() => 0;
+                }
+
+                public void Initialize(IncrementalGeneratorInitializationContext context) => context.RegisterSourceOutput(
+                    context.CompilationProvider.Select((compilation, _) => new Code(compilation.SyntaxTrees.SelectMany(tree => tree.GetRoot().DescendantNodes())
+                        .OfType<MethodDeclarationSyntax>().First(method => method.Identifier.Text == "Tested").ExpressionBody!.Expression.ToString())),
+                    (output, code) => output.AddSource("Copy.g.cs", $"public static class Generated {{ public static int Copy() => {code.Text}; }}"));
+            }
+            """);
+        // The tests have resources in two languages.
+        foreach (var file in new[] { "test/Words.resx", "test/Words.fr.resx" })
+            fixture.Add(file, Resources("""<data name="Word"><value>words</value></data>"""));
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject.Replace("</ItemGroup>",
+            "<EmbeddedResource Update=\"Words.resx\" LogicalName=\"Words.resources\" /></ItemGroup>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var normal = await fixture.RunNativeAsync();
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: embedded);
+
+        AssertLikeNormal(normal, report, log, Outcome.Killed, Outcome.Survived);
+        if (embedded)
+            Assert.Contains("Method copies unavailable. The project uses the source generator Generator.dll.", log);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ProjectsBuiltForSeveralFrameworksMatchNormalBuilds(bool warm)
+    {
+        using var outside = OutsideTheTestBuild();
+        using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested()); Assert.Equal(5, Calculator.Modern()); Assert.Equal(5, Helper.Value());", """
+            public static class Calculator
+            {
+                public static int Tested() => 3 + 2;
+            #if NET
+                public static int Modern() => 3 + 2;
+                private const int Step = 2;
+            #else
+                private const int Step = 1;
+            #endif
+                // Divides by zero only in the target framework that the tests do not use.
+                private const int Invalid = 1 / (1 + Step);
+            }
+            """);
+        // The helper uses the production project too, but builds it for another target framework.
+        fixture.Replace("prod/Calculator.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFrameworks>netstandard2.0;net10.0</TargetFrameworks></PropertyGroup></Project>
+            """);
+        fixture.Replace("Directory.Build.props", "<Project><PropertyGroup><NuGetAudit>false</NuGetAudit></PropertyGroup></Project>");
+        fixture.Add("helper/Helper.csproj", """
+            <Project Sdk="Microsoft.NET.Sdk">
+              <PropertyGroup><TargetFramework>netstandard2.0</TargetFramework></PropertyGroup>
+              <ItemGroup><ProjectReference Include="../prod/Calculator.csproj" /></ItemGroup>
+            </Project>
+            """);
+        fixture.Add("helper/Helper.cs", "public static class Helper { public static int Value() => Calculator.Tested(); }");
+        fixture.Replace("test/Calculator.Tests.csproj", Fixture.TestProject
+            .Replace("<PropertyGroup>", "<PropertyGroup><TargetFramework>net10.0</TargetFramework>", StringComparison.Ordinal)
+            .Replace("</ItemGroup>", "<ProjectReference Include=\"../helper/Helper.csproj\" /></ItemGroup>", StringComparison.Ordinal));
+        var log = new List<string>();
+
+        var normal = await fixture.RunNativeAsync();
+        var report = await fixture.RunInMemoryAsync(log.Add, copies: warm);
+
+        AssertLikeNormal(normal, report, log, normal.Mutants.Select(mutant => mutant.Outcome).ToArray());
+        // The division itself is a mutant too, and it compiles.
+        Assert.Equal([Outcome.Killed, Outcome.Killed], report.Mutants.Take(2).Select(mutant => mutant.Outcome));
+        Assert.Single(report.Mutants, mutant => mutant.Outcome == Outcome.BuildFailed);
+        if (warm)
+            Assert.Contains("Method copies unavailable. The project is built for several target frameworks.", log);
+    }
+
     public static TheoryData<string, string, string, string> UnsupportedProjects => new()
     {
-        { "prod/note.txt", "text", "<ItemGroup><EmbeddedResource Include=\"note.txt\" /></ItemGroup>", "The compiler option /resource is not supported." },
-        { "prod/key.snk", "", "<PropertyGroup><SignAssembly>true</SignAssembly><AssemblyOriginatorKeyFile>key.snk</AssemblyOriginatorKeyFile></PropertyGroup>",
-            "The compiler option /keyfile is not supported." },
-        { "generator/Generator.csproj", """
-            <Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="5.0.0" /></ItemGroup></Project>
-            """, "<ItemGroup><ProjectReference Include=\"../generator/Generator.csproj\" OutputItemType=\"Analyzer\" ReferenceOutputAssembly=\"false\" /></ItemGroup>",
-            "The project uses the source generator Generator.dll." },
+        { "prod/app.manifest", "<assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\" />",
+            "<PropertyGroup><ApplicationManifest>app.manifest</ApplicationManifest></PropertyGroup>",
+            "The compiler option /win32manifest is not supported." },
         { "prod/note.txt", "text", "<Target Name=\"Weave\" AfterTargets=\"CoreCompile\"><Touch Files=\"@(IntermediateAssembly)\" /></Target>",
             "The build runs the step Touch of Calculator.csproj." },
         // Nothing but its name shows that this file has to do with the project.
@@ -149,20 +288,6 @@ public sealed partial class MutationRunnerTests
         using var fixture = new Fixture("Assert.Equal(5, Calculator.Tested());", "public static class Calculator { public static int Tested() => 3 + 2; }");
         fixture.Add(file, content);
         fixture.Replace("prod/Calculator.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\">{project}</Project>");
-        if (file.EndsWith(".snk", StringComparison.Ordinal))
-        {
-            using var key = new RSACryptoServiceProvider(1024);
-            fixture.WriteBytes(file, key.ExportCspBlob(includePrivateParameters: true));
-        }
-        if (file.StartsWith("generator/", StringComparison.Ordinal))
-            fixture.Add("generator/Generator.cs", """
-                using Microsoft.CodeAnalysis;
-                [Generator(LanguageNames.CSharp)]
-                public sealed class Generator : IIncrementalGenerator
-                {
-                    public void Initialize(IncrementalGeneratorInitializationContext context) { }
-                }
-                """);
         var log = new List<string>();
 
         var report = await fixture.RunInMemoryAsync(log.Add);
@@ -278,27 +403,29 @@ public sealed partial class MutationRunnerTests
         using var workspace = await fixture.BuildAsync();
         var record = JsonSerializer.Deserialize<BuildRecord>(await File.ReadAllTextAsync(Path.Combine(workspace.Root, "record.result")))!;
         var compile = Assert.Single(record.Production);
-        var output = Path.Combine(workspace.Root, "prod", "obj", "Debug", "net10.0");
         async Task<string?> StartAsync(BuildRecord changed)
         {
             using var original = new Workspace(workspace.Root, default, includeBuildOutputs: true);
-            var (build, refusal) = await InMemoryBuild.TryStartAsync(changed, original, workspace, Path.Combine(output, "Calculator.dll"),
-                Path.Combine(output, "refint", "Calculator.dll"), TimeSpan.FromMinutes(1), default);
+            var (build, refusal) = await InMemoryBuild.TryStartAsync(changed, original, workspace, TimeSpan.FromMinutes(1), default);
             if (build is not null)
                 await build.DisposeAsync();
             return refusal;
         }
 
         Assert.Null(await StartAsync(record));
-        // A second target framework is a second compile of the project.
-        Assert.Contains("compiled the project 2 times", await StartAsync(record with { Production = [compile, compile] }), StringComparison.Ordinal);
+        // Each target framework has to be reproduced.
+        Assert.Contains("Another target framework: The assembly compiled in memory differs", await StartAsync(record with { Production = [compile,
+            compile with { Arguments = [.. compile.Arguments, "/optimize+"] }] }), StringComparison.Ordinal);
+        // The assembly would stay in the other project when a mutant replaces it here.
+        Assert.Contains("Another project stores the content of Calculator.dll", await StartAsync(record with { Others = [.. record.Others,
+            new CompilerInputs(Path.Combine(workspace.Root, "test", "Other.csproj"), ["/resource:bin/Debug/net10.0/Calculator.dll,copy"], [])] }), StringComparison.Ordinal);
         Assert.Contains("step Exec", await StartAsync(record with { Steps = [.. record.Steps, record.Steps[0] with { Task = "Exec" }] }), StringComparison.Ordinal);
         Assert.Contains("step Copy", await StartAsync(record with { Steps = [.. record.Steps,
             record.Steps.First(step => step.Task == "Copy") with { Assembly = Path.Combine(workspace.Root, "Copy.dll") }] }), StringComparison.Ordinal);
         foreach (var (option, reason) in new[]
         {
-            ("/target:exe", "not a library"), ("/deterministic-", "not deterministic"), ("/debug:embedded", "symbol file"),
-            ("/embed", "/embed"), ("/unknown:1", "/unknown"), ("/optimize+", "differs")
+            ("/target:exe", "not a library"), ("/deterministic-", "not deterministic"), ("/debug:embedded", "differs"),
+            ("/unknown:1", "/unknown"), ("/optimize+", "differs")
         })
             Assert.Contains(reason, await StartAsync(record with { Production = [compile with { Arguments = [.. compile.Arguments, option] }] }), StringComparison.Ordinal);
 
@@ -348,6 +475,48 @@ public sealed partial class MutationRunnerTests
 
         Assert.Equal(accepted, InMemoryBuildGuard.CheckSettings(record, root) is null);
         Assert.NotNull(InMemoryBuildGuard.CheckSettings(record with { Settings = [] }, root));
+    }
+
+    [Theory]
+    // MSBuild loads the project once for all target frameworks and once for each. Only the settings of its own count.
+    [InlineData("", "CS0652", true)]
+    [InlineData("", "CS0168", false)]
+    [InlineData("CS0652", "CS0652", false)]
+    public void EachFrameworkIsComparedWithItsOwnSettings(string all, string second, bool accepted)
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        static Dictionary<string, string> Settings(string output, string errors) => new() { ["IntermediateOutputPath"] = output, ["WarningsAsErrors"] = errors };
+        CompilerInputs Compile(string framework, string errors) =>
+            new(Path.Combine(root, "a.csproj"), [$"/out:obj/{framework}/a.dll", $"/warnaserror+:{errors}"], []);
+        var record = new BuildRecord(root, [Compile("net10.0", "NU1605"), Compile("netstandard2.0", "CS0652")], [], [],
+            [Settings("obj/", all), Settings("obj/net10.0/", "NU1605"), Settings("obj/netstandard2.0/", second)], []);
+
+        Assert.Equal(accepted, InMemoryBuildGuard.CheckSettings(record, root) is null);
+    }
+
+    [Theory]
+    [InlineData("<data name=\"Word\"><value>words</value></data>", true)]
+    [InlineData("<data name=\"Source\" type=\"System.Resources.ResXFileRef, System.Windows.Forms\"><value>Calculator.cs;System.String, mscorlib</value></data>", false)]
+    public void ResourcesThatStoreOtherFilesAreRefused(string data, bool accepted)
+    {
+        using var directory = new TemporaryDirectory();
+        var root = directory.Directory.FullName;
+        File.WriteAllText(Path.Combine(root, "Text.resx"), Resources(data));
+        var record = new BuildRecord(root, [new CompilerInputs("a.csproj", [], [])], [],
+            [new BuildStep("GenerateResource", Path.Combine(root, "Microsoft.Common.CurrentVersion.targets"))], [], []);
+
+        Assert.Equal(accepted ? null : "Text.resx stores the content of other files.", InMemoryBuildGuard.CheckSteps(record, root));
+    }
+
+    [Fact]
+    public void ASourceThatTheProjectStoresAsAResourceIsShared()
+    {
+        var root = Path.GetTempPath();
+        var record = new BuildRecord(root, [new CompilerInputs(Path.Combine(root, "a.csproj"), ["/resource:Text.cs,Text", "Text.cs", "Other.cs"], [])], [], [], [], []);
+
+        Assert.True(InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "Text.cs")));
+        Assert.False(InMemoryBuildGuard.IsSharedSource(record, Path.Combine(root, "Other.cs")));
     }
 
     [Theory]

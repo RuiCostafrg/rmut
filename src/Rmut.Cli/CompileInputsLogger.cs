@@ -10,6 +10,9 @@ internal sealed record CompilerInputs(string Project, string[] Arguments, string
 internal sealed record BuildStep(string Task, string File, string? Assembly = null);
 
 /// <param name="Sdk">The directory of the SDK that ran the build.</param>
+/// <param name="Production">
+/// The compiles of the production project, one for each target framework that the build needed. The tests use the first one.
+/// </param>
 /// <param name="Settings">
 /// The values of <see cref="CompileInputsLogger.SettingNames"/>, once for each time that MSBuild loaded the production project.
 /// </param>
@@ -24,9 +27,12 @@ internal sealed record BuildRecord(string Sdk, CompilerInputs[] Production, Comp
 // Runs inside the SDK's MSBuild process during the baseline build.
 public sealed class CompileInputsLogger : ILogger
 {
-    // MSBuild itself acts on the first five. The last two select another compiler.
+    /// <summary>The directory of the compiler's output, which tells the target frameworks of a project apart.</summary>
+    internal const string OutputDirectory = "IntermediateOutputPath";
+
+    // MSBuild itself acts on the first five. The next two select another compiler.
     internal static readonly string[] SettingNames = ["MSBuildTreatWarningsAsErrors", "TreatWarningsAsErrors",
-        "MSBuildWarningsAsErrors", "WarningsAsErrors", "MSBuildWarningsNotAsErrors", "CscToolPath", "CscToolExe"];
+        "MSBuildWarningsAsErrors", "WarningsAsErrors", "MSBuildWarningsNotAsErrors", "CscToolPath", "CscToolExe", OutputDirectory];
 
     public LoggerVerbosity Verbosity { get; set; }
     public string? Parameters { get; set; }

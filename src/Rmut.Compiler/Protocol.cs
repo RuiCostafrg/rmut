@@ -3,12 +3,22 @@ namespace Rmut.Compiler;
 /// <summary>
 /// The first line on standard input. <paramref name="Compiler"/> is the directory with the compiler that built the
 /// project, and <paramref name="Arguments"/> are the ones that MSBuild gave it. The reply has the hash of the declarations
-/// if <paramref name="Declarations"/> asks for it.
+/// if <paramref name="Declarations"/> asks for it. <paramref name="OtherTargets"/> are the arguments of the same project for
+/// other target frameworks, when the build compiled it more than once.
 /// </summary>
-public sealed record OpenRequest(string Compiler, string Directory, string[] Arguments, bool Declarations = false);
+public sealed record OpenRequest(string Compiler, string Directory, string[] Arguments, bool Declarations = false,
+    string[][]? OtherTargets = null);
 
-/// <summary>Every later line. Compiles the project with <paramref name="Content"/> in place of one source file.</summary>
-public sealed record CompileRequest(string Source, string Content, string Assembly, string Symbols);
+/// <summary>
+/// Every later line. Compiles the project with <paramref name="Content"/> in place of one source file. The files for other
+/// target frameworks get the names that <see cref="ForTarget"/> returns. Nothing is written to <paramref name="Symbols"/>
+/// when the assembly holds its own symbols.
+/// </summary>
+public sealed record CompileRequest(string Source, string Content, string Assembly, string Symbols)
+{
+    /// <param name="target">0 for the tested target framework, or the position in the other ones plus 1.</param>
+    public static string ForTarget(string path, int target) => target == 0 ? path : $"{path}.{target}";
+}
 
 /// <param name="Content">A file with the mutated text of <paramref name="Source"/>.</param>
 public sealed record MutantSource(string Id, string Source, string Content);

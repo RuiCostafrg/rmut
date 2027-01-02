@@ -2,6 +2,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Emit;
 using Rmut.Compiler;
 
 namespace Rmut.Cli;
@@ -19,9 +21,18 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     private readonly TimeSpan timeout;
     private readonly DirectoryInfo output = Directory.CreateTempSubdirectory("rmut-compile-");
     private Process? process;
-    private string assembly = "", symbols = "";
-    private string[] assemblies = [], symbolFiles = [], packages = [];
+    private Target[] targets = [];
+    private string[] packages = [];
     private readonly Dictionary<string, string?> refusedSources = new(StringComparer.Ordinal);
+
+    /// <summary>What the compiler writes for one target framework, and every copy of it in the original build.</summary>
+    /// <param name="Symbols">Null when the assembly holds its own symbols.</param>
+    private sealed record Target(string Assembly, string? Symbols, string? Reference)
+    {
+        public string[] Assemblies { get; set; } = [];
+        public string[] SymbolFiles { get; set; } = [];
+        public IEnumerable<string> Written => new[] { Assembly, Symbols, Reference }.OfType<string>();
+    }
 
     private InMemoryBuild(BuildRecord record, Workspace original, TimeSpan timeout, bool hashDeclarations)
     {
@@ -29,7 +40,8 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         this.original = original;
         this.timeout = timeout;
         var compile = record.Production[0];
-        project = new OpenRequest(Path.Combine(record.Sdk, "Roslyn", "bincore"), Path.GetDirectoryName(compile.Project)!, compile.Arguments, hashDeclarations);
+        project = new OpenRequest(Path.Combine(record.Sdk, "Roslyn", "bincore"), Path.GetDirectoryName(compile.Project)!, compile.Arguments, hashDeclarations,
+            record.Production.Length == 1 ? null : [.. record.Production.Skip(1).Select(other => other.Arguments)]);
     }
 
     /// <summary>The hash of what the original project declares, or null when it is unknown.</summary>
@@ -95,7 +107,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     /// </param>
     /// <returns>The reason why every mutant needs a normal build, or the build.</returns>
     public static async Task<(InMemoryBuild? Build, string? Refusal)> TryStartAsync(BuildRecord record, Workspace original,
-        Workspace workspace, string assembly, string? reference, TimeSpan timeout, CancellationToken cancellation,
+        Workspace workspace, TimeSpan timeout, CancellationToken cancellation,
         bool hashDeclarations = false)
     {
         if (original.SkippedLinks)
@@ -108,22 +120,30 @@ internal sealed class InMemoryBuild : IAsyncDisposable
             if (InMemoryBuildGuard.CheckSettings(record, workspace.Root) is { } setting)
                 return (null, setting);
 
-            string Original(string path) => original.Map(path);
-            var symbols = Path.ChangeExtension(assembly, ".pdb");
-            if (reference is null || !File.Exists(Original(symbols)))
-                return (null, "The project writes no reference assembly or no separate symbol file.");
-            if (InMemoryBuildGuard.FindCopies(original.Root, Original(assembly), Original(reference), out var assemblies) is { } changed)
-                return (null, changed);
-            if (InMemoryBuildGuard.FindCopies(original.Root, Original(symbols), null, out var symbolFiles) is { } changedSymbols)
-                return (null, changedSymbols);
+            var targets = record.Production.Select(compile => ReadTarget(compile, original)).ToArray();
+            var written = targets.SelectMany(target => target.Written).ToArray();
+            if (written.FirstOrDefault(file => !File.Exists(file)) is { } missing)
+                return (null, $"The compiler did not write {Path.GetFileName(missing)}.");
+            foreach (var target in targets)
+            {
+                if (InMemoryBuildGuard.FindCopies(original.Root, target.Assembly, written, out var assemblies) is { } changed)
+                    return (null, changed);
+                target.Assemblies = assemblies;
+                if (target.Symbols is null)
+                    continue;
+                if (InMemoryBuildGuard.FindCopies(original.Root, target.Symbols, written, out var symbolFiles) is { } changedSymbols)
+                    return (null, changedSymbols);
+                target.SymbolFiles = symbolFiles;
+            }
+            if (targets.SelectMany(target => target.Assemblies.Concat(target.SymbolFiles)).FirstOrDefault(file => InMemoryBuildGuard.IsRead(
+                    record.Others, Path.Combine(workspace.Root, Path.GetRelativePath(original.Root, file)))) is { } stored)
+                return (null, $"Another project stores the content of {Path.GetFileName(stored)}.");
 
             build = new InMemoryBuild(record, original, timeout, hashDeclarations)
             {
-                assembly = Original(assembly),
-                symbols = Original(symbols),
-                assemblies = assemblies,
-                symbolFiles = symbolFiles,
-                packages = InMemoryBuildGuard.FindPackages(original.Root, Original(assembly), Original(symbols))
+                targets = targets,
+                packages = InMemoryBuildGuard.FindPackages(original.Root, [.. targets.SelectMany(target =>
+                    target.Written.Where(file => file != target.Reference))])
             };
             if (await build.StartCompilerAsync(cancellation) is { } unsupported)
                 return (null, unsupported);
@@ -142,9 +162,18 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         }
     }
 
+    private static Target ReadTarget(CompilerInputs compile, Workspace original)
+    {
+        var arguments = CSharpCommandLineParser.Default.Parse(compile.Arguments, Path.GetDirectoryName(compile.Project)!, null);
+        var assembly = Path.Combine(arguments.OutputDirectory, arguments.OutputFileName ?? "");
+        var embedded = !arguments.EmitPdb || arguments.EmitOptions.DebugInformationFormat == DebugInformationFormat.Embedded;
+        return new Target(original.Map(assembly), embedded ? null : original.Map(arguments.PdbPath ?? Path.ChangeExtension(assembly, ".pdb")),
+            arguments.OutputRefFilePath is { } reference ? original.Map(reference) : null);
+    }
+
     /// <summary>The files that a mutant replaces besides its source, relative to the workspace.</summary>
     public IEnumerable<string> Outputs =>
-        assemblies.Concat(symbolFiles).Concat(packages).Select(path => Path.GetRelativePath(original.Root, path));
+        targets.SelectMany(target => target.Assemblies.Concat(target.SymbolFiles)).Concat(packages).Select(path => Path.GetRelativePath(original.Root, path));
 
     /// <summary>Compiles the project with other content in one source file, and writes the assembly and its symbols.</summary>
     public async Task<Reply> CompileAsync(string source, string content, string newAssembly, string newSymbols, CancellationToken cancellation)
@@ -180,13 +209,20 @@ internal sealed class InMemoryBuild : IAsyncDisposable
 
     private static string PackageOf(string newAssembly, int index) => $"{newAssembly}.{index}.nupkg";
 
-    private async Task FillPackagesAsync(IEnumerable<string> targets, string newAssembly, string newSymbols, CancellationToken cancellation)
+    private async Task FillPackagesAsync(IEnumerable<string> copies, string newAssembly, string newSymbols, CancellationToken cancellation)
     {
         if (packages.Length == 0)
             return;
-        (byte[], byte[])[] files = [(await File.ReadAllBytesAsync(assembly, cancellation), await File.ReadAllBytesAsync(newAssembly, cancellation)),
-            (await File.ReadAllBytesAsync(symbols, cancellation), await File.ReadAllBytesAsync(newSymbols, cancellation))];
-        foreach (var package in targets)
+        var files = new List<(byte[], byte[])>();
+        for (var i = 0; i < targets.Length; i++)
+        {
+            files.Add((await File.ReadAllBytesAsync(targets[i].Assembly, cancellation),
+                await File.ReadAllBytesAsync(CompileRequest.ForTarget(newAssembly, i), cancellation)));
+            if (targets[i].Symbols is { } symbols)
+                files.Add((await File.ReadAllBytesAsync(symbols, cancellation),
+                    await File.ReadAllBytesAsync(CompileRequest.ForTarget(newSymbols, i), cancellation)));
+        }
+        foreach (var package in copies)
             InMemoryBuildGuard.ReplaceInPackage(package, files);
     }
 
@@ -197,18 +233,22 @@ internal sealed class InMemoryBuild : IAsyncDisposable
     public string? OutputFor(string relative, string newAssembly, string newSymbols)
     {
         var path = Path.Combine(original.Root, relative);
-        return assemblies.Contains(path) ? newAssembly : symbolFiles.Contains(path) ? newSymbols :
-            Array.IndexOf(packages, path) is >= 0 and var package ? PackageOf(newAssembly, package) : null;
+        for (var i = 0; i < targets.Length; i++)
+        {
+            if (targets[i].Assemblies.Contains(path))
+                return CompileRequest.ForTarget(newAssembly, i);
+            if (targets[i].SymbolFiles.Contains(path))
+                return CompileRequest.ForTarget(newSymbols, i);
+        }
+        return Array.IndexOf(packages, path) is >= 0 and var package ? PackageOf(newAssembly, package) : null;
     }
 
     /// <summary>Replaces every copy of the original output in the workspace.</summary>
     public async Task PlaceAsync(string newAssembly, string newSymbols, Workspace workspace, CancellationToken cancellation)
     {
         string Target(string path) => Path.Combine(workspace.Root, Path.GetRelativePath(original.Root, path));
-        foreach (var file in assemblies)
-            File.Copy(newAssembly, Target(file), overwrite: true);
-        foreach (var file in symbolFiles)
-            File.Copy(newSymbols, Target(file), overwrite: true);
+        foreach (var file in targets.SelectMany(target => target.Assemblies.Concat(target.SymbolFiles)))
+            File.Copy(OutputFor(Path.GetRelativePath(original.Root, file), newAssembly, newSymbols)!, Target(file), overwrite: true);
         await FillPackagesAsync(packages.Select(Target), newAssembly, newSymbols, cancellation);
     }
 
@@ -224,7 +264,7 @@ internal sealed class InMemoryBuild : IAsyncDisposable
         if (InMemoryBuildGuard.IsSharedSource(record, source))
             return "Another compile of the build also reads this file.";
         // A build can also place the source itself next to the tests.
-        InMemoryBuildGuard.FindCopies(original.Root, copy, copy, out var copies);
+        InMemoryBuildGuard.FindCopies(original.Root, copy, [copy], out var copies);
         return copies.Length > 1 ? "The build holds a copy of this file." : null;
     }
 

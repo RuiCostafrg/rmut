@@ -15,13 +15,13 @@ namespace Rmut.Compiler;
 /// </summary>
 internal sealed class ProjectCompiler
 {
-    // Anything else, such as signing, resources or embedded files, keeps the normal build.
+    // Anything else, such as an icon or a module, keeps the normal build.
     private static readonly HashSet<string> SupportedOptions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "additionalfile", "analyzer", "analyzerconfig", "checked", "checksumalgorithm", "debug", "define", "deterministic",
-        "doc", "errorreport", "features", "filealign", "fullpaths", "highentropyva", "langversion", "noconfig", "nostdlib",
-        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "reference", "refout", "skipanalyzers",
-        "target", "unsafe", "utf8output", "warn", "warnaserror"
+        "additionalfile", "analyzer", "analyzerconfig", "checked", "checksumalgorithm", "debug", "define", "delaysign", "deterministic",
+        "doc", "embed", "errorreport", "features", "filealign", "fullpaths", "highentropyva", "keyfile", "langversion", "noconfig", "nostdlib",
+        "nowarn", "nullable", "optimize", "out", "pathmap", "platform", "preferreduilang", "publicsign", "reference", "refout",
+        "resource", "skipanalyzers", "sourcelink", "target", "unsafe", "utf8output", "warn", "warnaserror"
     };
 
     private const string FailedAnalyzer = "AD0001";
@@ -51,6 +51,8 @@ internal sealed class ProjectCompiler
     private readonly ImmutableArray<DiagnosticAnalyzer> analyzers;
     private readonly string? noCopies;
     private GeneratorDriver? generators;
+    // Only the generators of .NET are known to notice every change when they start from earlier results.
+    private readonly bool keepGeneratorResults;
     private Files expected = new([], [], [], []);
     // The files with the text of mutants whose method copy did not compile.
     private readonly HashSet<string> suspects = new(StringComparer.Ordinal);
@@ -58,8 +60,9 @@ internal sealed class ProjectCompiler
     private sealed record Files(byte[] Assembly, byte[] Symbols, byte[] Reference, byte[] Documentation);
 
     private ProjectCompiler(CSharpCommandLineArguments arguments, CSharpCompilation original, HashSet<string> frameworkAssemblies,
-        AnalyzerOptions analyzerOptions, ImmutableArray<DiagnosticAnalyzer> analyzers, GeneratorDriver? generators, string? noCopies)
+        AnalyzerOptions analyzerOptions, ImmutableArray<DiagnosticAnalyzer> analyzers, GeneratorDriver? generators, bool keepGeneratorResults, string? noCopies)
     {
+        this.keepGeneratorResults = keepGeneratorResults;
         this.noCopies = noCopies;
         this.arguments = arguments;
         this.original = original;
@@ -94,10 +97,8 @@ internal sealed class ProjectCompiler
             return "The project is not a library.";
         if (!settings.Deterministic)
             return "The compiler output is not deterministic.";
-        if (!arguments.EmitPdb || arguments.EmitOptions.DebugInformationFormat != DebugInformationFormat.PortablePdb)
-            return "The project does not write a separate portable symbol file.";
-        if (arguments.OutputRefFilePath is null)
-            return "The project does not write a reference assembly.";
+        if (!arguments.EmitPdb || arguments.EmitOptions.DebugInformationFormat is not (DebugInformationFormat.PortablePdb or DebugInformationFormat.Embedded))
+            return "The project does not write portable symbols.";
 
         var directory = request.Directory;
         var config = AnalyzerConfigSet.Create(arguments.AnalyzerConfigPaths
@@ -115,12 +116,13 @@ internal sealed class ProjectCompiler
             settings.WithSyntaxTreeOptionsProvider(configFiles.Severities)
                 .WithAssemblyIdentityComparer(DesktopAssemblyIdentityComparer.Default)
                 .WithMetadataReferenceResolver(null)
+                .WithStrongNameProvider(new DesktopStrongNameProvider(arguments.KeyFileSearchPaths))
                 .WithXmlReferenceResolver(new XmlFileResolver(directory))
                 .WithSourceReferenceResolver(new SourceFileResolver([], directory, arguments.PathMap)));
 
         var additional = arguments.AdditionalFiles.Select(file => (AdditionalText)new AdditionalFile(file.Path,
             Read(arguments, file.Path))).ToImmutableArray();
-        var problem = SelectAnalyzers(arguments, configFiles, packs, directory, out var analyzers, out var generators, out var noCopies);
+        var problem = SelectAnalyzers(arguments, configFiles, packs, directory, out var analyzers, out var generators, out var ownGenerators, out var noCopies);
         if (problem is not null)
             return problem;
 
@@ -130,7 +132,7 @@ internal sealed class ProjectCompiler
             .Select(reference => Path.GetFileNameWithoutExtension(reference.FilePath!))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidate = new ProjectCompiler(arguments, original, framework, new AnalyzerOptions(additional, configFiles),
-            analyzers, driver, noCopies);
+            analyzers, driver, ownGenerators, noCopies);
         problem = candidate.VerifyOriginal();
         if (problem is null)
             compiler = candidate;
@@ -158,8 +160,8 @@ internal sealed class ProjectCompiler
         foreach (var (name, path, content) in new[]
         {
             ("assembly", Path.Combine(arguments.OutputDirectory, arguments.OutputFileName!), files.Assembly),
-            ("symbol file", SymbolsPath(arguments), files.Symbols),
-            ("reference assembly", arguments.OutputRefFilePath!, files.Reference),
+            ("symbol file", EmbedsSymbols(arguments) ? null : SymbolsPath(arguments), files.Symbols),
+            ("reference assembly", arguments.OutputRefFilePath, files.Reference),
             ("documentation file", arguments.DocumentationPath, files.Documentation)
         })
         {
@@ -184,7 +186,7 @@ internal sealed class ProjectCompiler
         var reply = Emit(compilation, out var files, out _);
         if (files is null)
             return reply;
-        // Other projects compile against the reference assembly. It holds everything that they can copy into their own
+        // Other projects compile against the reference assembly, or the whole one when the build writes none. It holds everything that they can copy into their own
         // code, such as public constants and default values of parameters.
         if (!files.Reference.AsSpan().SequenceEqual(expected.Reference))
             return new Reply(CompileStatus.Unsupported, "The mutant changes the reference assembly.");
@@ -194,9 +196,15 @@ internal sealed class ProjectCompiler
         if (!UsedLibraries(files.Assembly).SetEquals(UsedLibraries(expected.Assembly)))
             return new Reply(CompileStatus.Unsupported, "The mutant changes which libraries the assembly uses.");
 
-        File.WriteAllBytes(request.Assembly, files.Assembly);
-        File.WriteAllBytes(request.Symbols, files.Symbols);
+        Write(files, request.Assembly, request.Symbols);
         return reply;
+    }
+
+    private void Write(Files files, string assembly, string symbols)
+    {
+        File.WriteAllBytes(assembly, files.Assembly);
+        if (!EmbedsSymbols(arguments))
+            File.WriteAllBytes(symbols, files.Symbols);
     }
 
     /// <summary>
@@ -254,8 +262,7 @@ internal sealed class ProjectCompiler
                     continue;
                 if (!UsedLibraries(files.Assembly).SetEquals(UsedLibraries(expected.Assembly)))
                     return None("The copies change which libraries the assembly uses.");
-                File.WriteAllBytes(request.Assembly, files.Assembly);
-                File.WriteAllBytes(request.Symbols, files.Symbols);
+                Write(files, request.Assembly, request.Symbols);
                 return new CopiesReply(null, copies.Refused, copies.Places, [.. copies.SelfCalling]);
             }
             return None(copies.Count == 0 ? "No mutant can have a copy." : "The copies do not compile together.");
@@ -299,8 +306,10 @@ internal sealed class ProjectCompiler
         using var documentation = new MemoryStream();
         using var version = compilation.CreateDefaultWin32Resources(versionResource: true, noManifest: true,
             manifestContents: null, iconInIcoFormat: null);
-        var emitted = compilation.Emit(assembly, symbols, arguments.DocumentationPath is null ? null : documentation,
-            version, options: emitOptions, embeddedTexts: generated, metadataPEStream: reference);
+        using var sourceLink = arguments.SourceLink is null ? null : File.OpenRead(arguments.SourceLink);
+        var emitted = compilation.Emit(assembly, EmbedsSymbols(arguments) ? null : symbols,
+            arguments.DocumentationPath is null ? null : documentation, version, arguments.ManifestResources, emitOptions,
+            sourceLinkStream: sourceLink, embeddedTexts: EmbeddedFiles(compilation).Concat(generated), metadataPEStream: reference);
         errors = [.. emitted.Diagnostics.Where(Stops)];
         if (!emitted.Success || errors.Length != 0)
         {
@@ -324,6 +333,19 @@ internal sealed class ProjectCompiler
         return new Reply(CompileStatus.Emitted);
     }
 
+    /// <summary>The files whose text the project puts into its symbols.</summary>
+    private IEnumerable<EmbeddedText> EmbeddedFiles(Compilation compilation)
+    {
+        if (arguments.EmbeddedFiles.IsEmpty)
+            return [];
+        var sources = compilation.SyntaxTrees.ToLookup(tree => tree.FilePath, StringComparer.Ordinal);
+        return [.. arguments.EmbeddedFiles.Select(file => file.Path).Distinct(StringComparer.Ordinal).Select(path =>
+            EmbeddedText.FromSource(path, sources[path].FirstOrDefault()?.GetText() ?? Read(arguments, path)))];
+    }
+
+    private static bool EmbedsSymbols(CSharpCommandLineArguments arguments) =>
+        arguments.EmitOptions.DebugInformationFormat == DebugInformationFormat.Embedded;
+
     /// <summary>Adds the code of the source generators. Returns false when one of them reported an error.</summary>
     private bool Generate(ref Compilation compilation, out EmbeddedText[] generated)
     {
@@ -332,7 +354,7 @@ internal sealed class ProjectCompiler
             return true;
         var result = generators.RunGeneratorsAndUpdateCompilation(compilation, out compilation, out var reported);
         // The first run is the original's. Every mutant starts from its cached results.
-        if (expected.Assembly.Length == 0)
+        if (keepGeneratorResults && expected.Assembly.Length == 0)
             generators = result;
         if (result.GetRunResult().Results.Any(generator => generator.Exception is not null) || reported.Any(Stops))
             return false;
@@ -356,8 +378,11 @@ internal sealed class ProjectCompiler
     /// Finds the analyzers that can stop a build. The others only print warnings, which do not change an outcome.
     /// </summary>
     private static string? SelectAnalyzers(CSharpCommandLineArguments arguments, ConfigFiles config, string packs, string directory,
-        out ImmutableArray<DiagnosticAnalyzer> analyzers, out ISourceGenerator[] generators, out string? noCopies)
+        out ImmutableArray<DiagnosticAnalyzer> analyzers, out ISourceGenerator[] generators, out bool ownGenerators,
+        out string? noCopies)
     {
+        string? otherGenerator = null;
+        ownGenerators = true;
         noCopies = null;
         analyzers = [];
         generators = [];
@@ -392,7 +417,7 @@ internal sealed class ProjectCompiler
             var library = Path.GetFileName(path);
             var added = reference.GetGenerators(LanguageNames.CSharp);
             if (added.Length != 0 && !IsFramework(path, packs))
-                return $"The project uses the source generator {library}.";
+                otherGenerator = library;
             found.AddRange(added);
             selected.AddRange(reference.GetAnalyzers(LanguageNames.CSharp)
                 .Where(analyzer => analyzer is not DiagnosticSuppressor && (failuresStop || analyzer.SupportedDiagnostics.Any(CanStop))));
@@ -408,6 +433,12 @@ internal sealed class ProjectCompiler
                 .Where(rule => !HarmlessWithCopies.Contains(rule)).Order().ToArray() is
                 { Length: > 0 } rules)
             noCopies = $"These analyzer rules can stop the build: {string.Join(", ", rules)}.";
+        // It can copy the code of a method into other methods, and a method copy does not change those.
+        if (otherGenerator is not null)
+        {
+            ownGenerators = false;
+            noCopies ??= $"The project uses the source generator {otherGenerator}.";
+        }
         generators = [.. found];
         return null;
     }
@@ -451,7 +482,7 @@ internal sealed class ProjectCompiler
     private static SourceText Read(CSharpCommandLineArguments arguments, string path)
     {
         using var stream = File.OpenRead(path);
-        return SourceText.From(stream, arguments.Encoding, arguments.ChecksumAlgorithm);
+        return SourceText.From(stream, arguments.Encoding, arguments.ChecksumAlgorithm, canBeEmbedded: !arguments.EmbeddedFiles.IsEmpty);
     }
 
     /// <param name="content">The file that holds the text, when that is not <paramref name="path"/> itself.</param>

@@ -47,7 +47,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
     private readonly bool buildMutantsInMemory;
     private readonly string? copySelector;
     private BuildRecord? buildRecord;
-    private string? productionReference;
     private InMemoryBuild? inMemoryBuild;
     private bool inMemoryBuildDecided;
     private InMemoryWorkspace? inMemoryWorkspace;
@@ -772,7 +771,6 @@ internal sealed class EvaluationSession : IAsyncDisposable
                     [], null, false);
         }
         productionOutput = compiler?.Output;
-        productionReference = compiler?.Reference;
         if (result.Outcome == Outcome.Passed && cache is not null && inputSnapshot is { SkippedLinks: false } snapshot)
         {
             var started = Stopwatch.GetTimestamp();
@@ -935,6 +933,8 @@ internal sealed class EvaluationSession : IAsyncDisposable
         if (buildRecord is not { } record || projectBuildSnapshot is not { SkippedLinks: false } snapshot)
             refusal = "It could not be copied or recorded completely.";
         // A step that Rmut does not know could give another result when it runs on top of an earlier build.
+        else if (record.Production.Length != 1)
+            refusal = "The project is built for several target frameworks.";
         else if ((refusal = InMemoryBuildGuard.CheckSteps(record, snapshot.Root)) is null)
             return new LastBuild(snapshot.Root, [.. compiledSources.Where(file => !InMemoryBuildGuard.IsSharedSource(record, file)).Select(DisplayPath)], record);
         log?.Invoke($"The original build is not kept. {refusal}");
@@ -980,10 +980,9 @@ internal sealed class EvaluationSession : IAsyncDisposable
         inMemoryBuildDecided = true;
         baselineWorkspace.RestoreSnapshot(new Workspace(snapshot.Root, cancellation, includeBuildOutputs: true));
         var started = Stopwatch.GetTimestamp();
-        var refusal = "The original build did not record one compile of the production project.";
-        if (buildRecord is { } record && (productionOutput is not null || record.Production.Length > 1))
-            (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace,
-                productionOutput ?? "", productionReference, timeout, cancellation, reuseFailures);
+        var refusal = "The original build did not record how it compiled the production project.";
+        if (buildRecord is { } record && productionOutput is not null)
+            (inMemoryBuild, refusal) = await InMemoryBuild.TryStartAsync(record, snapshot, baselineWorkspace, timeout, cancellation, reuseFailures);
         log?.Invoke(inMemoryBuild is null ? $"In-memory build unavailable. {refusal}" : FormattableString.Invariant(
             $"In-memory build ready: {Stopwatch.GetElapsedTime(started).TotalSeconds:F6} s"));
         return inMemoryWorkspace = inMemoryBuild is null ? null : new InMemoryWorkspace(inMemoryBuild, snapshot, baselineWorkspace, log, copySelector, coverage);
@@ -1415,7 +1414,7 @@ internal sealed class EvaluationSession : IAsyncDisposable
         }
     }
 
-    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions, string? Output, string? Reference);
+    private sealed record ProductionCompile(string[] Sources, CSharpParseOptions ParseOptions, string? Output);
 
     // Returns null when the baseline build did not record exactly one production compile.
     private async Task<ProductionCompile?> ReadCompilerInputsAsync(string project, CancellationToken cancellation)
@@ -1430,10 +1429,12 @@ internal sealed class EvaluationSession : IAsyncDisposable
         {
             return null;
         }
-        if (buildRecord?.Production is not [{ Arguments.Length: > 0 } inputs])
+        var directory = Path.GetDirectoryName(project)!;
+        if (buildRecord is { Production.Length: > 1 } several)
+            buildRecord = several with { Production = await FindTestedFirstAsync(several, directory, cancellation) };
+        if (buildRecord?.Production is not [{ Arguments.Length: > 0 } inputs, ..])
             return null;
 
-        var directory = Path.GetDirectoryName(project)!;
         var compiler = CSharpCommandLineParser.Default.Parse(inputs.Arguments, directory, null);
         var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var generated = inputs.GeneratedSources.Select(path => Path.GetFullPath(path, directory)).ToHashSet(comparer);
@@ -1444,7 +1445,28 @@ internal sealed class EvaluationSession : IAsyncDisposable
             .Order(StringComparer.Ordinal)
             .ToArray();
         var output = compiler.OutputFileName is { } file ? Path.Combine(compiler.OutputDirectory, file) : null;
-        return new ProductionCompile(sources, compiler.ParseOptions, output, compiler.OutputRefFilePath);
+        return new ProductionCompile(sources, compiler.ParseOptions, output);
+    }
+
+    /// <summary>
+    /// Puts the compile whose assembly the tests load before the other target frameworks of the project. Returns nothing when
+    /// that is not exactly one.
+    /// </summary>
+    private async Task<CompilerInputs[]> FindTestedFirstAsync(BuildRecord record, string directory, CancellationToken cancellation)
+    {
+        if (await QueryTestTargetAsync(baselineWorkspace.Map(InputPath(testProject)), cancellation) is not { } testTarget)
+            return [];
+        var tested = new List<CompilerInputs>();
+        foreach (var compile in record.Production)
+        {
+            var arguments = CSharpCommandLineParser.Default.Parse(compile.Arguments, directory, null);
+            if (arguments.OutputFileName is not { } name || Path.Combine(arguments.OutputDirectory, name) is var output && !File.Exists(output))
+                return [];
+            var loaded = Path.Combine(Path.GetDirectoryName(testTarget)!, name);
+            if (File.Exists(loaded) && await SameContentAsync(output, loaded, cancellation))
+                tested.Add(compile);
+        }
+        return tested is [var first] ? [first, .. record.Production.Where(compile => compile != first)] : [];
     }
 
     private async Task<(RunResult Result, string[] Paths, string? TargetPath)> DiscoverSourcesAsync(

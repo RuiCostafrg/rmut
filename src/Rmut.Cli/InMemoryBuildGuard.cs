@@ -11,6 +11,8 @@ internal static partial class InMemoryBuildGuard
 {
     // The steps of an ordinary library and test project. None of them reads the content of the production assembly,
     // except the ones that copy it, and those copies are found by their content.
+    // GetAssemblyAttributes only reads attributes of the assembly itself. A mutant that changes one changes the reference
+    // assembly too, and then it gets a normal build.
     private static readonly HashSet<string> KnownTasks = new(StringComparer.Ordinal)
     {
         "AllowEmptyTelemetry", "ApplyImplicitVersions", "AssignCulture", "AssignProjectConfiguration",
@@ -20,8 +22,8 @@ internal static partial class InMemoryBuildGuard
         "CombineTargetFrameworkInfoProperties", "CombineXmlElements", "ConvertToAbsolutePath", "Copy",
         "CopyRefAssembly", "CreateAppHost", "CreateCSharpManifestResourceName", "Csc", "Delete", "FindAppConfigFile",
         "FindUnderPath", "GenerateDepsFile", "GenerateGlobalUsings", "GenerateMSBuildEditorConfig",
-        "GenerateRuntimeConfigurationFiles", "GetAssemblyVersion", "GetCentralPackageVersionsTask",
-        "GetFrameworkPath", "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask",
+        "GenerateResource", "GenerateRuntimeConfigurationFiles", "GetAssemblyAttributes", "GetAssemblyVersion",
+        "GetCentralPackageVersionsTask", "GetFrameworkPath", "GetGlobalPropertyValueTask", "GetPackageDirectory", "GetPackagesToPrune", "GetPackOutputItemsTask",
         "GetProjectReferencesFromAssetsFileTask", "GetProjectTargetFrameworksTask",
         "GetReferenceNearestTargetFrameworkTask", "GetRestoreDotnetCliToolsTask", "GetRestoreFrameworkReferencesTask",
         "GetRestoreNuGetAuditSuppressionsTask", "GetRestorePackageDownloadsTask", "GetRestorePackageReferencesTask",
@@ -67,33 +69,13 @@ internal static partial class InMemoryBuildGuard
     {
         if (record.Settings.Length == 0)
             return "The settings of the project are unknown.";
-        HashSet<string> errors = new(StringComparer.OrdinalIgnoreCase), warnings = new(StringComparer.OrdinalIgnoreCase);
-        var all = false;
-        foreach (var argument in record.Production[0].Arguments)
+        foreach (var compile in record.Production)
         {
-            if (argument.StartsWith("/warnaserror", StringComparison.OrdinalIgnoreCase))
-            {
-                var option = argument["/warnaserror".Length..].Split(':', 2);
-                if (option.Length == 1)
-                    all = option[0] != "-";
-                else
-                    (option[0] == "-" ? warnings : errors).UnionWith(Codes(option[1]));
-            }
-        }
-        errors.ExceptWith(warnings);
-
-        foreach (var settings in record.Settings)
-        {
-            string Value(string name) => settings.GetValueOrDefault(name, "").Trim();
-            if (Value("CscToolPath").Length != 0 || Value("CscToolExe").Length != 0)
-                return "The project selects its own compiler.";
-            var everyWarning = new[] { "MSBuildTreatWarningsAsErrors", "TreatWarningsAsErrors" }
-                .Any(name => !Value(name).Equals("false", StringComparison.OrdinalIgnoreCase) && Value(name).Length != 0);
-            if (everyWarning && (!all || !warnings.IsSubsetOf(Codes(Value("MSBuildWarningsNotAsErrors")))))
-                return "MSBuild treats warnings as errors that the compiler does not.";
-            if (Codes(Value("MSBuildWarningsAsErrors")).Concat(Codes(Value("WarningsAsErrors")))
-                    .FirstOrDefault(code => !errors.Contains(code) && (!all || warnings.Contains(code))) is { } missing)
-                return $"MSBuild treats warnings as errors that the compiler does not: {missing}.";
+            // MSBuild also loads the project without a target framework, and those settings count for every compile.
+            var settings = record.Production.Length == 1 ? record.Settings : [.. record.Settings.Where(settings =>
+                !record.Production.Any(other => other != compile && IsFor(settings, other)) || IsFor(settings, compile))];
+            if (CheckSettings(compile, settings) is { } reason)
+                return reason;
         }
 
         // This switch is not a setting of the project. MSBuild looks for the files in every directory above it and in its own.
@@ -111,14 +93,57 @@ internal static partial class InMemoryBuildGuard
         return null;
     }
 
+    private static bool IsFor(Dictionary<string, string> settings, CompilerInputs compile)
+    {
+        const string output = "/out:";
+        string Resolve(string path) => Path.TrimEndingDirectorySeparator(
+            Path.GetFullPath(path.Replace('\\', Path.DirectorySeparatorChar), Path.GetDirectoryName(compile.Project)!));
+        return settings.GetValueOrDefault(CompileInputsLogger.OutputDirectory) is { Length: > 0 } directory &&
+            compile.Arguments.LastOrDefault(argument => argument.StartsWith(output, StringComparison.Ordinal)) is { } assembly &&
+            Path.GetDirectoryName(Resolve(assembly[output.Length..].Trim('"'))) == Resolve(directory);
+    }
+
+    private static string? CheckSettings(CompilerInputs compile, Dictionary<string, string>[] loaded)
+    {
+        HashSet<string> errors = new(StringComparer.OrdinalIgnoreCase), warnings = new(StringComparer.OrdinalIgnoreCase);
+        var all = false;
+        foreach (var argument in compile.Arguments)
+        {
+            if (argument.StartsWith("/warnaserror", StringComparison.OrdinalIgnoreCase))
+            {
+                var option = argument["/warnaserror".Length..].Split(':', 2);
+                if (option.Length == 1)
+                    all = option[0] != "-";
+                else
+                    (option[0] == "-" ? warnings : errors).UnionWith(Codes(option[1]));
+            }
+        }
+        errors.ExceptWith(warnings);
+
+        foreach (var settings in loaded)
+        {
+            string Value(string name) => settings.GetValueOrDefault(name, "").Trim();
+            if (Value("CscToolPath").Length != 0 || Value("CscToolExe").Length != 0)
+                return "The project selects its own compiler.";
+            var everyWarning = new[] { "MSBuildTreatWarningsAsErrors", "TreatWarningsAsErrors" }
+                .Any(name => !Value(name).Equals("false", StringComparison.OrdinalIgnoreCase) && Value(name).Length != 0);
+            if (everyWarning && (!all || !warnings.IsSubsetOf(Codes(Value("MSBuildWarningsNotAsErrors")))))
+                return "MSBuild treats warnings as errors that the compiler does not.";
+            if (Codes(Value("MSBuildWarningsAsErrors")).Concat(Codes(Value("WarningsAsErrors")))
+                    .FirstOrDefault(code => !errors.Contains(code) && (!all || warnings.Contains(code))) is { } missing)
+                return $"MSBuild treats warnings as errors that the compiler does not: {missing}.";
+        }
+        return null;
+    }
+
     private static string[] Codes(string list) =>
         list.Split([';', ','], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>Returns the reason why this build keeps every mutant on the normal build, or null.</summary>
     public static string? CheckSteps(BuildRecord record, string root)
     {
-        if (record.Production.Length != 1)
-            return $"The build compiled the project {record.Production.Length} times. Several target frameworks are not supported.";
+        if (record.Production.Length == 0)
+            return "The build did not compile the project.";
         foreach (var step in record.Steps)
         {
             var file = Path.GetFullPath(step.File);
@@ -140,6 +165,11 @@ internal static partial class InMemoryBuildGuard
             if (InlineTask().IsMatch(text))
                 return $"{Path.GetFileName(file)} contains a build step of its own.";
         }
+        // A list of resources can name any file, such as the assembly or a source file, and the build then stores its content.
+        if (record.Steps.Any(step => step.Task == "GenerateResource") &&
+            Directory.EnumerateFiles(root, "*.res?", SearchOption.AllDirectories).FirstOrDefault(file =>
+                File.ReadAllText(file).Contains("ResXFileRef", StringComparison.Ordinal)) is { } resources)
+            return $"{Path.GetFileName(resources)} stores the content of other files.";
         return null;
     }
 
@@ -147,11 +177,12 @@ internal static partial class InMemoryBuildGuard
     /// Finds every file that holds exactly the given content. A file with the same name but other content means that a
     /// step changed the compiler's output, and gives a reason instead.
     /// </summary>
-    public static string? FindCopies(string root, string original, string? reference, out string[] copies)
+    /// <param name="allowed">Other files that the compiler wrote, which may have the same name.</param>
+    public static string? FindCopies(string root, string original, string[] allowed, out string[] copies)
     {
         var name = Path.GetFileName(original);
         var content = File.ReadAllBytes(original);
-        var allowed = reference is null ? null : File.ReadAllBytes(reference);
+        var others = allowed.Select(File.ReadAllBytes).ToArray();
         var found = new List<string>();
         copies = [];
         foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", SearchOption.AllDirectories))
@@ -160,7 +191,7 @@ internal static partial class InMemoryBuildGuard
             if (same)
                 found.Add(file.FullName);
             else if (file.Name.Equals(name, StringComparison.OrdinalIgnoreCase) &&
-                (allowed is null || !File.ReadAllBytes(file.FullName).AsSpan().SequenceEqual(allowed)))
+                !others.Any(other => File.ReadAllBytes(file.FullName).AsSpan().SequenceEqual(other)))
                 return $"{Path.GetRelativePath(root, file.FullName)} is not the file that the compiler wrote.";
         }
         copies = [.. found];
@@ -203,14 +234,23 @@ internal static partial class InMemoryBuildGuard
         return actual.AsSpan().SequenceEqual(content);
     }
 
-    /// <summary>True when a compile other than the project's own also reads this source file.</summary>
-    public static bool IsSharedSource(BuildRecord record, string source) => record.Others.Any(compile =>
-        compile.Arguments.Any(argument =>
+    /// <summary>
+    /// True when a compile other than the project's own also reads this source file, or when the project stores it as a resource.
+    /// </summary>
+    public static bool IsSharedSource(BuildRecord record, string source) => IsRead(record.Others, source) ||
+        IsRead(record.Production.Select(compile => compile with
+        {
+            Arguments = [.. compile.Arguments.Where(argument => argument.StartsWith("/resource:", StringComparison.OrdinalIgnoreCase))]
+        }), source);
+
+    /// <summary>True when one of these compiles reads the file as a source, a resource or an additional file.</summary>
+    public static bool IsRead(IEnumerable<CompilerInputs> compiles, string file) => compiles.Any(compile =>
+        compile.Arguments.Where(argument => !argument.StartsWith("/reference:", StringComparison.OrdinalIgnoreCase)).Any(argument =>
         {
             // Such as /resource:path,name for an embedded copy.
             var option = argument.StartsWith('/') && argument.IndexOf(':') is > 0 and var colon ? argument[(colon + 1)..] : argument;
             return new[] { argument, option, option.Split(',')[0] }.Any(path =>
                 Path.GetFullPath(path.Trim('"'), Path.GetDirectoryName(compile.Project)!)
-                    .Equals(source, StringComparison.OrdinalIgnoreCase));
+                    .Equals(file, StringComparison.OrdinalIgnoreCase));
         }));
 }

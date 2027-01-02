@@ -175,7 +175,7 @@ internal sealed class InMemoryWorkspace(InMemoryBuild build, Workspace original,
                 mutant.Reply = await build.CompileAsync(mutant.Source, Content(mutant.Id), Assembly(mutant.Id), Symbols(mutant.Id), cancellation);
                 compiled++;
                 if (mutant.Reply.Status == CompileStatus.Emitted)
-                    used += new FileInfo(Assembly(mutant.Id)).Length + new FileInfo(Symbols(mutant.Id)).Length;
+                    used += files.EnumerateFiles(mutant.Id + ".*").Where(file => file.Extension != ".cs").Sum(file => file.Length);
             }
         }
         catch (IOException ex)
