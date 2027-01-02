@@ -14,8 +14,8 @@ jobs:
         sdk: [10.0.x, 11.0.x]
         filter: ['SignedProjects', 'SeveralFrameworks', 'UnsupportedProjects|ProjectsThatCannot|MutantsBuiltInMemory|EachFramework|ASource|ResourcesThat|SourcesThat']
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with: { dotnet-version: "10.0.x\n${{ matrix.sdk }}" }
       - shell: bash
         run: |
@@ -33,10 +33,10 @@ jobs:
         project: [fluent, noda]
         mode: [mem, normal]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
         with: { dotnet-version: "10.0.x\n11.0.x" }
       - run: bash performance/diag.sh ${{ matrix.project }} ${{ matrix.mode }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with: { name: "${{ matrix.project }}-${{ matrix.mode }}", path: /tmp/diag-out }
