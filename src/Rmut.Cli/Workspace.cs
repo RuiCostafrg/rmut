@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Runtime.ExceptionServices;
+
 namespace Rmut.Cli;
 
 internal sealed class Workspace : IDisposable
@@ -13,6 +16,12 @@ internal sealed class Workspace : IDisposable
     public string Root { get; }
 
     public Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs = false, string? destination = null)
+        : this(sourceRoot, cancellation, includeBuildOutputs, destination, File.Copy)
+    {
+    }
+
+    internal Workspace(string sourceRoot, CancellationToken cancellation, bool includeBuildOutputs,
+        string? destination, Action<string, string> copyFile)
     {
         SourceRoot = sourceRoot;
         // Restore omits project references when the path goes through a link, as the
@@ -22,7 +31,7 @@ internal sealed class Workspace : IDisposable
         {
             if (Contains(RealPath(SourceRoot), Root))
                 throw new IOException("The temporary directory is inside the input workspace.");
-            CopyDirectory(SourceRoot, Root, cancellation, includeBuildOutputs);
+            CopyFiles(cancellation, includeBuildOutputs, copyFile);
         }
         catch
         {
@@ -93,7 +102,50 @@ internal sealed class Workspace : IDisposable
             !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal);
     }
 
-    private void CopyDirectory(string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
+    private void CopyFiles(CancellationToken cancellation, bool includeBuildOutputs, Action<string, string> copyFile)
+    {
+        void Copy((string Source, string Target) file)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            // The source may have changed since enumeration, even during the serial prefix.
+            if ((File.GetAttributes(file.Source) & FileAttributes.ReparsePoint) != 0)
+                SkippedLinks = true;
+            else
+                copyFile(file.Source, file.Target);
+        }
+
+        using var files = EnumerateFiles(SourceRoot, Root, cancellation, includeBuildOutputs).GetEnumerator();
+        // Avoid starting a parallel loop for a handful of files.
+        for (var i = 0; i < 8; i++)
+        {
+            if (!files.MoveNext())
+                return;
+            Copy(files.Current);
+        }
+
+        IEnumerable<(string Source, string Target)> Remaining()
+        {
+            while (files.MoveNext())
+                yield return files.Current;
+        }
+
+        // Keep traversal serial and hand out one file at a time. Join both copies
+        // before constructor failure can remove the private directory.
+        var work = Partitioner.Create(Remaining(), EnumerablePartitionerOptions.NoBuffering);
+        var options = new ParallelOptions { MaxDegreeOfParallelism = 2, CancellationToken = cancellation };
+        try
+        {
+            Parallel.ForEach(work, options, Copy);
+        }
+        catch (AggregateException error)
+        {
+            // Callers handle the original I/O or cancellation exception.
+            ExceptionDispatchInfo.Capture(error.InnerExceptions[0]).Throw();
+        }
+    }
+
+    private IEnumerable<(string Source, string Target)> EnumerateFiles(
+        string source, string destination, CancellationToken cancellation, bool includeBuildOutputs)
     {
         foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
         {
@@ -110,11 +162,12 @@ internal sealed class Workspace : IDisposable
             if (entry is DirectoryInfo)
             {
                 Directory.CreateDirectory(target);
-                CopyDirectory(entry.FullName, target, cancellation, includeBuildOutputs);
+                foreach (var file in EnumerateFiles(entry.FullName, target, cancellation, includeBuildOutputs))
+                    yield return file;
             }
             else if (entry.Name != ".git")
             {
-                File.Copy(entry.FullName, target);
+                yield return (entry.FullName, target);
             }
         }
     }
