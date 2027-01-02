@@ -18,7 +18,28 @@ public sealed record WarmWorkspace(string Root, string TestAssembly, IDisposable
 /// <param name="minimumThreads">The threads that .NET's thread pool starts without a delay, or null for the project's own setting.</param>
 public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWorkspace, TimeSpan timeout, int? minimumThreads = null) : IAsyncDisposable
 {
+    internal const string QuickVariable = "DOTNET_JITMinOpts";
+    internal const string QuickOption = "--quick";
+
     private HostProcess? current;
+
+    /// <summary>
+    /// Whether .NET compiles all code of the process quickly and never optimizes it. .NET fully optimizes the packages that a
+    /// mutant loads, because it can unload them again, and that takes longer than most short tests run. Long calculations get
+    /// slower. Only processes that start later use a new value.
+    /// </summary>
+    public bool CompilesQuickly { get; private set; }
+
+    /// <summary>Whether the caller's environment already decides how .NET compiles the code of the process.</summary>
+    public static bool CompilerIsConfigured =>
+        new[] { QuickVariable, "COMPlus_JITMinOpts" }.Any(name => Environment.GetEnvironmentVariable(name) is not null);
+
+    /// <summary>Ends the process and lets the next one compile its code quickly, or as .NET normally does.</summary>
+    public async Task RestartAsync(bool compilesQuickly)
+    {
+        await StopAsync();
+        CompilesQuickly = compilesQuickly;
+    }
 
     /// <summary>The number of processes started so far.</summary>
     public int Starts { get; private set; }
@@ -48,7 +69,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             if (current is null)
             {
                 Starts++;
-                current = HostProcess.Start(createWorkspace(cancellation), minimumThreads);
+                current = HostProcess.Start(createWorkspace(cancellation), minimumThreads, CompilesQuickly);
                 await current.ConnectAsync(deadline.Token);
                 var ready = await current.ReceiveAsync<HostReady>(deadline.Token);
                 Unsupported = ready.Unsupported ?? (minimumThreads is { } minimum && ready.MinimumThreads != minimum
@@ -102,7 +123,7 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
         private StreamReader? reader;
         private StreamWriter? writer;
 
-        private HostProcess(WarmWorkspace workspace, int? minimumThreads)
+        private HostProcess(WarmWorkspace workspace, int? minimumThreads, bool compilesQuickly)
         {
             this.workspace = workspace;
             var name = $"rmut-{Guid.NewGuid():N}";
@@ -124,6 +145,12 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
                 typeof(WarmTestHost).Assembly.Location, "--serve", name, workspace.Root, workspace.TestAssembly
             })
                 start.ArgumentList.Add(argument);
+            if (compilesQuickly)
+            {
+                // The runtime configuration has no setting for this.
+                start.ArgumentList.Add(QuickOption);
+                start.Environment[QuickVariable] = "1";
+            }
 
             process = new Process { StartInfo = start };
             process.OutputDataReceived += static (_, _) => { };
@@ -137,13 +164,13 @@ public sealed class WarmTestHost(Func<CancellationToken, WarmWorkspace> createWo
             };
         }
 
-        public static HostProcess Start(WarmWorkspace workspace, int? minimumThreads)
+        public static HostProcess Start(WarmWorkspace workspace, int? minimumThreads, bool compilesQuickly)
         {
             HostProcess? host = null;
             var started = false;
             try
             {
-                host = new HostProcess(workspace, minimumThreads);
+                host = new HostProcess(workspace, minimumThreads, compilesQuickly);
                 host.process.Start();
                 host.process.StandardInput.Close();
                 host.process.BeginOutputReadLine();

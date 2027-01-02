@@ -16,6 +16,8 @@ A mutant can also be a set of files. The caller of `WarmTestHost.RunAsync` names
 
 The process uses the test project's own runtime configuration with one addition: `System.Runtime.TieredPGO` is `false`, unless the project sets it. .NET then does not profile code before it compiles it for good. Every mutant is new code to .NET, so the profiles cost more than they give back. A project that still has a `.runtimeconfig.dev.json` file keeps its configuration unchanged.
 
+.NET also fully optimizes the packages that a mutant loads, because it can unload them again. It does that for every mutant, and most short tests end before it pays off. `WarmTestHost.RestartAsync(compilesQuickly: true)` starts the next process with `DOTNET_JITMinOpts=1`, so .NET compiles everything quickly and optimizes nothing. Tests that calculate for long get slower. Each result says how much processor time the run took and how much of it was compiling, and Rmut uses that of the first run to choose. The host removes the variable before the tests run, so processes that they start do not get it.
+
 ## When the process is reused
 
 After each mutant the host restores environment variables, the current directory, default cultures, the console, trace listeners and thread pool limits. It starts a new process, with a new copy of the files, when:
