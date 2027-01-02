@@ -1,0 +1,42 @@
+name: Diag in-memory projects
+on:
+  push:
+    branches: [diag/in-memory-projects]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        sdk: [10.0.x, 11.0.x]
+        filter: ['SignedProjects', 'SeveralFrameworks', 'UnsupportedProjects|ProjectsThatCannot|MutantsBuiltInMemory|EachFramework|ASource|ResourcesThat|SourcesThat']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: "10.0.x\n${{ matrix.sdk }}" }
+      - shell: bash
+        run: |
+          f=$(echo "$FILTER" | sed 's/|/|FullyQualifiedName~/g; s/^/FullyQualifiedName~/')
+          dotnet --version
+          dotnet test tests/Rmut.Cli.Tests -c Release --logger 'console;verbosity=normal' --filter "$f" 2>&1 | grep -vE "^ +at |warning" | cut -c1-900
+          exit ${PIPESTATUS[0]}
+        env: { FILTER: "${{ matrix.filter }}" }
+  real:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [fluent, noda]
+        mode: [mem, normal]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with: { dotnet-version: "10.0.x\n11.0.x" }
+      - run: bash performance/diag.sh ${{ matrix.project }} ${{ matrix.mode }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "${{ matrix.project }}-${{ matrix.mode }}", path: /tmp/diag-out }
